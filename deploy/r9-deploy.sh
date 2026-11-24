@@ -26,8 +26,10 @@ up() {
 healthy() {
   for _ in $(seq 1 36); do
     states=$(sudo docker inspect -f '{{.State.Health.Status}}' samplevault-owner-api-1 samplevault-owner-media-1 2>/dev/null | sort -u)
-    if [ "$states" = "healthy" ] && curl -fsS -m 10 https://samplevault-api.r9clubradio.com/health >/dev/null \
-       && curl -fsS -m 10 https://cloud.r9clubradio.com/health >/dev/null; then
+    # Check the published loopback ports. Cloudflare answers requests from the
+    # origin's own IP with 403, so the public check runs from the CI runner.
+    if [ "$states" = "healthy" ] && curl -fsS -m 10 http://127.0.0.1:58797/health >/dev/null \
+       && curl -fsS -m 10 http://127.0.0.1:58798/health >/dev/null; then
       return 0
     fi
     sleep 5
