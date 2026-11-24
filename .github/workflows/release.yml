@@ -1,0 +1,55 @@
+name: Release
+# Push a tag like v0.2.0 to build macOS (universal) and Windows installers,
+# sign the update bundles, and publish them with latest.json for the in-app updater.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target universal-apple-darwin
+          - platform: windows-latest
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    env:
+      # Release builds talk only to the production HTTPS API.
+      SAMPLEVAULT_API_URL: https://samplevault-api.r9clubradio.com
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: R9-CLOUD ${{ github.ref_name }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+          releaseBody: |
+            ## ติดตั้ง R9-CLOUD
+
+            **macOS:** ดาวน์โหลดไฟล์ `.dmg` แล้วลากแอปไปไว้ใน Applications
+            ครั้งแรกให้คลิกขวาที่แอป แล้วเลือก **Open** เพราะแอปยังไม่ได้เซ็นด้วย Apple Developer ID
+            ถ้า macOS แจ้งว่าแอปเสีย ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"`
+
+            **Windows:** ดาวน์โหลดไฟล์ `-setup.exe` แล้วติดตั้ง
+            ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
+
+            เมื่อติดตั้งแล้ว แอปจะอัปเดตตัวเองอัตโนมัติ

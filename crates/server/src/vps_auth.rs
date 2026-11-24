@@ -1,0 +1,552 @@
+//! Google OIDC for the VPS. Only SampleVault session credentials leave the server.
+use crate::{
+    config::VpsAuth,
+    error::{ApiError, ApiResult},
+    AppState,
+};
+use axum::{
+    extract::{Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::Redirect,
+    Json,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use jsonwebtoken::{jwk::JwkSet, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{Any, Row, Transaction};
+use std::time::Duration;
+use url::Url;
+
+const ACCESS_TTL: i64 = 300;
+const SESSION_TTL: i64 = 30 * 24 * 60 * 60;
+const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+fn credential() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+fn hash(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+fn challenge(s: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(s.as_bytes()))
+}
+fn valid_credential(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+fn config(state: &AppState) -> ApiResult<&VpsAuth> {
+    state
+        .config
+        .vps_auth
+        .as_ref()
+        .ok_or_else(ApiError::not_found)
+}
+fn private_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    headers
+}
+fn loopback(value: &str) -> ApiResult<Url> {
+    let url = Url::parse(value).map_err(|_| ApiError::bad("Invalid sign-in callback"))?;
+    let nonce = url.path().strip_prefix("/auth/callback/").unwrap_or("");
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || !url.port().is_some_and(|port| port >= 1024)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || nonce.len() != 32
+        || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(ApiError::bad("Invalid sign-in callback"));
+    }
+    Ok(url)
+}
+
+#[derive(Deserialize)]
+pub struct Start {
+    redirect_uri: String,
+    challenge: String,
+}
+
+pub async fn start(
+    State(s): State<AppState>,
+    Json(input): Json<Start>,
+) -> ApiResult<(HeaderMap, Json<Value>)> {
+    let settings = config(&s)?;
+    let redirect = loopback(&input.redirect_uri)?;
+    if input.challenge.len() != 43
+        || !URL_SAFE_NO_PAD
+            .decode(&input.challenge)
+            .is_ok_and(|value| value.len() == 32)
+    {
+        return Err(ApiError::bad("Invalid sign-in challenge"));
+    }
+    sqlx::query("DELETE FROM login_flows WHERE expires_at < $1")
+        .bind(now())
+        .execute(&s.db)
+        .await?;
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM login_flows")
+        .fetch_one(&s.db)
+        .await?;
+    if active >= 512 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "BUSY",
+            "Sign-in is busy. Retry shortly.".into(),
+        ));
+    }
+    let state = credential();
+    let nonce = credential();
+    let verifier = credential();
+    sqlx::query("INSERT INTO login_flows (state_hash, redirect_uri, desktop_challenge, provider_verifier, nonce, expires_at) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(hash(&state)).bind(redirect.as_str()).bind(input.challenge).bind(&verifier)
+        .bind(&nonce).bind(now() + 300).execute(&s.db).await?;
+    let mut authorization = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
+    authorization
+        .query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &settings.client_id)
+        .append_pair("redirect_uri", &callback_uri(&s))
+        .append_pair("scope", "openid email")
+        .append_pair("state", &state)
+        .append_pair("nonce", &nonce)
+        .append_pair("code_challenge", &challenge(&verifier))
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("prompt", "select_account");
+    Ok((
+        private_headers(),
+        Json(json!({"url":authorization.as_str()})),
+    ))
+}
+
+pub(crate) fn uses_loopback_callback(s: &AppState) -> bool {
+    s.config.owner_pilot
+        && s.config
+            .vps_auth
+            .as_ref()
+            .is_some_and(|settings| settings.loopback_callback)
+}
+
+fn callback_uri(s: &AppState) -> String {
+    if uses_loopback_callback(s) {
+        return "http://127.0.0.1:8787/v1/oauth/google/callback".into();
+    }
+    format!("{}/v1/auth/google/callback", s.config.public_api_url)
+}
+
+pub(crate) async fn is_login_flow(s: &AppState, state: &str) -> ApiResult<bool> {
+    if !uses_loopback_callback(s) || !valid_credential(state) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM login_flows WHERE state_hash=$1 AND expires_at>=$2)",
+    )
+    .bind(hash(state))
+    .bind(now())
+    .fetch_one(&s.db)
+    .await?)
+}
+
+pub(crate) async fn loopback_oauth(
+    s: AppState,
+    state: String,
+    code: Option<String>,
+) -> ApiResult<(HeaderMap, Redirect)> {
+    callback(State(s), Query(Callback { state, code })).await
+}
+
+#[derive(Deserialize)]
+pub struct Callback {
+    state: String,
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    sub: String,
+    email: String,
+    email_verified: bool,
+    nonce: String,
+    azp: Option<String>,
+}
+
+async fn identity(s: &AppState, code: &str, verifier: &str, nonce: &str) -> ApiResult<Identity> {
+    let settings = config(s)?;
+    let unavailable = || ApiError::config("Google sign-in");
+    let response = s
+        .http
+        .post(GOOGLE_TOKEN_URL)
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", &settings.client_id),
+            ("client_secret", &settings.client_secret),
+            ("code", code),
+            ("redirect_uri", &callback_uri(s)),
+            ("code_verifier", verifier),
+        ])
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    if !response.status().is_success() {
+        return Err(ApiError::unauthenticated());
+    }
+    let data: Value = serde_json::from_slice(
+        &crate::sampledrive::bounded_body(response, 64 * 1024)
+            .await
+            .map_err(|_| unavailable())?,
+    )
+    .map_err(|_| unavailable())?;
+    let token = data["id_token"]
+        .as_str()
+        .filter(|token| token.len() <= 16384)
+        .ok_or_else(ApiError::unauthenticated)?;
+    let header = jsonwebtoken::decode_header(token).map_err(|_| ApiError::unauthenticated())?;
+    let kid = header
+        .kid
+        .filter(|_| header.alg == Algorithm::RS256)
+        .ok_or_else(ApiError::unauthenticated)?;
+    let response = s
+        .http
+        .get("https://www.googleapis.com/oauth2/v3/certs")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    let keys: JwkSet = serde_json::from_slice(
+        &crate::sampledrive::bounded_body(response, 64 * 1024)
+            .await
+            .map_err(|_| unavailable())?,
+    )
+    .map_err(|_| unavailable())?;
+    let key = keys
+        .find(&kid)
+        .and_then(|jwk| DecodingKey::from_jwk(jwk).ok())
+        .ok_or_else(ApiError::unauthenticated)?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&["https://accounts.google.com", "accounts.google.com"]);
+    validation.set_audience(&[&settings.client_id]);
+    validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+    validation.leeway = 10;
+    let identity = jsonwebtoken::decode::<Identity>(token, &key, &validation)
+        .map_err(|_| ApiError::unauthenticated())?
+        .claims;
+    if identity.nonce != nonce
+        || !identity.email_verified
+        || identity
+            .azp
+            .as_ref()
+            .is_some_and(|azp| azp != &settings.client_id)
+        || identity.sub.is_empty()
+        || identity.sub.len() > 255
+        || !identity.sub.is_ascii()
+        || identity.email.is_empty()
+        || identity.email.len() > 320
+        || identity.email.chars().any(char::is_control)
+    {
+        return Err(ApiError::unauthenticated());
+    }
+    Ok(identity)
+}
+
+async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
+    let mut tx = s.db.begin().await?;
+    if let Some(id) =
+        sqlx::query_scalar::<_, String>("SELECT user_id FROM google_identities WHERE google_sub=$1")
+            .bind(&identity.sub)
+            .fetch_optional(&mut *tx)
+            .await?
+    {
+        if s.config.owner_pilot && id != s.config.owner_user_id {
+            return Err(ApiError::forbidden());
+        }
+        sqlx::query("UPDATE users SET email=$1 WHERE id=$2 AND email<>$1")
+            .bind(identity.email)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(id);
+    }
+    if s.config.owner_pilot {
+        // The provisioned Gmail is verified by Google's signed ID token. Once
+        // enrolled, only the stable Google subject can access this workspace.
+        if !identity
+            .email
+            .eq_ignore_ascii_case(&s.config.pilot_owner_email)
+        {
+            return Err(ApiError::forbidden());
+        }
+        let id = &s.config.owner_user_id;
+        let linked: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM google_identities WHERE user_id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if linked != 0 {
+            return Err(ApiError::forbidden());
+        }
+        sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'active',$3) ON CONFLICT(id) DO NOTHING")
+            .bind(id).bind(&identity.email).bind(crate::routes::now()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO google_identities(google_sub,user_id) VALUES($1,$2)")
+            .bind(identity.sub)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO wallets(user_id,balance) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(id.clone());
+    }
+    let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE lower(email)=lower($1)")
+        .bind(&identity.email)
+        .fetch_one(&mut *tx)
+        .await?;
+    if exists != 0 {
+        return Err(ApiError::conflict(
+            "This account needs to be linked by the workspace Owner.",
+        ));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'pending',$3)")
+        .bind(&id)
+        .bind(identity.email)
+        .bind(crate::routes::now())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO wallets(user_id,balance) VALUES($1,0)")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO google_identities(google_sub,user_id) VALUES($1,$2)")
+        .bind(identity.sub)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub async fn callback(
+    State(s): State<AppState>,
+    Query(input): Query<Callback>,
+) -> ApiResult<(HeaderMap, Redirect)> {
+    config(&s)?;
+    if !valid_credential(&input.state) {
+        return Err(ApiError::unauthenticated());
+    }
+    let flow = sqlx::query("DELETE FROM login_flows WHERE state_hash=$1 AND expires_at>=$2 RETURNING redirect_uri, desktop_challenge, provider_verifier, nonce")
+        .bind(hash(&input.state)).bind(now()).fetch_optional(&s.db).await?.ok_or_else(ApiError::unauthenticated)?;
+    let mut redirect = loopback(&flow.try_get::<String, _>("redirect_uri")?)?;
+    let Some(code) = input
+        .code
+        .filter(|code| !code.is_empty() && code.len() <= 2048)
+    else {
+        redirect
+            .query_pairs_mut()
+            .append_pair("error", "access_denied");
+        return Ok((private_headers(), Redirect::to(redirect.as_str())));
+    };
+    let identity = match identity(
+        &s,
+        &code,
+        &flow.try_get::<String, _>("provider_verifier")?,
+        &flow.try_get::<String, _>("nonce")?,
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        Err(_) => {
+            redirect
+                .query_pairs_mut()
+                .append_pair("error", "provider_unavailable");
+            return Ok((private_headers(), Redirect::to(redirect.as_str())));
+        }
+    };
+    let user = match account(&s, identity).await {
+        Ok(user) => user,
+        Err(error) if s.config.owner_pilot && error.0 == StatusCode::FORBIDDEN => {
+            redirect
+                .query_pairs_mut()
+                .append_pair("error", "owner_only");
+            return Ok((private_headers(), Redirect::to(redirect.as_str())));
+        }
+        Err(error) if error.0 == StatusCode::CONFLICT => {
+            redirect
+                .query_pairs_mut()
+                .append_pair("error", "link_required");
+            return Ok((private_headers(), Redirect::to(redirect.as_str())));
+        }
+        Err(error) => return Err(error),
+    };
+    let ticket = credential();
+    sqlx::query("DELETE FROM login_tickets WHERE expires_at < $1")
+        .bind(now())
+        .execute(&s.db)
+        .await?;
+    sqlx::query("INSERT INTO login_tickets(ticket_hash,desktop_challenge,user_id,expires_at) VALUES($1,$2,$3,$4)")
+        .bind(hash(&ticket)).bind(flow.try_get::<String,_>("desktop_challenge")?).bind(user).bind(now()+60).execute(&s.db).await?;
+    redirect.query_pairs_mut().append_pair("code", &ticket);
+    Ok((private_headers(), Redirect::to(redirect.as_str())))
+}
+
+async fn issue(
+    s: &AppState,
+    tx: &mut Transaction<'_, Any>,
+    user: &str,
+    expiry: i64,
+) -> ApiResult<Value> {
+    if s.config.owner_pilot && user != s.config.owner_user_id {
+        return Err(ApiError::forbidden());
+    }
+    let email = sqlx::query_scalar::<_, String>(
+        "SELECT email FROM users WHERE id=$1 AND status IN ('active','pending')",
+    )
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(ApiError::forbidden)?;
+    let access = jsonwebtoken::encode(
+        &Header::new(Algorithm::HS256),
+        &json!({"sub":user,"iss":s.config.public_api_url,"aud":"samplevault","exp":now()+ACCESS_TTL,"email":email,"role":"authenticated"}),
+        &EncodingKey::from_secret(&config(s)?.signing_key),
+    ).map_err(|_| ApiError::config("Session signing"))?;
+    let refresh = credential();
+    sqlx::query("INSERT INTO login_sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)")
+        .bind(hash(&refresh))
+        .bind(user)
+        .bind(expiry)
+        .execute(&mut **tx)
+        .await?;
+    Ok(json!({"access_token":access,"refresh_token":refresh,"expires_in":ACCESS_TTL}))
+}
+
+#[derive(Deserialize)]
+pub struct Exchange {
+    code: String,
+    verifier: String,
+}
+
+pub async fn exchange(
+    State(s): State<AppState>,
+    Json(input): Json<Exchange>,
+) -> ApiResult<(HeaderMap, Json<Value>)> {
+    config(&s)?;
+    if !valid_credential(&input.code) || !valid_credential(&input.verifier) {
+        return Err(ApiError::unauthenticated());
+    }
+    let mut tx = s.db.begin().await?;
+    let user: String = sqlx::query_scalar("DELETE FROM login_tickets WHERE ticket_hash=$1 AND desktop_challenge=$2 AND expires_at>=$3 RETURNING user_id")
+        .bind(hash(&input.code)).bind(challenge(&input.verifier)).bind(now())
+        .fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
+    sqlx::query("DELETE FROM login_sessions WHERE expires_at < $1")
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    let tokens = issue(&s, &mut tx, &user, now() + SESSION_TTL).await?;
+    tx.commit().await?;
+    Ok((private_headers(), Json(tokens)))
+}
+
+#[derive(Deserialize)]
+pub struct Refresh {
+    refresh_token: String,
+}
+
+pub async fn refresh(
+    State(s): State<AppState>,
+    Json(input): Json<Refresh>,
+) -> ApiResult<(HeaderMap, Json<Value>)> {
+    config(&s)?;
+    if !valid_credential(&input.refresh_token) {
+        return Err(ApiError::unauthenticated());
+    }
+    let mut tx = s.db.begin().await?;
+    let session = sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1 AND expires_at>=$2 RETURNING user_id,expires_at")
+        .bind(hash(&input.refresh_token)).bind(now()).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
+    let tokens = issue(
+        &s,
+        &mut tx,
+        &session.try_get::<String, _>("user_id")?,
+        session.try_get("expires_at")?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((private_headers(), Json(tokens)))
+}
+
+pub async fn revoke(
+    State(s): State<AppState>,
+    Json(input): Json<Refresh>,
+) -> ApiResult<StatusCode> {
+    config(&s)?;
+    if valid_credential(&input.refresh_token) {
+        sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1")
+            .bind(hash(&input.refresh_token))
+            .execute(&s.db)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod pilot_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pilot_links_the_configured_gmail_once_and_preserves_owner_uuid() {
+        let (_directory, mut s) = crate::security_tests::setup().await;
+        let config = std::sync::Arc::make_mut(&mut s.config);
+        config.owner_pilot = true;
+        config.pilot_owner_email = "pilot-owner@gmail.com".into();
+        let original_id = config.owner_user_id.clone();
+        let identity = |sub: &str, email: &str| Identity {
+            sub: sub.into(),
+            email: email.into(),
+            email_verified: true,
+            nonce: String::new(),
+            azp: None,
+        };
+        assert_eq!(
+            account(&s, identity("other-google", "other@gmail.com"))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            account(&s, identity("provisioned-google", "pilot-owner@gmail.com"))
+                .await
+                .unwrap(),
+            original_id
+        );
+        assert_eq!(
+            account(&s, identity("different-google", "pilot-owner@gmail.com"))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let balance: i64 = sqlx::query_scalar("SELECT balance FROM wallets WHERE user_id=$1")
+            .bind(&original_id)
+            .fetch_one(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(balance, 5);
+    }
+}

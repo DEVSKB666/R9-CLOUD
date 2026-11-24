@@ -1,0 +1,12 @@
+[Unit]
+Description=Encrypted off-VPS SampleVault catalog backup
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/samplevault/backup.env
+ExecStart=/home/ubuntu/samplevault/owner-pilot/deploy/backup-production.sh
+PrivateTmp=yes
+NoNewPrivileges=yes

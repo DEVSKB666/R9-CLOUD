@@ -1,0 +1,31 @@
+name: samplevault
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file: ${SAMPLEVAULT_ENV_FILE:-../.env}
+    environment:
+      MEDIA_WORKER_MODE: external
+      CLOUD_DATA_DIR: /data/cloud
+      BIND_ADDR: 0.0.0.0:8787
+    ports: ["127.0.0.1:58787:8787"]
+    volumes: ["catalog:/data"]
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["--worker"]
+    env_file: ${SAMPLEVAULT_ENV_FILE:-../.env}
+    environment:
+      MEDIA_WORKER_MODE: external
+      CLOUD_DATA_DIR: /data/cloud
+    volumes: ["catalog:/data"]
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 2g
+volumes:
+  catalog:

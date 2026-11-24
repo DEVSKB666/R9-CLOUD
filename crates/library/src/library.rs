@@ -1,0 +1,1327 @@
+use crate::{audio, *};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, params_from_iter, types::Value, Connection};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+use walkdir::WalkDir;
+
+#[derive(Clone)]
+pub struct LibraryConfig {
+    pub data_dir: PathBuf,
+    pub music_dir: PathBuf,
+    pub min_free_bytes: u64,
+}
+#[derive(Clone)]
+pub struct Library {
+    pub config: LibraryConfig,
+    pub db_path: PathBuf,
+}
+#[derive(Clone)]
+pub struct SampleRecord {
+    pub sample: Sample,
+    pub hash: String,
+    pub source_path: PathBuf,
+    pub root_id: String,
+    pub vault_path: Option<PathBuf>,
+}
+
+impl Library {
+    pub fn open(mut config: LibraryConfig) -> Result<Self> {
+        fs::create_dir_all(&config.data_dir)?;
+        fs::create_dir_all(&config.music_dir)?;
+        config.data_dir = config.data_dir.canonicalize()?;
+        config.music_dir = config.music_dir.canonicalize()?;
+        fs::create_dir_all(config.data_dir.join("preview-cache"))?;
+        let this = Self {
+            db_path: config.data_dir.join("library.sqlite"),
+            config,
+        };
+        let db = this.connect()?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS samples (
+            id TEXT PRIMARY KEY, content_hash TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+            source_path TEXT NOT NULL, root_id TEXT NOT NULL, vault_path TEXT,
+            source_size INTEGER NOT NULL, source_mtime INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS sample_source ON samples(source_path);
+        CREATE VIRTUAL TABLE IF NOT EXISTS sample_search USING fts5(sample_id UNINDEXED,name,pack,tags,instrument,genre, tokenize='unicode61 remove_diacritics 2');
+        CREATE TRIGGER IF NOT EXISTS sample_insert AFTER INSERT ON samples BEGIN
+            INSERT INTO sample_search VALUES(new.id,json_extract(new.payload,'$.name'),json_extract(new.payload,'$.pack'),json_extract(new.payload,'$.tags'),json_extract(new.payload,'$.instrument'),json_extract(new.payload,'$.genre'));
+        END;
+        CREATE TRIGGER IF NOT EXISTS sample_update AFTER UPDATE OF payload ON samples BEGIN
+            DELETE FROM sample_search WHERE sample_id=old.id;
+            INSERT INTO sample_search VALUES(new.id,json_extract(new.payload,'$.name'),json_extract(new.payload,'$.pack'),json_extract(new.payload,'$.tags'),json_extract(new.payload,'$.instrument'),json_extract(new.payload,'$.genre'));
+        END;
+        CREATE TRIGGER IF NOT EXISTS sample_delete AFTER DELETE ON samples BEGIN DELETE FROM sample_search WHERE sample_id=old.id; END;
+        CREATE TABLE IF NOT EXISTS roots(id TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS storage_roots(path TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sample_aliases(alias_id TEXT PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,canonical_id TEXT NOT NULL REFERENCES samples(id));
+        CREATE TABLE IF NOT EXISTS prepared(sample_id TEXT NOT NULL,spec_key TEXT NOT NULL,path TEXT NOT NULL UNIQUE,sha256 TEXT NOT NULL,bytes INTEGER NOT NULL,duration REAL NOT NULL,PRIMARY KEY(sample_id,spec_key));
+        CREATE TABLE IF NOT EXISTS daw_originals(sample_id TEXT PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,
+            path TEXT NOT NULL,sha256 TEXT NOT NULL,bytes INTEGER NOT NULL,duration REAL NOT NULL,file_stamp TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS collections(id TEXT PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS collection_samples(collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,sample_id TEXT NOT NULL REFERENCES samples(id) ON DELETE CASCADE,PRIMARY KEY(collection_id,sample_id));
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,sample_id TEXT,payload TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',attempts INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,error TEXT,next_retry INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS cloud_files(sample_id TEXT PRIMARY KEY,drive_id TEXT NOT NULL);")?;
+        if this.get_value("search_schema")?.as_deref() != Some("2") {
+            db.execute_batch("DROP TRIGGER IF EXISTS sample_insert; DROP TRIGGER IF EXISTS sample_update; DROP TRIGGER IF EXISTS sample_delete;
+            DELETE FROM sample_search;
+            INSERT INTO sample_search(rowid,sample_id,name,pack,tags,instrument,genre) SELECT rowid,id,json_extract(payload,'$.name'),json_extract(payload,'$.pack'),json_extract(payload,'$.tags'),json_extract(payload,'$.instrument'),json_extract(payload,'$.genre') FROM samples;
+            CREATE TRIGGER sample_insert AFTER INSERT ON samples BEGIN INSERT INTO sample_search(rowid,sample_id,name,pack,tags,instrument,genre) VALUES(new.rowid,new.id,json_extract(new.payload,'$.name'),json_extract(new.payload,'$.pack'),json_extract(new.payload,'$.tags'),json_extract(new.payload,'$.instrument'),json_extract(new.payload,'$.genre')); END;
+            CREATE TRIGGER sample_update AFTER UPDATE OF payload ON samples BEGIN DELETE FROM sample_search WHERE rowid=old.rowid; INSERT INTO sample_search(rowid,sample_id,name,pack,tags,instrument,genre) VALUES(new.rowid,new.id,json_extract(new.payload,'$.name'),json_extract(new.payload,'$.pack'),json_extract(new.payload,'$.tags'),json_extract(new.payload,'$.instrument'),json_extract(new.payload,'$.genre')); END;
+            CREATE TRIGGER sample_delete AFTER DELETE ON samples BEGIN DELETE FROM sample_search WHERE rowid=old.rowid; END;
+            CREATE INDEX IF NOT EXISTS sample_recent_idx ON samples(json_extract(payload,'$.createdAt') DESC,id);
+            CREATE INDEX IF NOT EXISTS sample_name_idx ON samples(json_extract(payload,'$.name') COLLATE NOCASE,id);
+            CREATE INDEX IF NOT EXISTS sample_bpm_idx ON samples(json_extract(payload,'$.bpm'),id);
+            CREATE INDEX IF NOT EXISTS sample_duration_idx ON samples(json_extract(payload,'$.duration'),id);
+            CREATE INDEX IF NOT EXISTS sample_instrument_idx ON samples(json_extract(payload,'$.instrument'));
+            CREATE INDEX IF NOT EXISTS sample_genre_idx ON samples(json_extract(payload,'$.genre'));")?;
+            this.set_value("search_schema", "2")?;
+        }
+        db.execute_batch("CREATE INDEX IF NOT EXISTS sample_pack_catalog_idx ON samples(COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')),json_extract(payload,'$.createdAt') DESC,json_extract(payload,'$.pack'),json_extract(payload,'$.color'),json_extract(payload,'$.genre'),json_extract(payload,'$.source'),json_extract(payload,'$.cloudState'),vault_path);")?;
+        let root = this.config.music_dir.join("Library");
+        fs::create_dir_all(&root)?;
+        db.execute(
+            "INSERT OR IGNORE INTO storage_roots(path) VALUES(?1)",
+            [root.to_string_lossy().as_ref()],
+        )?;
+        if this.get_value("vault_root")?.is_none() {
+            this.set_value("vault_root", &root.to_string_lossy())?;
+        }
+        Ok(this)
+    }
+
+    pub fn connect(&self) -> Result<Connection> {
+        let db = Connection::open(&self.db_path)?;
+        db.busy_timeout(std::time::Duration::from_secs(8))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
+        )?;
+        Ok(db)
+    }
+    pub fn cache_dir(&self) -> PathBuf {
+        self.config.data_dir.join("preview-cache")
+    }
+    pub fn vault_root(&self) -> Result<PathBuf> {
+        Ok(PathBuf::from(
+            self.get_value("vault_root")?
+                .context("Vault root is missing")?,
+        ))
+    }
+    pub fn get_value(&self, key: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .connect()?
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn set_value(&self, key: &str, value: &str) -> Result<()> {
+        self.connect()?.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
+        Ok(())
+    }
+    pub fn settings(&self) -> Result<Settings> {
+        Ok(self
+            .get_value("app_settings")?
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default())
+    }
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        ensure!(
+            ["th", "en"].contains(&settings.language.as_str()),
+            "Choose Thai or English"
+        );
+        ensure!(
+            ["dark", "light", "system"].contains(&settings.theme.as_str()),
+            "Invalid appearance setting"
+        );
+        ensure!(
+            ["comfortable", "compact"].contains(&settings.density.as_str()),
+            "Invalid list density"
+        );
+        ensure!(
+            [90, 100, 110, 120].contains(&settings.text_scale),
+            "Choose a supported text size"
+        );
+        ensure!(
+            (1..=256).contains(&settings.cache_limit_gb),
+            "Cache limit must be 1–256 GB"
+        );
+        ensure!(
+            (5..=100).contains(&settings.min_free_gb),
+            "Keep at least 5 GB of free space"
+        );
+        self.set_value("app_settings", &serde_json::to_string(settings)?)
+    }
+    pub fn choose_vault(&self, path: &Path) -> Result<String> {
+        let path = path.canonicalize()?;
+        ensure!(path.is_dir(), "Choose an existing local folder");
+        ensure!(
+            !looks_cloud_managed(&path),
+            "DAW files need a local folder outside Google Drive, Dropbox, OneDrive or iCloud"
+        );
+        let root = path.join("SampleVault Library");
+        fs::create_dir_all(&root)?;
+        let canonical = root.canonicalize()?;
+        self.connect()?.execute(
+            "INSERT OR IGNORE INTO storage_roots VALUES(?1)",
+            [canonical.to_string_lossy().as_ref()],
+        )?;
+        self.set_value("vault_root", &canonical.to_string_lossy())?;
+        Ok(canonical.to_string_lossy().into_owned())
+    }
+    pub fn register_root(&self, path: &Path) -> Result<ImportRoot> {
+        use rusqlite::OptionalExtension;
+        let path = path.canonicalize()?;
+        ensure!(path.is_dir(), "Choose a folder containing samples");
+        let db = self.connect()?;
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT id FROM roots WHERE path=?1",
+                [path.to_string_lossy().as_ref()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        db.execute(
+            "INSERT OR IGNORE INTO roots VALUES(?1,?2,?3)",
+            params![id, path.to_string_lossy(), name],
+        )?;
+        Ok(ImportRoot { id, name })
+    }
+    pub fn root_path(&self, id: &str) -> Result<PathBuf> {
+        let path: String = self
+            .connect()?
+            .query_row("SELECT path FROM roots WHERE id=?1", [id], |r| r.get(0))
+            .context("This import folder has not been authorized")?;
+        Ok(PathBuf::from(path)
+            .canonicalize()
+            .context("Import drive is unavailable")?)
+    }
+
+    pub fn import_folder(
+        &self,
+        root_id: &str,
+        mut report: impl FnMut(ImportProgress),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<ImportProgress> {
+        let root = self.root_path(root_id)?;
+        let mut status = ImportProgress {
+            running: true,
+            ..Default::default()
+        };
+        for entry in WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.') || e.depth() == 0)
+        {
+            if cancelled() {
+                status.current = "Import paused. Import this folder again to resume.".into();
+                break;
+            }
+            let entry = match entry {
+                Ok(v) => v,
+                Err(e) => {
+                    status.failed += 1;
+                    status.error = Some(e.to_string());
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file()
+                || audio::validate_audio_extension(entry.path()).is_err()
+            {
+                continue;
+            }
+            status.scanned += 1;
+            status.current = entry.file_name().to_string_lossy().into_owned();
+            match self.import_file(root_id, entry.path(), "local", None) {
+                Ok(Some(_)) => status.imported += 1,
+                Ok(None) => status.skipped += 1,
+                Err(e) => {
+                    status.failed += 1;
+                    status.error = Some(format!("{}: {e:#}", status.current));
+                }
+            }
+            report(status.clone());
+        }
+        status.running = false;
+        report(status.clone());
+        Ok(status)
+    }
+
+    pub fn import_file(
+        &self,
+        root_id: &str,
+        path: &Path,
+        source: &str,
+        overrides: Option<SamplePatch>,
+    ) -> Result<Option<Sample>> {
+        let path = path.canonicalize()?;
+        if source == "demo" {
+            ensure!(
+                path.starts_with(self.config.data_dir.canonicalize()?),
+                "Demo file is outside application storage"
+            );
+        } else {
+            ensure!(
+                path.starts_with(self.root_path(root_id)?),
+                "File is outside the selected import folder"
+            );
+        }
+        audio::validate_audio_extension(&path)?;
+        let meta = fs::metadata(&path)?;
+        ensure!(
+            meta.len() <= 512 * 1024 * 1024,
+            "A sample file may be at most 512 MB"
+        );
+        let mtime = meta.modified()?.duration_since(UNIX_EPOCH)?.as_millis() as i64;
+        let db = self.connect()?;
+        let already: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM samples WHERE source_path=?1 AND source_size=?2 AND source_mtime=?3)", params![path.to_string_lossy(),meta.len() as i64,mtime], |r|r.get(0))?;
+        if already {
+            return Ok(None);
+        }
+        let hash = hash_file(&path)?;
+        let duplicate: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM samples WHERE content_hash=?1)",
+            [&hash],
+            |r| r.get(0),
+        )?;
+        if duplicate {
+            return Ok(None);
+        }
+        let audio = audio::decode(&path)?;
+        let analysis = audio::analyze(&audio);
+        let filename = path
+            .file_name()
+            .context("Invalid filename")?
+            .to_string_lossy()
+            .into_owned();
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let lower = stem.to_lowercase();
+        let instrument = infer_instrument(&lower);
+        let bpm = bpm_from_name(&stem).or(analysis.bpm);
+        let key = key_from_name(&stem).or(analysis.key);
+        let kind = if audio.duration() >= 1.8 && bpm.is_some() {
+            "Loop"
+        } else {
+            "One-shot"
+        };
+        let pack = path
+            .parent()
+            .and_then(|v| v.file_name())
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut sample = Sample {
+            id: hash.clone(),
+            pack_product: String::new(),
+            folder_path: String::new(),
+            name: stem.replace('_', " "),
+            filename,
+            pack,
+            pack_id: String::new(),
+            pack_series_id: String::new(),
+            pack_series_name: String::new(),
+            cover_asset_id: None,
+            category_ids: vec![],
+            instrument: instrument.into(),
+            genre: "Uncategorized".into(),
+            kind: kind.into(),
+            bpm,
+            key,
+            duration: audio.duration(),
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+            bytes: meta.len(),
+            tags: lower
+                .split(['_', '-', ' '])
+                .filter(|s| s.len() > 2)
+                .take(8)
+                .map(str::to_string)
+                .collect(),
+            waveform: audio::waveform(&audio, 160),
+            waveform_envelope: None,
+            waveform_v3: None,
+            waveform_duration: Some(audio.duration()),
+            features: analysis.features,
+            favorite: false,
+            source: source.into(),
+            local_available: true,
+            ready: false,
+            color: color_for(&hash),
+            cloud_state: "local".into(),
+            analysis_state: "ready".into(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        };
+        if let Some(patch) = overrides {
+            apply_patch(&mut sample, patch)?;
+        }
+        db.execute(
+            "INSERT OR IGNORE INTO samples VALUES(?1,?2,?3,?4,?5,NULL,?6,?7)",
+            params![
+                sample.id,
+                hash,
+                serde_json::to_string(&sample)?,
+                path.to_string_lossy(),
+                root_id,
+                meta.len() as i64,
+                mtime
+            ],
+        )?;
+        Ok(Some(sample))
+    }
+
+    pub fn record(&self, id: &str) -> Result<SampleRecord> {
+        use rusqlite::OptionalExtension;
+        let db = self.connect()?;
+        let (payload,hash,source,root,vault): (String,String,String,String,Option<String>) = db.query_row("SELECT payload,content_hash,source_path,root_id,vault_path FROM samples WHERE id=?1", [id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).context("Sample not found")?;
+        let daw_hash: Option<String> = db.query_row("SELECT sha256 FROM daw_originals WHERE sample_id=?1",
+            [id], |r| r.get(0)).optional()?;
+        let (hash, source, root, vault) = if let Some(hash) = daw_hash {
+            (hash, source, root, vault)
+        } else if let Some(canonical) = db
+            .query_row(
+                "SELECT canonical_id FROM sample_aliases WHERE alias_id=?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            ensure!(canonical != id, "Invalid sample alias");
+            let record = self.record(&canonical)?;
+            (
+                record.hash,
+                record.source_path.to_string_lossy().into_owned(),
+                record.root_id,
+                record.vault_path.map(|p| p.to_string_lossy().into_owned()),
+            )
+        } else {
+            (hash, source, root, vault)
+        };
+        let mut sample: Sample = serde_json::from_str(&payload)?;
+        let vault = vault.map(PathBuf::from);
+        sample.ready = vault.as_ref().is_some_and(|p| p.is_file());
+        sample.local_available = sample.ready || Path::new(&source).is_file();
+        Ok(SampleRecord {
+            sample,
+            hash,
+            source_path: source.into(),
+            root_id: root,
+            vault_path: vault,
+        })
+    }
+    pub fn resolve_audio(&self, id: &str) -> Result<PathBuf> {
+        let record = self.record(id)?;
+        if let Some(path) = &record.vault_path {
+            if path.is_file() && self.is_vault_path(path)? {
+                return Ok(path.canonicalize()?);
+            }
+        }
+        if record.source_path.is_file() {
+            let path = record.source_path.canonicalize()?;
+            let authorized = if record.sample.source == "demo" {
+                path.starts_with(self.config.data_dir.canonicalize()?)
+            } else if record.sample.source == "cloud" {
+                path.starts_with(self.cache_dir().canonicalize()?) || self.is_vault_path(&path)?
+            } else {
+                self.root_path(&record.root_id)
+                    .is_ok_and(|root| path.starts_with(root))
+            };
+            ensure!(authorized, "Sample path is outside authorized storage");
+            return Ok(path);
+        }
+        bail!(
+            "This sample is not available locally. Reconnect its drive or download it from cloud."
+        )
+    }
+    pub fn is_vault_path(&self, path: &Path) -> Result<bool> {
+        let path = path.canonicalize()?;
+        let db = self.connect()?;
+        let mut stmt = db.prepare("SELECT path FROM storage_roots")?;
+        for root in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            if Path::new(&root?)
+                .canonicalize()
+                .is_ok_and(|root| path.starts_with(root))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
+        let db = self.connect()?;
+        let mut conditions = vec![
+            "COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)"
+                .to_string(),
+        ];
+        let mut values: Vec<Value> = vec![];
+        let mut add = |condition: &str, value: Value| {
+            conditions.push(condition.to_string());
+            values.push(value);
+        };
+        if !query.text.trim().is_empty() {
+            let terms: Vec<String> = query
+                .text
+                .split_whitespace()
+                .take(16)
+                .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
+                .collect();
+            add(
+                "s.rowid IN (SELECT rowid FROM sample_search WHERE sample_search MATCH ?)",
+                Value::Text(terms.join(" AND ")),
+            );
+        }
+        for (field, value) in [
+            ("pack", &query.pack),
+            ("instrument", &query.instrument),
+            ("genre", &query.genre),
+            ("kind", &query.kind),
+            ("key", &query.key),
+        ] {
+            if let Some(v) = value.as_ref().filter(|v| !v.is_empty() && *v != "All") {
+                add(
+                    &if field == "pack" {
+                        "COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'))=?".into()
+                    } else {
+                        format!("json_extract(s.payload,'$.{field}')=?")
+                    },
+                    Value::Text(v.clone()),
+                );
+            }
+        }
+        if let Some(v) = query.bpm_min {
+            if v.is_finite() {
+                add("json_extract(s.payload,'$.bpm')>=?", Value::Real(v));
+            }
+        }
+        if let Some(root) = &query.key_root {
+            add("replace(replace(replace(replace(replace(json_extract(s.payload,'$.key'),'Db ','C# '),'Eb ','D# '),'Gb ','F# '),'Ab ','G# '),'Bb ','A# ') LIKE ?",Value::Text(format!("{root} %")));
+        }
+        if let Some(mode) = &query.key_mode {
+            add(
+                "json_extract(s.payload,'$.key') LIKE ?",
+                Value::Text(format!("% {mode}")),
+            );
+        }
+        if let Some(tag) = &query.tag {
+            add("EXISTS(SELECT 1 FROM json_each(s.payload,'$.tags') t WHERE lower(t.value)=lower(?))",Value::Text(tag.clone()));
+        }
+        if let Some(v) = query.bpm_max {
+            if v.is_finite() {
+                add("json_extract(s.payload,'$.bpm')<=?", Value::Real(v));
+            }
+        }
+        if let Some(id) = &query.category_id {
+            add(
+                "EXISTS(SELECT 1 FROM json_each(s.payload,'$.categoryIds') c WHERE c.value=?)",
+                Value::Text(id.clone()),
+            );
+        }
+        if query.downloaded {
+            conditions.push("s.vault_path IS NOT NULL".into());
+        }
+        if query.hide_demo {
+            conditions.push("json_extract(s.payload,'$.source')!='demo'".into());
+        }
+        if query.favorites {
+            conditions.push("json_extract(s.payload,'$.favorite')=1".into());
+        }
+        if let Some(id) = &query.collection_id {
+            conditions.push(
+                "s.id IN (SELECT sample_id FROM collection_samples WHERE collection_id=?)".into(),
+            );
+            values.push(Value::Text(id.clone()));
+        }
+        if let Some(path) = query.folder_path.as_ref().filter(|p| !p.is_empty()) {
+            conditions.push("(json_extract(s.payload,'$.folderPath')=? OR substr(json_extract(s.payload,'$.folderPath'),1,length(?)+1)=? || '/')".into());
+            for _ in 0..3 {
+                values.push(Value::Text(path.clone()));
+            }
+        }
+        let where_sql = conditions.join(" AND ");
+        let text_only = conditions.len() == 2 && !query.text.trim().is_empty();
+        let total: u64 = if text_only {
+            db.query_row(
+                "SELECT count(*) FROM sample_search WHERE sample_search MATCH ?1",
+                params_from_iter(values.iter()),
+                |r| r.get(0),
+            )?
+        } else {
+            db.query_row(
+                &format!("SELECT count(*) FROM samples s WHERE {where_sql}"),
+                params_from_iter(values.iter()),
+                |r| r.get(0),
+            )?
+        };
+        let sort = match query.sort.as_deref() {
+            Some("name") => "json_extract(s.payload,'$.name') COLLATE NOCASE",
+            Some("bpm") => "json_extract(s.payload,'$.bpm')",
+            Some("duration") => "json_extract(s.payload,'$.duration')",
+            _ => "json_extract(s.payload,'$.createdAt') DESC,s.id",
+        };
+        let index = match query.sort.as_deref() {
+            Some("name") => "sample_name_idx",
+            Some("bpm") => "sample_bpm_idx",
+            Some("duration") => "sample_duration_idx",
+            _ => "sample_recent_idx",
+        };
+        values.push(Value::Integer(
+            query.limit.unwrap_or(100).clamp(1, 200) as i64
+        ));
+        values.push(Value::Integer(query.offset.min(10_000_000) as i64));
+        let mut stmt = db.prepare(&format!("SELECT s.payload,s.source_path,s.vault_path FROM samples s INDEXED BY {index} WHERE {where_sql} ORDER BY {sort} LIMIT ? OFFSET ?"))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        let mut samples = vec![];
+        for row in rows {
+            let (payload, source, vault) = row?;
+            let mut sample: Sample = serde_json::from_str(&payload)?;
+            sample.ready = vault.as_ref().is_some_and(|p| Path::new(p).is_file());
+            sample.local_available = sample.ready || Path::new(&source).is_file();
+            samples.push(sample);
+        }
+        Ok(SearchResult { samples, total })
+    }
+
+    pub fn update(&self, id: &str, patch: SamplePatch) -> Result<Sample> {
+        let mut sample = self.record(id)?.sample;
+        apply_patch(&mut sample, patch)?;
+        self.connect()?.execute(
+            "UPDATE samples SET payload=?1 WHERE id=?2",
+            params![serde_json::to_string(&sample)?, id],
+        )?;
+        Ok(sample)
+    }
+    pub fn favorite(&self, id: &str) -> Result<bool> {
+        let mut sample = self.record(id)?.sample;
+        sample.favorite = !sample.favorite;
+        self.connect()?.execute(
+            "UPDATE samples SET payload=?1 WHERE id=?2",
+            params![serde_json::to_string(&sample)?, id],
+        )?;
+        Ok(sample.favorite)
+    }
+    pub fn collections(&self) -> Result<Vec<Collection>> {
+        let db = self.connect()?;
+        let mut stmt = db.prepare("SELECT c.id,c.name,c.color,count(cs.sample_id) FROM collections c LEFT JOIN collection_samples cs ON cs.collection_id=c.id GROUP BY c.id ORDER BY c.name")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Collection {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                count: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn create_collection(&self, name: &str) -> Result<Collection> {
+        validate_text(name, 80)?;
+        let c = Collection {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.trim().into(),
+            count: 0,
+            color: "mint".into(),
+        };
+        self.connect()?.execute(
+            "INSERT INTO collections VALUES(?1,?2,?3)",
+            params![c.id, c.name, c.color],
+        )?;
+        Ok(c)
+    }
+    pub fn collection_add(&self, collection: &str, sample: &str) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT OR IGNORE INTO collection_samples VALUES(?1,?2)",
+            params![collection, sample],
+        )?;
+        Ok(())
+    }
+    pub fn collection_remove(&self, collection: &str, sample: &str) -> Result<()> {
+        self.connect()?.execute(
+            "DELETE FROM collection_samples WHERE collection_id=?1 AND sample_id=?2",
+            params![collection, sample],
+        )?;
+        Ok(())
+    }
+
+    pub fn prepare(&self, id: &str, spec: &RenderSpec) -> Result<PreparedSample> {
+        use rusqlite::OptionalExtension;
+        spec.validate()?;
+        let record = self.record(id)?;
+        let modified = spec.semitones.abs() > 0.00001
+            || spec.reverse
+            || (spec.gain - 1.0).abs() > 0.00001
+            || spec
+                .tempo
+                .zip(record.sample.bpm)
+                .is_some_and(|(a, b)| (a - b).abs() > 0.00001);
+        let spec_json = serde_json::to_string(&(
+            "samplevault-render-v2-exact-filename",
+            &record.hash,
+            record.sample.bpm,
+            spec,
+        ))?;
+        let key = hex::encode(Sha256::digest(spec_json.as_bytes()));
+        let existing: Option<(String,String,u64,f64)> = self.connect()?.query_row("SELECT path,sha256,bytes,duration FROM prepared WHERE sample_id=?1 AND spec_key=?2", params![id,key], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        if let Some((path, hash, bytes, duration)) = existing {
+            if Path::new(&path).is_file()
+                && (modified || Path::new(&path).file_name() == Some(std::ffi::OsStr::new(&record.sample.filename)))
+                && self.is_vault_path(Path::new(&path))?
+                && hash_file(Path::new(&path))? == hash
+            {
+                return Ok(PreparedSample {
+                    sample_id: id.into(),
+                    path,
+                    sha256: hash,
+                    bytes,
+                    duration,
+                    spec: spec.clone(),
+                });
+            }
+        }
+        let source = self.resolve_audio(id)?;
+        ensure!(
+            hash_file(&source)? == record.hash,
+            "Source file changed since import. Import the folder again before exporting."
+        );
+        let ext = if modified {
+            "wav".into()
+        } else {
+            source
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        };
+        let object_key = if modified { &key } else { &record.hash };
+        let root = self.vault_root()?;
+        fs::create_dir_all(&root)?;
+        let object = root.join(&object_key[..2]).join(object_key).join(hex::encode(Sha256::digest(id.as_bytes())));
+        fs::create_dir_all(&object)?;
+        ensure!(
+            object.canonicalize()?.starts_with(root.canonicalize()?),
+            "Vault directory escapes its storage root"
+        );
+        // Internal identity belongs in the directory, never in the DAW basename.
+        let original = &record.sample.filename;
+        ensure!(!original.is_empty() && original != "." && original != ".."
+            && !original.contains(['/', '\\', '\0'])
+            && !original.chars().any(char::is_control), "Source filename cannot be represented safely");
+        let filename = if modified {
+            Path::new(original).with_extension(&ext).file_name().context("Invalid source filename")?.to_owned()
+        } else { std::ffi::OsString::from(original) };
+        let target = object.join(filename);
+        let temporary = object.join(format!(".{}.partial", uuid::Uuid::new_v4()));
+        let estimated = if modified {
+            (record.sample.duration
+                * record.sample.sample_rate as f64
+                * record.sample.channels as f64
+                * 4.0
+                * 8.0)
+                .ceil() as u64
+        } else {
+            record.sample.bytes
+        };
+        self.ensure_space(&root, estimated)?;
+        let result: Result<f64> = (|| {
+            let duration = if modified {
+                let rendered = audio::render(&audio::decode(&source)?, record.sample.bpm, spec)?;
+                let duration = rendered.duration();
+                audio::write_wav(&temporary, &rendered)?;
+                duration
+            } else {
+                atomic_copy_to(&source, &temporary)?;
+                ensure!(
+                    hash_file(&temporary)? == record.hash,
+                    "Source changed while copying; no DAW file was created"
+                );
+                record.sample.duration
+            };
+            if target.exists() {
+                ensure!(
+                    hash_file(&target)? == hash_file(&temporary)?,
+                    "An existing DAW asset has different content; it was preserved"
+                );
+                fs::remove_file(&temporary)?;
+            } else {
+                fs::rename(&temporary, &target)?;
+                File::open(&object)?.sync_all()?;
+            }
+            Ok(duration)
+        })();
+        let duration = match result {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&temporary);
+                return Err(e);
+            }
+        };
+        let hash = hash_file(&target)?;
+        let bytes = fs::metadata(&target)?.len();
+        let db = self.connect()?;
+        db.execute("INSERT INTO prepared VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(sample_id,spec_key) DO UPDATE SET path=excluded.path,sha256=excluded.sha256,bytes=excluded.bytes,duration=excluded.duration",params![id,key,target.to_string_lossy(),hash,bytes as i64,duration])?;
+        if !modified {
+            db.execute(
+                "UPDATE samples SET vault_path=?1 WHERE id=?2",
+                params![target.to_string_lossy(), id],
+            )?;
+        }
+        Ok(PreparedSample {
+            sample_id: id.into(),
+            path: target.to_string_lossy().into_owned(),
+            sha256: hash,
+            bytes,
+            duration,
+            spec: spec.clone(),
+        })
+    }
+
+    pub fn ensure_space(&self, directory: &Path, bytes: u64) -> Result<()> {
+        let free = fs2::available_space(directory)?;
+        let minimum = if self.config.min_free_bytes == 0 {
+            0
+        } else {
+            self.settings()?.min_free_gb as u64 * 1024 * 1024 * 1024
+        };
+        ensure!(free.saturating_sub(bytes) >= minimum, "Not enough disk space. Keep the free-space reserve or choose an external library folder.");
+        Ok(())
+    }
+    pub fn clear_cache(&self) -> Result<u64> {
+        let root = self.cache_dir();
+        let mut removed = 0;
+        for entry in fs::read_dir(&root)? {
+            let path = entry?.path();
+            if path.is_file() || path.is_symlink() {
+                removed += fs::symlink_metadata(&path)?.len();
+                fs::remove_file(path)?;
+            } else if path.is_dir() {
+                removed += dir_size(&path);
+                fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(removed)
+    }
+    pub fn stats(&self) -> Result<LibraryStats> {
+        let db = self.connect()?;
+        let (samples,favorites,packs,total_bytes,demo_samples):(u64,u64,u64,u64,u64) = db.query_row("SELECT count(*),coalesce(sum(json_extract(payload,'$.favorite')),0),count(DISTINCT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack'))),coalesce(sum(source_size),0),coalesce(sum(json_extract(payload,'$.source')='demo'),0) FROM samples",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+        let vault_bytes: u64 =
+            db.query_row("SELECT COALESCE(SUM(bytes),0) FROM (SELECT path,bytes FROM prepared UNION SELECT path,bytes FROM daw_originals)", [], |r| {
+                r.get(0)
+            })?;
+        let root = self.vault_root()?;
+        Ok(LibraryStats {
+            samples,
+            favorites,
+            packs,
+            total_bytes,
+            vault_bytes,
+            cache_bytes: dir_size(&self.cache_dir()),
+            staging_bytes: dir_size(&root.join(".incoming")),
+            free_bytes: fs2::available_space(&root).unwrap_or(0),
+            vault_path: root.to_string_lossy().into_owned(),
+            demo_samples,
+        })
+    }
+    pub fn backup(&self) -> Result<PathBuf> {
+        let dir = self.config.data_dir.join("backups");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("library-snapshot.sqlite");
+        self.connect()?
+            .backup(rusqlite::DatabaseName::Main, &path, None)?;
+        Ok(path)
+    }
+    pub fn stack(&self) -> Result<Stack> {
+        Ok(self
+            .get_value("current_stack")?
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default())
+    }
+    pub fn save_stack(&self, stack: &Stack) -> Result<()> {
+        ensure!(
+            stack.tracks.len() <= 8,
+            "A stack can contain up to eight tracks"
+        );
+        ensure!(
+            stack.tempo.is_finite() && (20.0..=400.0).contains(&stack.tempo),
+            "Invalid stack tempo"
+        );
+        ensure!((1..=16).contains(&stack.bars), "Choose 1–16 bars");
+        validate_text(&stack.name, 100)?;
+        for track in &stack.tracks {
+            ensure!(
+                track.volume.is_finite() && (0.0..=1.5).contains(&track.volume),
+                "Invalid track volume"
+            );
+            ensure!(
+                track.semitones.is_finite() && (-24.0..=24.0).contains(&track.semitones),
+                "Invalid track pitch"
+            );
+            self.record(&track.sample_id)?;
+        }
+        self.set_value("current_stack", &serde_json::to_string(stack)?)
+    }
+    pub fn generate_stack(&self, tempo: f64, key: &str, genre: Option<String>) -> Result<Stack> {
+        use rand::seq::SliceRandom;
+        let pool = self
+            .search(&SearchQuery {
+                genre,
+                limit: Some(200),
+                ..Default::default()
+            })?
+            .samples;
+        let mut rng = rand::thread_rng();
+        let mut tracks = vec![];
+        for group in [
+            "Drums",
+            "Bass",
+            "Synth",
+            "Keys",
+            "Guitar",
+            "Vocals",
+            "Percussion",
+            "FX",
+        ] {
+            let matches: Vec<&Sample> = pool
+                .iter()
+                .filter(|s| {
+                    s.instrument == group
+                        && s.local_available
+                        && s.bpm.is_none_or(|b| (0.5..=2.0).contains(&(tempo / b)))
+                })
+                .collect();
+            if let Some(sample) = matches.choose(&mut rng) {
+                tracks.push(StackTrack {
+                    sample_id: sample.id.clone(),
+                    volume: if group == "Drums" { 0.8 } else { 0.55 },
+                    muted: false,
+                    solo: false,
+                    semitones: key_semitones(sample.key.as_deref(), Some(key)) as f32,
+                });
+            }
+        }
+        ensure!(
+            !tracks.is_empty(),
+            "Import some playable sounds before generating a stack"
+        );
+        let stack = Stack {
+            name: "New idea".into(),
+            tempo,
+            key: key.into(),
+            bars: 4,
+            tracks,
+        };
+        self.save_stack(&stack)?;
+        Ok(stack)
+    }
+    pub fn render_stack(
+        &self,
+        stack: &Stack,
+    ) -> Result<(audio::Audio, Vec<(String, audio::Audio)>)> {
+        self.save_stack(stack)?;
+        let rate = 48000;
+        let frames = (stack.bars as f64 * 4.0 * 60.0 / stack.tempo * rate as f64).round() as usize;
+        ensure!(
+            frames * 2 <= audio::MAX_SAMPLES,
+            "Stack is too long to render safely"
+        );
+        let mut mix = vec![0.0_f32; frames * 2];
+        let solo = stack.tracks.iter().any(|t| t.solo);
+        let mut stems = vec![];
+        for (index, track) in stack.tracks.iter().enumerate() {
+            if track.muted || (solo && !track.solo) {
+                continue;
+            }
+            let record = self.record(&track.sample_id)?;
+            let original = audio::decode(&self.resolve_audio(&track.sample_id)?)?;
+            let rendered = audio::render(
+                &original,
+                record.sample.bpm,
+                &RenderSpec {
+                    tempo: Some(stack.tempo),
+                    semitones: track.semitones,
+                    gain: 1.0,
+                    reverse: false,
+                },
+            )?;
+            let rendered = audio::resample_stereo(&rendered, rate);
+            let mut stem = vec![0.0_f32; frames * 2];
+            let oneshot = record.sample.kind == "One-shot";
+            let repeat = if oneshot {
+                (60.0 / stack.tempo * rate as f64).round() as usize * 2
+            } else {
+                rendered.samples.len()
+            };
+            for start in (0..stem.len()).step_by(repeat.max(2)) {
+                for (dest, &v) in stem[start..].iter_mut().zip(&rendered.samples) {
+                    *dest += v * track.volume;
+                }
+            }
+            for (dest, &v) in mix.iter_mut().zip(&stem) {
+                *dest += v;
+            }
+            stems.push((
+                format!("{:02}_{}", index + 1, safe_filename(&record.sample.name)),
+                audio::Audio {
+                    samples: stem,
+                    sample_rate: rate,
+                    channels: 2,
+                },
+            ));
+        }
+        let peak = mix.iter().fold(0.0_f32, |a, v| a.max(v.abs()));
+        if peak > 0.98 {
+            for v in &mut mix {
+                *v *= 0.98 / peak;
+            }
+        }
+        Ok((
+            audio::Audio {
+                samples: mix,
+                sample_rate: rate,
+                channels: 2,
+            },
+            stems,
+        ))
+    }
+    pub fn similar(&self, id: &str, limit: usize) -> Result<Vec<Sample>> {
+        let reference = self.record(id)?.sample;
+        let db = self.connect()?;
+        let mut stmt =
+            db.prepare("SELECT id,json_extract(payload,'$.features') FROM samples WHERE id!=?1")?;
+        let mut ranked = vec![];
+        for row in stmt.query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (candidate, features) = row?;
+            let features: Vec<f32> = serde_json::from_str(&features)?;
+            ranked.push((audio::cosine(&reference.features, &features), candidate));
+        }
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ranked
+            .into_iter()
+            .take(limit.min(100))
+            .map(|(_, id)| Ok(self.record(&id)?.sample))
+            .collect()
+    }
+}
+
+pub fn hash_file(path: &Path) -> Result<String> {
+    let mut input = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut chunk = vec![0_u8; 1024 * 1024];
+    loop {
+        let size = input.read(&mut chunk)?;
+        if size == 0 {
+            break;
+        }
+        digest.update(&chunk[..size]);
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+pub fn atomic_copy_to(source: &Path, target: &Path) -> Result<()> {
+    let mut input = File::open(source)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.flush()?;
+    output.sync_all()?;
+    Ok(())
+}
+pub fn safe_filename(input: &str) -> String {
+    let stem = Path::new(input)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let name: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(90)
+        .collect();
+    if name.is_empty() {
+        "sample".into()
+    } else {
+        name
+    }
+}
+fn dir_size(path: &Path) -> u64 {
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+fn looks_cloud_managed(path: &Path) -> bool {
+    let p = path.to_string_lossy().to_lowercase();
+    [
+        "/cloudstorage/",
+        "/mobile documents/",
+        "/dropbox/",
+        "/onedrive/",
+        "/google drive/",
+    ]
+    .iter()
+    .any(|v| p.contains(v))
+}
+pub fn validate_text(value: &str, max: usize) -> Result<()> {
+    ensure!(
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control),
+        "Text must contain 1–{max} printable characters"
+    );
+    Ok(())
+}
+fn apply_patch(sample: &mut Sample, patch: SamplePatch) -> Result<()> {
+    for (target, value, max) in [
+        (&mut sample.name, patch.name, 160),
+        (&mut sample.pack, patch.pack, 120),
+        (&mut sample.instrument, patch.instrument, 60),
+        (&mut sample.genre, patch.genre, 60),
+        (&mut sample.kind, patch.kind, 20),
+    ] {
+        if let Some(value) = value {
+            validate_text(&value, max)?;
+            *target = value.trim().into();
+        }
+    }
+    ensure!(
+        ["Loop", "One-shot"].contains(&sample.kind.as_str()),
+        "Sample type must be Loop or One-shot"
+    );
+    if let Some(bpm) = patch.bpm {
+        ensure!(
+            bpm.is_finite() && (20.0..=400.0).contains(&bpm),
+            "BPM must be 20–400"
+        );
+        sample.bpm = Some(bpm);
+    }
+    if let Some(key) = patch.key {
+        ensure!(key.len() <= 30, "Key is too long");
+        sample.key = if key.is_empty() { None } else { Some(key) };
+    }
+    if let Some(tags) = patch.tags {
+        ensure!(tags.len() <= 24, "Use at most 24 tags");
+        for tag in &tags {
+            validate_text(tag, 48)?;
+        }
+        sample.tags = tags;
+    }
+    Ok(())
+}
+pub fn infer_instrument(name: &str) -> &'static str {
+    match crate::taxonomy::classify(name).instrument.value.as_deref() {
+        Some("Drums") => "Drums",
+        Some("Bass") => "Bass",
+        Some("Keys") => "Keys",
+        Some("Guitar") => "Guitar",
+        Some("Vocals") => "Vocals",
+        Some("Percussion") => "Percussion",
+        Some("Synth") => "Synth",
+        Some("FX") => "FX",
+        _ => "Other",
+    }
+}
+/// Filename declarations win over estimates; ambiguous take/pack numbers do not.
+pub fn bpm_from_name(name: &str) -> Option<f64> {
+    let path = Path::new(name);
+    let stem = if audio::validate_audio_extension(path).is_ok() {
+        path.file_stem()?
+    } else {
+        path.file_name()?
+    }
+    .to_str()?
+    .to_ascii_lowercase();
+    let tokens: Vec<_> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let explicit = if *token == "bpm" {
+            tokens.get(i + 1).copied()
+        } else {
+            token
+                .strip_suffix("bpm")
+                .or_else(|| token.strip_prefix("bpm"))
+        };
+        if let Some(value) = explicit
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| (30.0..=300.0).contains(v))
+        {
+            return Some(value);
+        }
+    }
+    let mut values = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let previous = i
+            .checked_sub(1)
+            .and_then(|p| tokens.get(p))
+            .copied()
+            .unwrap_or("");
+        let next = tokens.get(i + 1).copied().unwrap_or("");
+        if [
+            "take", "part", "vol", "volume", "pack", "version", "v", "sample", "track",
+        ]
+        .contains(&previous)
+            || ["hz", "khz", "bit", "bits"].contains(&next)
+        {
+            continue;
+        }
+        if let Ok(value) = token.parse::<f64>() {
+            if (55.0..=210.0).contains(&value) {
+                values.push(value)
+            }
+        }
+    }
+    values.dedup();
+    if values.len() == 1 {
+        Some(values[0])
+    } else {
+        None
+    }
+}
+pub fn key_from_name(name: &str) -> Option<String> {
+    let stem = Path::new(name)
+        .file_stem()?
+        .to_str()?
+        .replace('♯', "#")
+        .replace('♭', "b");
+    let tokens: Vec<_> = stem
+        .split(|c: char| c.is_whitespace() || ['_', '-', '(', ')', '[', ']', '.'].contains(&c))
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (i, token) in tokens.iter().enumerate() {
+        let lower = token.to_ascii_lowercase();
+        for (note, canonical) in [
+            ("c#", "C#"),
+            ("db", "C#"),
+            ("d#", "D#"),
+            ("eb", "D#"),
+            ("f#", "F#"),
+            ("gb", "F#"),
+            ("g#", "G#"),
+            ("ab", "G#"),
+            ("a#", "A#"),
+            ("bb", "A#"),
+            ("c", "C"),
+            ("d", "D"),
+            ("e", "E"),
+            ("f", "F"),
+            ("g", "G"),
+            ("a", "A"),
+            ("b", "B"),
+        ] {
+            if let Some(tail) = lower.strip_prefix(note) {
+                let next = tokens
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let tail = if tail.is_empty() { next.as_str() } else { tail };
+                let mode = match tail {
+                    "min" | "minor" | "m" => "minor",
+                    "maj" | "major" => "major",
+                    _ => continue,
+                };
+                return Some(format!("{canonical} {mode}"));
+            }
+        }
+    }
+    None
+}
+pub fn key_semitones(from: Option<&str>, to: Option<&str>) -> i32 {
+    let pc = |s: &str| -> Option<i32> {
+        Some(match s.split_whitespace().next()? {
+            "C" => 0,
+            "C#" | "Db" => 1,
+            "D" => 2,
+            "D#" | "Eb" => 3,
+            "E" => 4,
+            "F" => 5,
+            "F#" | "Gb" => 6,
+            "G" => 7,
+            "G#" | "Ab" => 8,
+            "A" => 9,
+            "A#" | "Bb" => 10,
+            "B" => 11,
+            _ => return None,
+        })
+    };
+    match (from.and_then(pc), to.and_then(pc)) {
+        (Some(a), Some(b)) => (b - a + 6).rem_euclid(12) - 6,
+        _ => 0,
+    }
+}
+pub fn color_for(hash: &str) -> String {
+    ["mint", "amber", "violet", "rose", "blue", "cyan"]
+        [hash.bytes().map(|b| b as usize).sum::<usize>() % 6]
+        .into()
+}
+
+impl Library {
+    pub fn trim_cache(&self, keep: Option<&Path>) -> Result<u64> {
+        let limit = self.settings()?.cache_limit_gb as u64 * 1024 * 1024 * 1024;
+        let mut files = Vec::new();
+        let mut total = 0u64;
+        let mut removed = 0u64;
+        for entry in fs::read_dir(self.cache_dir())? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            let size = metadata.len();
+            total += size;
+            if keep != Some(path.as_path())
+                && path.extension().and_then(|v| v.to_str()) != Some("part")
+            {
+                files.push((metadata.modified().unwrap_or(UNIX_EPOCH), path, size));
+            }
+        }
+        files.sort_by_key(|f| f.0);
+        for (_, path, size) in files {
+            if total <= limit {
+                break;
+            }
+            fs::remove_file(path)?;
+            total = total.saturating_sub(size);
+            removed += size;
+        }
+        Ok(removed)
+    }
+}
+
+/// Alias names must not collide with samples.id (SQLite resolves GROUP BY to the source column).
+pub const PACK_LIST_SQL: &str = "SELECT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')) AS pack_identity,MAX(COALESCE(NULLIF(json_extract(payload,'$.packSeriesName'),''),json_extract(payload,'$.pack'))) AS pack_name,json_extract(payload,'$.color') AS color,count(*) AS n,json_extract(payload,'$.genre') AS genre,MAX(json_extract(payload,'$.coverAssetId')) AS cover FROM samples WHERE COALESCE(json_extract(payload,'$.ownerHidden'),0)=0 AND NOT(json_extract(payload,'$.cloudState')='removed' AND vault_path IS NULL) AND (?1 OR json_extract(payload,'$.source')!='demo') GROUP BY pack_identity ORDER BY max(json_extract(payload,'$.createdAt')) DESC LIMIT 1000";

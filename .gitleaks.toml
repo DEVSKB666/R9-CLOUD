@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and published checksums, not secrets"
+paths = [
+  '''crates/server/tests/fixtures/test-only-rsa\.pem''',
+  '''docs/DRIVE-IMPORT-REPAIR\.md''',
+]

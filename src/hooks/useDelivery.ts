@@ -1,0 +1,95 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { call, errorMessage } from "../api";
+export interface Transfer {
+  id: string;
+  state:
+    | "requesting"
+    | "downloading"
+    | "verifying"
+    | "preparing"
+    | "ready"
+    | "error";
+  received?: number;
+  total?: number;
+  error?: string;
+}
+export type DeliveryTransport = (
+  command: string,
+  args?: Record<string, unknown>,
+) => Promise<unknown>;
+export function useDelivery(
+  notify: (message: string, error?: boolean) => void,
+  refresh: () => Promise<void>,
+  invoke: DeliveryTransport = call,
+  assetKind: "sample" | "preset" = "sample",
+) {
+  const [transfers, setTransfers] = useState<Record<string, Transfer>>({});
+  const [preparing, setPreparing] = useState("");
+  const gesture = useRef<string | null>(null);
+  useEffect(() => {
+    const release = () => {
+      const id = gesture.current;
+      if (id) {
+        gesture.current = null;
+        void invoke("cancel_sample_drag", { gestureId: id }).catch(() => {});
+      }
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      release();
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+    };
+  }, [invoke]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const listener = listen<Transfer>("transfer-progress", (e) =>
+      setTransfers((v) => ({ ...v, [e.payload.id]: e.payload })),
+    );
+    return () => {
+      void listener.then((f) => f());
+    };
+  }, []);
+  const drag = useCallback(
+    async (sample: { id: string; version?: string }) => {
+      const id = crypto.randomUUID();
+      gesture.current = id;
+      try {
+        const result = (await invoke(`start_${assetKind}_drag`, {
+          id: sample.id,
+          gestureId: id,
+          ...(sample.version ? { version: sample.version } : {}),
+        })) as { status: string };
+        if (result.status === "prepared")
+          notify(assetKind === "preset" && !sample.version ? "Ready. Drag this preset into FL Studio." : "Ready. Drag this sound into your DAW.");
+        await refresh();
+      } catch (e) {
+        notify(errorMessage(e), true);
+      } finally {
+        if (gesture.current === id) gesture.current = null;
+      }
+    },
+    [notify, refresh, invoke, assetKind],
+  );
+  const prepare = useCallback(
+    async (sample: { id: string; version?: string }) => {
+      setPreparing(sample.id);
+      try {
+        await invoke(`prepare_${assetKind}`, { id: sample.id, ...(sample.version ? { version: sample.version } : {}) });
+        notify("Ready to drag. This file stays in your permanent library.");
+        await refresh();
+      } catch (e) {
+        notify(errorMessage(e), true);
+      } finally {
+        setPreparing("");
+      }
+    },
+    [notify, refresh, invoke, assetKind],
+  );
+  return { transfers, preparing, drag, prepare };
+}

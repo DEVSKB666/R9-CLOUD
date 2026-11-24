@@ -1,0 +1,142 @@
+import { useSyncExternalStore } from "react";
+import { call } from "../api";
+import type { Playback } from "../types";
+const idle: Playback = {
+  playing: false,
+  looping: false,
+  position: 0,
+  duration: 0,
+  volume: 0.75,
+  sampleId: "",
+  error: null,
+};
+let snapshot = idle;
+let rowSnapshot = { playing: false, progress: 0 };
+const inactiveRow = Object.freeze({ playing: false, progress: 0 });
+const listeners = new Set<() => void>();
+let timer: ReturnType<typeof setInterval> | undefined;
+let polling = false;
+let desiredSample: string | undefined;
+let selectionEpoch = 0;
+let requestSequence = Date.now();
+let requestedId = 0;
+let seekId = Date.now();
+let awaitingSeek: number | undefined;
+export function beginPlaybackSelection(id: string) {
+  desiredSample = id;
+  requestedId = requestSequence = Math.max(requestSequence + 1, Date.now());
+  selectionEpoch++;
+  awaitingSeek = undefined;
+  snapshot = { ...snapshot, sampleId: id, state: "connecting", playing: false,
+    position: 0, duration: 0, error: null, errorKind: null };
+  rowSnapshot = { playing: false, progress: 0 };
+  listeners.forEach(f => f());
+  return requestedId;
+}
+export function failPlaybackSelection(id: string, requestId: number) {
+  if (desiredSample !== id || requestedId !== requestId) return;
+  selectionEpoch++;
+  snapshot = { ...snapshot, state: "error", playing: false,
+    error: "Playback could not start. Try again.", errorKind: "unknown" };
+  listeners.forEach(f => f());
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  const epoch = selectionEpoch;
+  try {
+    const next = await call<Playback>("playback_status");
+    if (awaitingSeek !== undefined) return;
+    if (next.requestId !== undefined && next.requestId < requestedId) return;
+    if (epoch !== selectionEpoch || (desiredSample && next.sampleId !== desiredSample)) return;
+    desiredSample = undefined;
+    if (
+      Object.keys(next).every(
+        (k) => next[k as keyof Playback] === snapshot[k as keyof Playback],
+      )
+    )
+      return;
+    snapshot = next;
+    rowSnapshot = {
+      playing: next.playing,
+      progress: next.duration > 0 ? next.position / next.duration : 0,
+    };
+    listeners.forEach((f) => f());
+  } catch {
+    /* Offline catalog and UI remain usable without an audio device. */
+  } finally {
+    polling = false;
+  }
+}
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!timer) {
+    void poll();
+    timer = setInterval(() => void poll(), 120);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+}
+export function usePlayback() {
+  return useSyncExternalStore(
+    subscribe,
+    () => snapshot,
+    () => idle,
+  );
+}
+export function useSamplePlayback(id: string) {
+  return useSyncExternalStore(
+    subscribe,
+    () => (snapshot.sampleId === id ? rowSnapshot : inactiveRow),
+    () => inactiveRow,
+  );
+}
+export function getPlayback() {
+  return snapshot;
+}
+export async function controlPlayback(action: string, value?: number) {
+  const request = requestedId || null;
+  if (action === "seek" && value !== undefined && Number.isFinite(value) && snapshot.sampleId) {
+    const id = seekId = Math.max(seekId + 1, Date.now());
+    awaitingSeek = id;
+    selectionEpoch++;
+    snapshot = { ...snapshot, position: value, state: "seeking", playing: false };
+    rowSnapshot = { playing: false, progress: snapshot.duration > 0 ? value / snapshot.duration : 0 };
+    listeners.forEach(f => f());
+    try {
+      await call("playback_control", { action, value, requestId: request, seekId: id });
+    } finally {
+      if (awaitingSeek === id) awaitingSeek = undefined;
+      void poll();
+    }
+    return;
+  }
+  await call("playback_control", { action, value: value ?? null, requestId: request });
+  void poll();
+}
+
+// Share one intent timer across virtualized rows; crossing rows cancels stale intent.
+let warmTimer: ReturnType<typeof setTimeout> | undefined;
+let warmId = "";
+export function warmSample(id: string) {
+  if (warmId === id) return;
+  clearTimeout(warmTimer);
+  warmId = id;
+  warmTimer = setTimeout(() => {
+    warmTimer = undefined;
+    void call("warm_preview", { id }).catch(() => {});
+    // Native preparation expires after 15 seconds; allow a later hover to refresh it.
+    warmId = "";
+  }, 120);
+}
+export function cancelWarmSample() {
+  clearTimeout(warmTimer);
+  warmTimer = undefined;
+  warmId = "";
+}

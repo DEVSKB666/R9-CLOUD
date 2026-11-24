@@ -1,0 +1,35 @@
+# Opt-in overlay. Do not start until hostname ownership and real playback checks pass.
+services:
+  api:
+    environment:
+      FULL_STREAM_ENABLED: ${FULL_STREAM_ENABLED:-false}
+      MEDIA_PUBLIC_URL: https://cloud.r9clubradio.com
+  media:
+    image: samplevault-server:current
+    pull_policy: never
+    command: ["--media"]
+    env_file: ${SAMPLEVAULT_ENV_FILE:-../.env}
+    environment:
+      FULL_STREAM_ENABLED: ${FULL_STREAM_ENABLED:-false}
+      CLOUD_DATA_DIR: /data/cloud
+      MEDIA_PUBLIC_URL: https://cloud.r9clubradio.com
+    ports: ["127.0.0.1:58788:8788"]
+    volumes: ["catalog:/data"]
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1
+    security_opt: ["no-new-privileges:true"]
+    profiles: ["full-stream"]
+  media-tunnel:
+    user: "10001:10001"
+    image: ${SAMPLEVAULT_CLOUDFLARED_IMAGE:?Set an official cloudflare/cloudflared image pinned by digest}
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/media_tunnel_token"]
+    secrets: [media_tunnel_token]
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt: ["no-new-privileges:true"]
+    profiles: ["full-stream"]
+secrets:
+  media_tunnel_token:
+    file: ${SAMPLEVAULT_TUNNEL_TOKEN_FILE:?Set the private token file path}

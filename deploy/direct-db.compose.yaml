@@ -1,0 +1,11 @@
+# VPS-only; requires full-stream.compose.yaml. No public database listener.
+x-private-db-route: &private-db-route
+  extra_hosts: ["db.vjwxobvseelumvgmqowp.supabase.co:172.21.0.1"]
+services:
+  api: *private-db-route
+  worker: *private-db-route
+  # Preserve the independently verified playback binary during the DB route repair.
+  media:
+    <<: *private-db-route
+    image: samplevault-server:media-stable-20261114
+    pull_policy: never

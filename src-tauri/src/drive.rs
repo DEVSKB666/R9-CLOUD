@@ -1,0 +1,1114 @@
+//! Desktop delivery: metadata, bounded previews, and one verified original at a time.
+use crate::{remote, State};
+use anyhow::{ensure, Context, Result};
+use samplevault_library::{audio, daw::DawLayout, PreparedSample, RenderSpec, Sample};
+#[cfg(test)]
+use samplevault_library::library::hash_file;
+use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tauri::Emitter;
+use tokio::io::AsyncWriteExt;
+
+fn valid_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok()
+        || (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+pub fn retire_legacy_previews(library:&samplevault_library::Library)->Result<u64>{
+    if library.get_value("ram_only_listen_v1")?.as_deref()==Some("1"){return Ok(0);}
+    let root=library.cache_dir();ensure!(!root.is_symlink(),"Preview cache cannot be a symlink");
+    let mut removed=0;
+    for entry in std::fs::read_dir(root)?{
+        let entry=entry?;if !entry.file_type()?.is_file(){continue;}
+        let name=entry.file_name();let name=name.to_string_lossy();
+        let Some(id)=name.strip_prefix("preview_")else{continue;};
+        let id=id.strip_suffix(".wav").or_else(||id.strip_suffix(".part")).unwrap_or(id);
+        if valid_id(id){let bytes=entry.metadata()?.len();std::fs::remove_file(entry.path())?;removed+=bytes;}
+    }
+    library.set_value("ram_only_listen_v1","1")?;Ok(removed)
+}
+fn media_url(state: &State, value: &str) -> Result<url::Url> {
+    let url = url::Url::parse(value)?;
+    ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "Media URL contains unexpected credentials"
+    );
+    if url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|h| h.ends_with(".r2.cloudflarestorage.com"))
+    {
+        return Ok(url);
+    }
+    let settings = state.library.settings()?;
+    if let Ok(storage) = url::Url::parse(&settings.supabase_url) {
+        if url.scheme() == "https" && url.origin() == storage.origin()
+            && url.path().starts_with("/storage/v1/object/sign/samplevault-previews/") {
+            return Ok(url);
+        }
+    }
+    let base = remote::api_url(&settings, "/v1/catalog")?;
+    ensure!(
+        url.origin() == base.origin()
+            && (url.path().starts_with("/v1/media/")
+                || url.path().starts_with("/v1/preset-media/")),
+        "Media URL escaped the configured backend"
+    );
+    Ok(url)
+}
+fn original_url(value: &str, id: &str, checksum: bool) -> Result<url::Url> {
+    let url = url::Url::parse(value)?;
+    let path = if checksum { format!("/v1/original/{id}/checksum") } else { format!("/v1/original/{id}") };
+    ensure!(remote::valid_media_origin(&url) && url.path() == path,
+        "Original URL escaped the configured media service");
+    Ok(url)
+}
+
+struct DownloadChecksum {
+    url: url::Url,
+    version: String,
+}
+
+pub(crate) async fn transfer(
+    state: &State,
+    url: &str,
+    partial: &Path,
+    total: u64,
+    hash: &str,
+    progress: impl Fn(u64),
+    verifying: impl FnOnce(),
+) -> Result<()> {
+    ensure!(samplevault_library::cloud::valid_sha(hash), "Original download checksum is invalid");
+    transfer_verified(state, media_url(state,url)?, partial, total, Some(hash), None, false, progress, verifying)
+        .await.map(|_| ())
+}
+
+async fn transfer_verified(
+    state: &State,
+    url: url::Url,
+    partial: &Path,
+    total: u64,
+    hash: Option<&str>,
+    checksum: Option<DownloadChecksum>,
+    scoped: bool,
+    progress: impl Fn(u64),
+    verifying: impl FnOnce(),
+) -> Result<String> {
+    ensure!(total > 0 && total <= 512 * 1024 * 1024, "Original download size is invalid");
+    let dir = partial.parent().context("Transfer directory is missing")?;
+    ensure!(!partial.is_symlink(), "Transfer path cannot be a symlink");
+    let mut offset = tokio::fs::metadata(partial)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if offset > total {
+        tokio::fs::remove_file(partial).await?;
+        offset = 0;
+    }
+    state.library.ensure_space(dir, total - offset)?;
+    let mut digest = Sha256::new();
+    if offset > 0 {
+        let source = partial.to_path_buf();
+        let prefix = offset;
+        digest = tauri::async_runtime::spawn_blocking(move || -> Result<Sha256> {
+            use std::io::Read;
+            let mut file = std::fs::File::open(source)?.take(prefix);
+            let mut digest = Sha256::new();
+            let mut count = 0;
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let bytes = file.read(&mut buffer)?;
+                if bytes == 0 { break; }
+                digest.update(&buffer[..bytes]);
+                count += bytes as u64;
+            }
+            ensure!(count == prefix, "Saved download changed before resuming");
+            Ok(digest)
+        }).await??;
+    }
+    if offset < total {
+        let mut req = state.http.get(url);
+        if scoped || offset > 0 {
+            req = req.header("Range", format!("bytes={offset}-"));
+        }
+        let mut response = req.send().await.map_err(|error| error.without_url())?.error_for_status().map_err(|error| error.without_url())?;
+        if scoped {
+            ensure!(response.status().as_u16() == 206, "Download server did not return a byte range");
+        }
+        if offset > 0 && response.status().as_u16() != 206 {
+            state.library.ensure_space(dir, total)?;
+            offset = 0;
+            digest = Sha256::new();
+        }
+        if response.status().as_u16() == 206 {
+            let range = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            ensure!(
+                range == format!("bytes {offset}-{}/{total}", total - 1),
+                "Download range did not match the saved position"
+            );
+        }
+        let mut options = tokio::fs::OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.write(true)
+            .create(true)
+            .append(offset > 0)
+            .truncate(offset == 0)
+            .open(partial)
+            .await?;
+        ensure!(file.metadata().await?.len() == offset, "Saved download size changed");
+        let mut last = std::time::Instant::now();
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.without_url())? {
+            offset += chunk.len() as u64;
+            ensure!(offset <= total, "Download exceeded its expected size");
+            digest.update(&chunk);
+            file.write_all(&chunk).await?;
+            if last.elapsed() > Duration::from_millis(100) {
+                progress(offset);
+                last = std::time::Instant::now();
+            }
+        }
+        file.sync_all().await?;
+    }
+    ensure!(
+        offset == total,
+        "Download interrupted. Retry to resume from the saved position."
+    );
+    progress(total);
+    verifying();
+    let expected = if let Some(hash) = hash {
+        hash.to_ascii_lowercase()
+    } else {
+        let checksum = checksum.context("Original checksum is missing")?;
+        let response = state.http.get(checksum.url).timeout(Duration::from_secs(6))
+            .send().await.map_err(|error| error.without_url())?;
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            // A previously complete partial can outlive the server's verified spool.
+            tokio::fs::remove_file(partial).await?;
+        }
+        let manifest = remote::response(response).await?;
+        ensure!(manifest["version"] == checksum.version, "Original changed during download");
+        manifest["sha256"].as_str().filter(|sha| samplevault_library::cloud::valid_sha(sha))
+            .context("Original checksum is invalid")?.to_ascii_lowercase()
+    };
+    let actual = hex::encode(digest.finalize());
+    if actual != expected {
+        let _ = tokio::fs::remove_file(partial).await;
+        anyhow::bail!("Audio integrity check failed; no DAW file was created");
+    }
+    Ok(expected)
+}
+pub async fn prepare_original(app: &tauri::AppHandle, state: &State, id: &str) -> Result<PreparedSample> {
+    prepare_selected_original(Some(app), state, id).await
+}
+
+async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State, id: &str) -> Result<PreparedSample> {
+    let started = std::time::Instant::now();
+    ensure!(valid_id(id), "Invalid sound ID");
+    if let Some(prepared) = ready_original(state, id).await? {
+        tracing::debug!(elapsed_ms=started.elapsed().as_millis(), "DAW original ready from disk");
+        return Ok(prepared);
+    }
+    let _guard = state.download_gate.lock().await;
+    if let Some(prepared) = ready_original(state, id).await? {
+        return Ok(prepared);
+    }
+    let record = state.library.record(id)?;
+    let library = state.library.clone();
+    let id_owned = id.to_owned();
+    if record.sample.source != "cloud" {
+        return tauri::async_runtime::spawn_blocking(move || library.prepare(&id_owned, &RenderSpec::default())).await?;
+    }
+
+    let root = library.vault_root()?.canonicalize()?;
+    if let Some(path) = record.vault_path.filter(|path| path.is_file()) {
+        // Existing DAW projects can still use the legacy file offline. Resolve
+        // the source layout before making a new pack folder for that original.
+        let manifest = tokio::time::timeout(Duration::from_secs(4), original_manifest(state, id)).await;
+        let Ok(Ok(manifest)) = manifest else {
+            return tauri::async_runtime::spawn_blocking(move || library.prepare(&id_owned, &RenderSpec::default())).await?;
+        };
+        let layout = delivery_layout(&manifest, &record.sample)?;
+        let prepared = tauri::async_runtime::spawn_blocking(move || {
+            library.copy_legacy_daw_original(&id_owned, &root, &layout, &path, &record.hash)
+        }).await??;
+        if let Some(app) = app { let _ = app.emit("library-changed", ()); }
+        return Ok(prepared);
+    }
+
+    let job = format!("download:{id}");
+    state.library.connect()?.execute(
+        "INSERT INTO jobs(id,kind,sample_id,payload,state) VALUES(?1,'store_download',?2,?3,'running')
+        ON CONFLICT(id) DO UPDATE SET state='running',error=NULL",
+        rusqlite::params![job,id,json!({"id":id}).to_string()],
+    )?;
+    let result = receive_original(app, state, id, &root).await;
+    match &result {
+        Ok(prepared) => {
+            state.library.connect()?.execute("UPDATE jobs SET state='complete',error=NULL WHERE id=?1", [&job])?;
+            emit_transfer(app, id, "ready", prepared.bytes, prepared.bytes);
+            if let Some(app) = app { let _ = app.emit("library-changed", ()); }
+            tracing::debug!(elapsed_ms=started.elapsed().as_millis(), bytes=prepared.bytes, "DAW download ready");
+        }
+        Err(error) => {
+            let status = if error.is::<samplevault_library::daw::DawConflict>() { "failed" } else { "retry" };
+            state.library.connect()?.execute(
+                "UPDATE jobs SET state=?1,attempts=attempts+1,error=?2 WHERE id=?3",
+                rusqlite::params![status, error.to_string(), job],
+            )?;
+            if let Some(app) = app {
+                let _ = app.emit("transfer-progress", json!({"id":id,"state":"error","error":error.to_string()}));
+            }
+        }
+    }
+    result
+}
+
+async fn ready_original(state: &State, id: &str) -> Result<Option<PreparedSample>> {
+    let library = state.library.clone();
+    let id = id.to_owned();
+    tauri::async_runtime::spawn_blocking(move || library.ready_daw_original(&id)).await?
+}
+
+fn emit_transfer(app: Option<&tauri::AppHandle>, id: &str, state: &str, received: u64, total: u64) {
+    if let Some(app) = app {
+        let _ = app.emit("transfer-progress", json!({"id":id,"state":state,"received":received,"total":total}));
+    }
+}
+
+async fn original_manifest(state: &State, id: &str) -> Result<Value> {
+    remote::request(state, "POST", &format!("/v1/downloads/{id}?delivery=daw"), None).await
+}
+
+fn delivery_layout(manifest: &Value, sample: &Sample) -> Result<DawLayout> {
+    let product = &manifest["sample"];
+    ensure!(product["id"].as_str() == Some(&sample.id), "Download returned a different sound");
+    if let Some(path) = manifest.get("dawLayout") {
+        return Ok(serde_json::from_value(path.clone())?);
+    }
+    // The legacy API already sends the indexed folder where available.
+    Ok(DawLayout::from_catalog(
+        product["packName"].as_str().unwrap_or(&sample.pack),
+        product["folderPath"].as_str().unwrap_or(&sample.folder_path),
+        product["filename"].as_str().context("Original filename is missing")?,
+    ))
+}
+
+async fn receive_original(
+    app: Option<&tauri::AppHandle>, state: &State, id: &str, root: &Path,
+) -> Result<PreparedSample> {
+    let sample = state.library.record(id)?.sample;
+    let mut failure = None;
+    for attempt in 0..3 {
+        emit_transfer(app, id, "requesting", 0, 0);
+        let manifest = original_manifest(state, id).await?;
+        let hash = manifest["sha256"].as_str().filter(|hash| samplevault_library::cloud::valid_sha(hash));
+        let size = manifest["bytes"].as_u64().context("Original size is missing")?;
+        let version = manifest["version"].as_str().filter(|value| value.len() <= 256);
+        // Old ZIP grants sent an empty version. Their sample ID is versioned and
+        // the same signed checksum endpoint still authenticates the bytes.
+        ensure!(!manifest.get("dawLayout").is_some_and(|_| version == Some("")), "Original version is missing");
+        let checksum = if let Some(value) = manifest["checksumUrl"].as_str() {
+            Some(DownloadChecksum {
+                url: original_url(value, id, true)?,
+                version: version.context("Original version is missing")?.to_owned(),
+            })
+        } else { None };
+        ensure!(hash.is_some() || checksum.is_some(), "Original checksum is missing");
+        let layout = delivery_layout(&manifest, &sample)?;
+        state.library.daw_destination(root, &layout)?;
+        let incoming = samplevault_library::cloud::incoming_at(&state.library, root)?;
+        if let Some(expected) = hash {
+            let library = state.library.clone();
+            let (root, layout, id, expected) = (root.to_path_buf(), layout.clone(), id.to_owned(), expected.to_ascii_lowercase());
+            if let Some(prepared) = tauri::async_runtime::spawn_blocking(move || {
+                library.reuse_daw_destination(&id, &root, &layout, &expected, size)
+            }).await?? {
+                return Ok(prepared);
+            }
+        }
+        let partial_key = if let Some(hash) = hash {
+            hash.to_ascii_lowercase()
+        } else {
+            hex::encode(Sha256::digest(format!("{id}:{}", version.context("Original version is missing")?)))
+        };
+        let partial = incoming.join(format!("{partial_key}.part"));
+        let value = manifest["url"].as_str().context("Original URL is missing")?;
+        let scoped = version.is_some();
+        let url = if scoped { original_url(value, id, false)? } else { media_url(state, value)? };
+        match transfer_verified(
+            state, url, &partial, size, hash, checksum, scoped,
+            |received| emit_transfer(app, id, "downloading", received, size),
+            || emit_transfer(app, id, "verifying", size, size),
+        ).await {
+            Err(error) => {
+                failure = Some(error);
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
+                }
+            }
+            Ok(hash) => {
+                emit_transfer(app, id, "preparing", size, size);
+                let library = state.library.clone();
+                let (root, id) = (root.to_path_buf(), id.to_owned());
+                return tauri::async_runtime::spawn_blocking(move || {
+                    library.finish_daw_original(&id, &root, &layout, &partial, &hash, size)
+                }).await?;
+            }
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("Could not download original audio")))
+}
+pub async fn preview(app: &tauri::AppHandle, state: &State, id: &str) -> Result<PathBuf> {
+    ensure!(valid_id(id), "Invalid sound ID");
+    let _cache = state.preview_gate.read().await;
+    static KEYS: std::sync::LazyLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::LazyLock::new(Default::default);
+    let key = {
+        let mut keys = KEYS.lock().unwrap();
+        keys.retain(|_, v| v.strong_count() > 0);
+        let key = keys
+            .get(id)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_else(|| std::sync::Arc::new(tokio::sync::Mutex::new(())));
+        keys.insert(id.into(), std::sync::Arc::downgrade(&key));
+        key
+    };
+    let _same_sample = key.lock().await;
+    let path = state.library.cache_dir().join(format!("preview_{id}.wav"));
+    if path.is_file() && !path.is_symlink() {
+        std::fs::File::open(&path)?.set_modified(std::time::SystemTime::now())?;
+        return Ok(path);
+    }
+    let value = remote::request(state, "GET", &format!("/v1/previews/{id}"), None).await?;
+    let path = receive_preview(
+        state,
+        id,
+        value["url"].as_str().context("Preview URL is missing")?,
+    )
+    .await?;
+    let _ = app.emit("preview-ready", json!({"id":id}));
+    Ok(path)
+}
+async fn receive_preview(state: &State, id: &str, url: &str) -> Result<PathBuf> {
+    ensure!(valid_id(id), "Invalid sound ID");
+    let path = state.library.cache_dir().join(format!("preview_{id}.wav"));
+    let mut response = state
+        .http
+        .get(media_url(state, url)?)
+        .send()
+        .await?
+        .error_for_status()?;
+    let partial = path.with_extension("part");
+    ensure!(
+        !partial.is_symlink(),
+        "Preview transfer path cannot be a symlink"
+    );
+    state
+        .library
+        .ensure_space(&state.library.cache_dir(), 24 * 1024 * 1024)?;
+    struct PreviewStaging(PathBuf);
+    impl Drop for PreviewStaging {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _staging = PreviewStaging(partial.clone());
+    let mut output = tokio::fs::File::create(&partial).await?;
+    let mut size = 0u64;
+    while let Some(chunk) = response.chunk().await? {
+        size += chunk.len() as u64;
+        ensure!(
+            size <= 24 * 1024 * 1024,
+            "Preview exceeds its download limit"
+        );
+        output.write_all(&chunk).await?;
+    }
+    output.sync_all().await?;
+    drop(output);
+    let file = partial.clone();
+    tauri::async_runtime::spawn_blocking(move || audio::decode(&file)).await??;
+    tokio::fs::rename(&partial, &path).await?;
+    state.library.trim_cache(Some(&path))?;
+    Ok(path)
+}
+pub async fn sync_catalog(state: &State) -> Result<Value> {
+    let _guard = state.catalog_gate.lock().await;
+    let initial = state.library.get_value("remote_catalog_cursor")?.is_none();
+    let mut cursor = state
+        .library
+        .get_value("remote_catalog_cursor")?
+        .unwrap_or_default();
+    let mut added = 0usize;
+    let mut changed = 0usize;
+    loop {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("cursor", &cursor)
+            .finish();
+        // This endpoint and its SSE companion expose published metadata publicly.
+        // Catalog paging must not wait for Keychain/session access on every page.
+        let settings=state.library.settings()?;
+        let url=remote::api_url(&settings,&format!("/v1/catalog/changes?{query}"))?;
+        let response = state.http.get(url).header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .send().await.context("Cannot refresh catalog metadata")?;
+        let result = remote::response(response).await?;
+        let events = result["events"]
+            .as_array()
+            .context("Catalog change list is missing")?;
+        let mut db = state.library.connect()?;
+        let tx = db.transaction()?;
+        for event in events {
+            if event["action"] == "remove" {
+                if let Some(id) = event["id"].as_str() {
+                    tx.execute("UPDATE samples SET payload=json_set(payload,'$.cloudState','removed') WHERE id=?1 AND json_extract(payload,'$.source')='cloud'",[id])?;
+                    if event["hiddenByOwner"] == true {
+                        tx.execute("UPDATE samples SET payload=json_set(payload,'$.ownerHidden',1) WHERE id=?1",[id])?;
+                    }
+                    changed += 1;
+                }
+                continue;
+            }
+            let product = &event["sample"];
+            let id = product["id"]
+                .as_str()
+                .context("Catalog sample ID missing")?;
+            ensure!(
+                id.len() == 64 || uuid::Uuid::parse_str(id).is_ok(),
+                "Invalid catalog sample ID"
+            );
+            let existing = state.library.record(id).ok();
+            let fresh = existing.is_none();
+            let mut sample = existing
+                .as_ref()
+                .map(|v| v.sample.clone())
+                .unwrap_or_else(|| Sample {
+                    id: id.into(),
+                    name: String::new(),
+                    filename: String::new(),
+                    pack: String::new(),
+                    pack_id: String::new(),
+                    pack_series_id: String::new(),
+                    pack_series_name: String::new(),
+                    pack_product: String::new(),
+                    folder_path: String::new(),
+                    cover_asset_id: None,
+                    category_ids: vec![],
+                    instrument: "Other".into(),
+                    genre: "Uncategorized".into(),
+                    kind: "Loop".into(),
+                    bpm: None,
+                    key: None,
+                    duration: 0.,
+                    sample_rate: 0,
+                    channels: 0,
+                    bytes: 0,
+                    tags: vec![],
+                    waveform: vec![],
+                    waveform_envelope: None,
+                    waveform_v3: None,
+                    waveform_duration: None,
+                    features: vec![],
+                    favorite: false,
+                    source: "cloud".into(),
+                    local_available: false,
+                    ready: false,
+                    color: samplevault_library::library::color_for(id),
+                    cloud_state: "online".into(),
+                    analysis_state: "pending".into(),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                });
+            sample.name = product["name"].as_str().unwrap_or("Sound").into();
+            sample.filename = product["filename"].as_str().unwrap_or("sample.wav").into();
+            sample.pack = product["packName"]
+                .as_str()
+                .unwrap_or("Cloud library")
+                .into();
+            sample.pack_id = product["packId"].as_str().unwrap_or("").into();
+            sample.pack_series_id = product["packSeriesId"]
+                .as_str()
+                .unwrap_or(&sample.pack_id)
+                .into();
+            sample.pack_series_name = product["packSeriesName"]
+                .as_str()
+                .unwrap_or(&sample.pack)
+                .into();
+            sample.pack_product = product["packProduct"].as_str().unwrap_or("").into();
+            sample.folder_path = product["folderPath"].as_str().unwrap_or("").into();
+            sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
+            sample.cover_asset_id = product["coverAssetId"].as_str().map(str::to_owned);
+            sample.category_ids = product["categoryIds"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            sample.instrument = product["instrument"].as_str().unwrap_or("Other").into();
+            sample.genre = product["genre"].as_str().unwrap_or("Uncategorized").into();
+            sample.kind = product["kind"].as_str().unwrap_or("Loop").into();
+            if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
+                sample.duration = product["duration"].as_f64().unwrap_or(0.);
+                sample.bpm = product["bpm"].as_f64();
+                sample.key = product["key"].as_str().map(str::to_owned);
+                sample.waveform =
+                    serde_json::from_value(product["waveform"].clone()).unwrap_or_default();
+                sample.waveform_duration = product["waveformDuration"].as_f64();
+            }
+            sample.waveform_envelope = product["waveformEnvelope"].as_str().map(str::to_owned);
+            sample.waveform_v3 = serde_json::from_value(product["waveformV3"].clone()).unwrap_or_default();
+            if sample.waveform_envelope.is_some() {
+                sample.waveform_duration = product["waveformDuration"].as_f64();
+            }
+            if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
+                sample.analysis_state = product["analysisState"]
+                    .as_str()
+                    .unwrap_or(if sample.waveform.is_empty() {
+                        "pending"
+                    } else {
+                        "ready"
+                    })
+                    .into();
+            }
+            sample.bytes = product["bytes"].as_u64().unwrap_or(sample.bytes);
+            if sample.cloud_state == "removed" {
+                sample.cloud_state = "online".into();
+            }
+            sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
+            tx.execute("INSERT INTO samples VALUES(?1,?2,?3,'','cloud',NULL,?4,0) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",rusqlite::params![id,format!("remote:{id}"),serde_json::to_string(&sample)?,sample.bytes as i64])?;
+            if fresh {
+                added += 1;
+            }
+            changed += 1;
+        }
+        cursor = result["cursor"]
+            .as_str()
+            .context("Catalog cursor missing")?
+            .into();
+        tx.execute("INSERT INTO settings VALUES('remote_catalog_cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&cursor])?;
+        tx.commit()?;
+        if result["hasMore"] != true {
+            break;
+        }
+    }
+    if added > 0 {
+        let catalog = samplevault_library::cloud::Catalog::new(state.library.clone())?;
+        catalog.notify(
+            if initial {
+                "Library connected"
+            } else {
+                "New sounds"
+            },
+            &format!("{added} sounds added to your library"),
+            "",
+            "",
+        )?;
+    }
+    Ok(json!({"added":added,"changed":changed,"cursor":cursor}))
+}
+
+#[derive(Default)]
+struct EventDecoder {
+    buffer: String,
+}
+impl EventDecoder {
+    fn push(&mut self, chunk: &[u8]) -> Result<usize> {
+        self.buffer.push_str(std::str::from_utf8(chunk)?);
+        ensure!(
+            self.buffer.len() < 65536,
+            "Catalog event exceeded its size limit"
+        );
+        let mut count = 0;
+        while let Some(end) = self.buffer.find("\n\n") {
+            let block = self.buffer[..end].to_owned();
+            self.buffer.drain(..end + 2);
+            if block.lines().any(|line| line.trim() == "event: catalog") {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+}
+pub fn catalog_failure_status(error: &anyhow::Error) -> &'static str {
+    if error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|error| error.status().is_none())
+    {
+        "offline"
+    } else {
+        "unavailable"
+    }
+}
+
+pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
+    let mut failures = 0;
+    loop {
+        let mut connected_at = None;
+        let result: Result<()> = async {
+            let initial = sync_catalog(&state).await?;
+            if initial["changed"].as_u64().unwrap_or(0) > 0 {
+                let _ = app.emit("library-changed", ());
+                let _ = app.emit("cloud-notification", ());
+            }
+            let settings = state.library.settings()?;
+            let url = remote::api_url(&settings, "/v1/events")?;
+            let client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(45))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            let mut request = client.get(url).header("Accept", "text/event-stream");
+            if let Some(cursor) = state.library.get_value("remote_catalog_cursor")? {
+                request = request.header("Last-Event-ID", cursor);
+            }
+            let mut response = request.send().await?.error_for_status()?;
+            connected_at = Some(std::time::Instant::now());
+            let _ = app.emit("catalog-status", json!({"status":"online"}));
+            let mut decoder = EventDecoder::default();
+            while let Some(chunk) = response.chunk().await? {
+                if state.library.settings()?.api_url != settings.api_url {
+                    break;
+                }
+                if decoder.push(&chunk)? > 0 {
+                    let result = sync_catalog(&state).await?;
+                    if result["changed"].as_u64().unwrap_or(0) > 0 {
+                        let _ = app.emit("library-changed", ());
+                        let _ = app.emit("cloud-notification", ());
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let status = result
+            .as_ref()
+            .err()
+            .map(catalog_failure_status)
+            .unwrap_or("offline");
+        let _ = app.emit("catalog-status", json!({ "status": status }));
+        if let Err(error) = result {
+            tracing::debug!(%error,"Live catalog reconnecting");
+        }
+        if connected_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(30)) {
+            failures = 0;
+        }
+        let delay = (5u64 << failures).min(60);
+        failures = (failures + 1).min(4);
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_cleanup_only_removes_generated_previews_and_keeps_vault(){
+        let temp=tempfile::tempdir().unwrap();let library=samplevault_library::Library::open(samplevault_library::LibraryConfig{data_dir:temp.path().join("data"),music_dir:temp.path().join("music"),min_free_bytes:0}).unwrap();
+        let generated=library.cache_dir().join(format!("preview_{}.wav","a".repeat(64)));std::fs::write(&generated,b"cached").unwrap();
+        let unrelated=library.cache_dir().join("keep.wav");std::fs::write(&unrelated,b"keep").unwrap();
+        let original=library.config.music_dir.join("Original.WAV");std::fs::write(&original,b"original").unwrap();
+        assert_eq!(retire_legacy_previews(&library).unwrap(),6);assert!(!generated.exists());assert!(unrelated.exists());assert!(original.exists());assert_eq!(retire_legacy_previews(&library).unwrap(),0);
+    }
+    #[test]
+    fn sse_chunks_are_reassembled() {
+        let mut d = EventDecoder::default();
+        assert_eq!(d.push(b"event: cat").unwrap(), 0);
+        assert_eq!(
+            d.push(b"alog\nid: 1\ndata: {}\n\n: keepalive\n\n").unwrap(),
+            1
+        );
+        assert_eq!(
+            d.push(b"event: catalog\ndata: 2\n\nevent: catalog\ndata: 3\n\n")
+                .unwrap(),
+            2
+        );
+    }
+    #[test]
+    fn ids_are_bounded() {
+        assert!(!valid_id("../private"));
+        assert!(valid_id(&"a".repeat(64)));
+    }
+}
+
+// Only resume downloads the user already requested; catalog entries never enqueue originals.
+pub async fn resume_requested(app: tauri::AppHandle, state: State) {
+    loop {
+        if let Ok(session) = remote::session(&state).await {
+            if session["accessStatus"] == "active" {
+                let ids:Vec<String>=(||->Result<_>{let db=state.library.connect()?;let mut st=db.prepare("SELECT sample_id FROM jobs WHERE kind='store_download' AND state IN ('running','retry') AND attempts<3 ORDER BY rowid LIMIT 10")?;let rows=st.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)})().unwrap_or_default();
+                let preset_ids:Vec<String>=(||->Result<_>{let db=state.library.connect()?;let mut st=db.prepare("SELECT sample_id FROM jobs WHERE kind='preset_download' AND state IN ('running','retry') AND attempts<3 LIMIT 10")?;let rows=st.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)})().unwrap_or_default();
+                for id in preset_ids {
+                    let _ = crate::presets::ensure_local(&app, &state, &id).await;
+                }
+                for id in ids {
+                    if let Err(e) = prepare_original(&app, &state, &id).await {
+                        tracing::debug!(%e,"Requested original will retry");
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn catalog_distinguishes_backend_failure_from_connection_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read(&mut [0; 2048]).await.unwrap();
+            let body = r#"{"code":"DATABASE_ERROR","error":"Please retry."}"#;
+            let response = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = remote::client();
+        let url = format!("http://{address}/v1/catalog/changes");
+        let response = client.get(&url).send().await.unwrap();
+        let failure = remote::response(response).await.unwrap_err();
+        assert_eq!(catalog_failure_status(&failure), "unavailable");
+        server.await.unwrap();
+
+        let failure = client.get(&url).send().await.unwrap_err();
+        assert_eq!(catalog_failure_status(&failure.into()), "offline");
+    }
+
+    fn state(temp: &tempfile::TempDir, port: u16) -> State {
+        let library = samplevault_library::Library::open(samplevault_library::LibraryConfig {
+            data_dir: temp.path().join("data"),
+            music_dir: temp.path().join("music"),
+            min_free_bytes: 0,
+        })
+        .unwrap();
+        let mut settings = library.settings().unwrap();
+        settings.api_url = format!("http://127.0.0.1:{port}");
+        library.save_settings(&settings).unwrap();
+        State {
+            library,
+            player: crate::playback::Player::new(),
+            http: remote::client(),
+            download_gate: Arc::new(tokio::sync::Mutex::new(())),
+            preview_gate: Arc::new(tokio::sync::RwLock::new(())),
+            catalog_gate: Arc::new(tokio::sync::Mutex::new(())),
+            drag: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+    #[tokio::test]
+    #[ignore = "requires an active Dev owner session and user-selected live test samples"]
+    async fn live_selected_originals_verify_paths_and_report_timings() {
+        let config = std::env::var_os("SAMPLEVAULT_DAW_TEST_SAMPLES").expect("Provide test sample metadata");
+        let samples: Vec<(String, Sample)> = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+        assert!(!samples.is_empty() && samples.len() <= 12);
+        let scratch = tempfile::tempdir().unwrap();
+        let state = state(&scratch, 18787);
+        let location = scratch.path().join("DAW");
+        std::fs::create_dir(&location).unwrap();
+        let root = PathBuf::from(state.library.choose_vault(&location).unwrap());
+        for (label, sample) in samples {
+            state.library.connect().unwrap().execute(
+                "INSERT INTO samples VALUES (?1,?2,?3,'','cloud',NULL,?4,0)",
+                rusqlite::params![sample.id, format!("remote:{}", sample.id), serde_json::to_string(&sample).unwrap(), sample.bytes],
+            ).unwrap();
+            let started = std::time::Instant::now();
+            let original = prepare_selected_original(None, &state, &sample.id).await.unwrap();
+            let cold = started.elapsed();
+            let path = Path::new(&original.path);
+            assert!(path.starts_with(&root));
+            assert_eq!(path.file_name().unwrap().to_str().unwrap(), sample.filename);
+            assert_eq!(hash_file(path).unwrap(), original.sha256);
+            assert_eq!(original.bytes, sample.bytes);
+
+            let mut settings = state.library.settings().unwrap();
+            let api = settings.api_url.clone();
+            settings.api_url = "http://127.0.0.1:1".into();
+            state.library.save_settings(&settings).unwrap();
+            let started = std::time::Instant::now();
+            let reuse = prepare_selected_original(None, &state, &sample.id).await.unwrap();
+            let warm = started.elapsed();
+            assert_eq!(reuse.path, original.path);
+            settings.api_url = api;
+            state.library.save_settings(&settings).unwrap();
+
+            println!("{label} | {} bytes | cold={} ms | warm={} ms | {}", original.bytes,
+                cold.as_millis(), warm.as_millis(), path.strip_prefix(&root).unwrap().display());
+        }
+        assert_eq!(state.library.stats().unwrap().staging_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn interrupted_transfer_resumes_only_remaining_bytes_and_verifies_hash() {
+        let t = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let data: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let digest = hex::encode(Sha256::digest(&data));
+        let (cut, disconnected) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut disconnected = Some(disconnected);
+            for round in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 4096];
+                let n = socket.read(&mut req).await.unwrap();
+                let request = String::from_utf8_lossy(&req[..n]).to_lowercase();
+                if round == 0 {
+                    assert!(!request.contains("range:"));
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                    socket.write_all(&data[..1024]).await.unwrap();
+                    socket.flush().await.unwrap();
+                    // Cut the connection only after the receiver persisted this chunk.
+                    // An immediate close can discard all body bytes before Hyper yields them.
+                    disconnected.take().unwrap().await.unwrap();
+                } else {
+                    assert!(request.contains("range: bytes=1024-"));
+                    socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3072\r\nContent-Range: bytes 1024-4095/4096\r\nConnection: close\r\n\r\n").await.unwrap();
+                    socket.write_all(&data[1024..]).await.unwrap();
+                }
+            }
+        });
+        let state = state(&t, port);
+        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let part = dir.join("selected.part");
+        let url = url::Url::parse(&format!(
+            "http://127.0.0.1:{port}/v1/media/selected/original"
+        ))
+        .unwrap();
+        let persisted = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if tokio::fs::metadata(&part)
+                        .await
+                        .is_ok_and(|m| m.len() == 1024)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            cut.send(()).unwrap();
+        };
+        let (result, _) = tokio::join!(
+            transfer(&state, url.as_str(), &part, 4096, &digest, |_| {}, || {
+                panic!("An incomplete transfer must not enter verification");
+            }),
+            persisted
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 1024);
+        let downloaded = std::cell::Cell::new(0);
+        transfer(&state, url.as_str(), &part, 4096, &digest, |bytes| downloaded.set(bytes), || {
+            assert_eq!(downloaded.get(), 4096);
+        })
+            .await
+            .unwrap();
+        assert_eq!(hash_file(&part).unwrap(), digest);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        assert_eq!(state.library.stats().unwrap().vault_bytes, 0);
+        server.await.unwrap();
+    }
+    #[tokio::test]
+    async fn checksum_failure_discards_corrupt_partial() {
+        let t = tempfile::tempdir().unwrap();
+        let state = state(&t, 8787);
+        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let part = dir.join("bad.part");
+        std::fs::write(&part, b"bad").unwrap();
+        assert!(transfer(
+            &state,
+            "http://127.0.0.1:8787/v1/media/selected/original",
+            &part,
+            3,
+            &"0".repeat(64),
+            |_| {},
+            || {},
+        )
+        .await
+        .is_err());
+        assert!(!part.exists());
+    }
+    #[test]
+    fn signed_media_cannot_escape_the_api_origin_or_use_embedded_credentials() {
+        let t = tempfile::tempdir().unwrap();
+        let state = state(&t, 8787);
+
+        assert!(media_url(
+            &state,
+            "http://127.0.0.1:8787/v1/media/sound/preview?signature=x"
+        )
+        .is_ok());
+        let mut settings=state.library.settings().unwrap();
+        settings.supabase_url="https://test.supabase.co".into();
+        state.library.save_settings(&settings).unwrap();
+        assert!(media_url(&state,"https://test.supabase.co/storage/v1/object/sign/samplevault-previews/id/preview.wav?token=x").is_ok());
+        for bad in [
+            "https://test.supabase.co/storage/v1/object/sign/other-bucket/file.wav",
+            "https://evil.supabase.co/storage/v1/object/sign/samplevault-previews/file.wav",
+            "https://evil.invalid/v1/media/sound/preview",
+            "http://user:pass@127.0.0.1:8787/v1/media/sound/preview",
+            "http://127.0.0.1:8787/private",
+        ] {
+            assert!(media_url(&state, bad).is_err());
+        }
+    }
+    async fn preview_fixture(bytes: Vec<u8>) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).contains("/preview"));
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(&bytes).await.unwrap();
+        });
+        (port, server)
+    }
+    #[tokio::test]
+    async fn listening_to_preview_never_prepares_or_queues_the_original() {
+        let t = tempfile::tempdir().unwrap();
+        let source = t.path().join("short-preview.wav");
+        audio::write_wav(
+            &source,
+            &audio::Audio {
+                samples: vec![0.1; 16000],
+                sample_rate: 16000,
+                channels: 1,
+            },
+        )
+        .unwrap();
+        let bytes = std::fs::read(source).unwrap();
+        let (port, server) = preview_fixture(bytes).await;
+        let state = state(&t, port);
+        let catalog = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap();
+        catalog.add_root("root_main", "Cloud", true, false).unwrap();
+        let root = catalog.roots().unwrap().remove(0);
+        catalog
+            .upsert(
+                &root,
+                &samplevault_library::cloud::DriveFile {
+                    id: "file_audio".into(),
+                    name: "kick_136.wav".into(),
+                    parents: vec![root.id.clone()],
+                    size: "2000000".into(),
+                    version: "1".into(),
+                    mime_type: "audio/wav".into(),
+                    ..Default::default()
+                },
+                "x",
+            )
+            .unwrap();
+        let id = state
+            .library
+            .search(&samplevault_library::SearchQuery::default())
+            .unwrap()
+            .samples[0]
+            .id
+            .clone();
+        let path = receive_preview(
+            &state,
+            &id,
+            &format!("http://127.0.0.1:{port}/v1/media/{id}/preview"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(audio::decode(&path).unwrap().duration(), 1.);
+        assert!(path.starts_with(state.library.cache_dir()));
+        assert!(state.library.resolve_audio(&id).is_err());
+        assert_eq!(state.library.stats().unwrap().vault_bytes, 0);
+        let queued: i64 = state
+            .library
+            .connect()
+            .unwrap()
+            .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queued, 0);
+        assert!(
+            !state
+                .library
+                .search(&samplevault_library::SearchQuery::default())
+                .unwrap()
+                .samples[0]
+                .ready
+        );
+        server.await.unwrap();
+    }
+    #[tokio::test]
+    async fn damaged_preview_does_not_accumulate_partial_files_or_mark_a_sound_ready() {
+        let t = tempfile::tempdir().unwrap();
+        let (port, server) = preview_fixture(b"damaged audio".to_vec()).await;
+        let state = state(&t, port);
+        let id = "a".repeat(64);
+        assert!(receive_preview(
+            &state,
+            &id,
+            &format!("http://127.0.0.1:{port}/v1/media/{id}/preview")
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            std::fs::read_dir(state.library.cache_dir())
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(state.library.stats().unwrap().vault_bytes, 0);
+        server.await.unwrap();
+    }
+    #[tokio::test]
+    async fn public_catalog_sync_does_not_consult_session_or_send_credentials(){
+        use std::io::Write;
+        let t=tempfile::tempdir().unwrap();let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state=state(&t,listener.local_addr().unwrap().port());
+        let server=tokio::spawn(async move {
+            let (mut socket,_)=listener.accept().await.unwrap();let mut bytes=vec![0;8192];let n=socket.read(&mut bytes).await.unwrap();
+            let request=String::from_utf8_lossy(&bytes[..n]);assert!(request.starts_with("GET /v1/catalog/changes?cursor="));assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            assert!(request.to_ascii_lowercase().contains("accept-encoding: gzip"));
+            let mut encoder=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::fast());
+            encoder.write_all(br#"{"cursor":"00000000000000000001","events":[],"hasMore":false}"#).unwrap();
+            let body=encoder.finish().unwrap();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        let result=remote::FORBID_AUTH_LOOKUP.scope(true,sync_catalog(&state)).await.unwrap();
+        assert_eq!(result["changed"],0);assert_eq!(state.library.get_value("remote_catalog_cursor").unwrap().as_deref(),Some("00000000000000000001"));
+        server.await.unwrap();
+    }
+
+}

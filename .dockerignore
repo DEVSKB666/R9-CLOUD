@@ -1,0 +1,7 @@
+.env
+.git
+target
+node_modules
+data
+artifacts
+dist

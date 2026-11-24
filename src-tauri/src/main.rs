@@ -1,0 +1,606 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod listen_source;
+mod stream_player;
+mod appearance;
+mod catalog_transfer;
+mod drive;
+#[cfg(all(dev, debug_assertions))]
+mod dev_session;
+mod google_login;
+mod playback;
+mod playback_issue;
+mod presets;
+mod remote;
+use samplevault_library::{
+    audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
+    SearchResult, Settings,
+};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{Emitter, Manager};
+#[derive(Clone)]
+pub struct State {
+    pub library: Library,
+    pub player: playback::Player,
+    pub http: reqwest::Client,
+    pub preview_gate: Arc<tokio::sync::RwLock<()>>,
+    pub download_gate: Arc<tokio::sync::Mutex<()>>,
+    pub catalog_gate: Arc<tokio::sync::Mutex<()>>,
+    pub drag: Arc<Mutex<Option<(String, bool)>>>,
+}
+static PLAY_REQUEST:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+static CLIENT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLIENT_SEEK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PLAY_COMMIT: Mutex<()> = Mutex::new(());
+type Response<T> = Result<T, String>;
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Response<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+#[tauri::command]
+async fn library_search(
+    state: tauri::State<'_, State>,
+    query: SearchQuery,
+) -> Response<SearchResult> {
+    let lib = state.library.clone();
+    blocking(move || lib.search(&query)).await
+}
+#[tauri::command]
+async fn library_stats(state: tauri::State<'_, State>) -> Response<LibraryStats> {
+    let lib = state.library.clone();
+    blocking(move || lib.stats()).await
+}
+#[tauri::command]
+async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
+    let library = state.library.clone();
+    blocking(move || {
+    let db = library.connect()?;
+    let demo = library.settings()?.show_demo_sounds;
+    let mut st = db.prepare(samplevault_library::library::PACK_LIST_SQL)?;
+    let packs = st.query_map([demo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<String>>(5)?,
+        ))
+    })?.collect::<Result<Vec<_>, _>>()?;
+    // One pass for every pack's folder list instead of one query + JSON parse per pack.
+    let mut folders_by_pack: std::collections::HashMap<String, std::collections::BTreeSet<String>> = Default::default();
+    let mut folders = db.prepare("SELECT DISTINCT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')),json_extract(payload,'$.folderPath') FROM samples WHERE json_type(payload,'$.folderPath')='text' AND json_extract(payload,'$.folderPath')!='' AND COALESCE(json_extract(payload,'$.ownerHidden'),0)=0 AND NOT(json_extract(payload,'$.cloudState')='removed' AND vault_path IS NULL) AND (?1 OR json_extract(payload,'$.source')!='demo')")?;
+    for row in folders.query_map([demo], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))? {
+        let (pack, path) = row?;
+        if let Some(pack) = pack {
+            folders_by_pack.entry(pack).or_default().insert(path);
+        }
+    }
+    let mut values = Vec::with_capacity(packs.len());
+    for (id, name, color, count, genre, cover) in packs {
+        let folders = folders_by_pack.remove(&id).unwrap_or_default();
+        values.push(json!({"id":id,"name":name,"color":color,"count":count,"genre":genre,"coverAssetId":cover,"folders":folders.into_iter().collect::<Vec<_>>() }));
+    }
+    Ok(json!(values))
+    }).await
+}
+#[tauri::command]
+async fn library_facets(state: tauri::State<'_, State>) -> Response<Value> {
+    let library = state.library.clone();
+    blocking(move|| {
+        let db=library.connect()?;
+        let demo=library.settings()?.show_demo_sounds;
+        let mut result=json!({});
+        for (name,field) in [("instruments","instrument"),("genres","genre")] {
+            let mut query=db.prepare(&format!("SELECT DISTINCT json_extract(payload,'$.{field}') FROM samples WHERE (?1 OR json_extract(payload,'$.source')!='demo') AND json_extract(payload,'$.cloudState')!='removed' AND lower(trim(COALESCE(json_extract(payload,'$.{field}'),''))) NOT IN ('','unknown','uncategorized','other') GROUP BY lower(trim(json_extract(payload,'$.{field}'))) ORDER BY 1 LIMIT 100"))?;
+            result[name]=json!(query.query_map([demo],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?);
+        }
+        let mut query=db.prepare("SELECT t.value,count(*) AS n FROM samples s,json_each(s.payload,'$.tags') t WHERE (?1 OR json_extract(s.payload,'$.source')!='demo') AND json_extract(s.payload,'$.cloudState')!='removed' AND length(t.value) BETWEEN 2 AND 32 AND t.value NOT LIKE '%/%' GROUP BY lower(t.value) ORDER BY n DESC LIMIT 24")?;
+        result["tags"]=json!(query.query_map([demo],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?);
+        Ok(result)
+    }).await
+}
+#[tauri::command]
+fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool> {
+    state.library.favorite(&id).map_err(err)
+}
+#[tauri::command]
+async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Value> {
+    let result = drive::sync_catalog(&state).await.map_err(|error| {
+        let status = drive::catalog_failure_status(&error);
+        let _ = app.emit("catalog-status", json!({ "status": status }));
+        err(error)
+    })?;
+    let _ = app.emit("library-changed", ());
+    Ok(result)
+}
+#[tauri::command]
+fn notifications(state: tauri::State<'_, State>, mark_read: bool) -> Response<Value> {
+    samplevault_library::cloud::Catalog::new(state.library.clone())
+        .map_err(err)?
+        .notifications(mark_read)
+        .map_err(err)
+}
+#[tauri::command]
+async fn prepare_sample(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    id: String,
+) -> Response<PreparedSample> {
+    drive::prepare_original(&app, &state, &id).await.map_err(err)
+}
+#[tauri::command]
+fn cancel_sample_drag(state: tauri::State<'_, State>, gesture_id: String) {
+    if let Ok(mut intent) = state.drag.lock() {
+        if let Some((id, cancelled)) = intent.as_mut() {
+            if id == &gesture_id {
+                *cancelled = true;
+            }
+        }
+    }
+}
+#[tauri::command]
+async fn start_sample_drag(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, State>,
+    id: String,
+    gesture_id: String,
+) -> Response<Value> {
+    if uuid::Uuid::parse_str(&gesture_id).is_err() {
+        return Err("Invalid drag gesture".into());
+    }
+    *state.drag.lock().map_err(err)? = Some((gesture_id.clone(), false));
+    let prepared = drive::prepare_original(&app, &state, &id).await.map_err(err)?;
+    let path = PathBuf::from(&prepared.path);
+    let icon = state.library.config.data_dir.join("drag-icon.png");
+    let intent = state.drag.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let active = intent
+            .lock()
+            .ok()
+            .and_then(|v| v.clone())
+            .is_some_and(|(g, cancelled)| g == gesture_id && !cancelled);
+        #[cfg(target_os = "macos")]
+        let pressed = objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 1;
+        #[cfg(not(target_os = "macos"))]
+        let pressed = true;
+        if !active || !pressed {
+            let _ = tx.send(Ok(
+                json!({"status":"prepared","path":path.to_string_lossy()}),
+            ));
+            return;
+        }
+        let result = drag::start_drag(
+            &window,
+            drag::DragItem::Files(vec![path]),
+            drag::Image::File(icon),
+            |_, _| {},
+            drag::Options {
+                mode: drag::DragMode::Copy,
+                ..Default::default()
+            },
+        )
+        .map(|_| json!({"status":"started"}))
+        .map_err(err);
+        let _ = tx.send(result);
+    })
+    .map_err(err)?;
+    rx.await.map_err(err)?
+}
+#[tauri::command]
+async fn play_sample(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    id: String,
+    request_id: Option<u64>,
+) -> Response<Value> {
+    use playback_issue::PlaybackIssue;
+    use std::sync::atomic::Ordering;
+    let request = {
+        let _guard = PLAY_COMMIT.lock().unwrap();
+        let client = request_id.unwrap_or(0);
+        if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
+        if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
+        state.player.control("stop", None).map_err(err)?;
+        state.player.begin_selection(id.clone());
+        PLAY_REQUEST.fetch_add(1,Ordering::SeqCst)+1
+    };
+    let result = async {
+        let sample = state.library.record(&id).map_err(|_| PlaybackIssue::Media)?.sample;
+        if sample.source == "cloud" {
+            let _guard = PLAY_COMMIT.lock().unwrap();
+            if PLAY_REQUEST.load(Ordering::SeqCst) != request {
+                return Ok(json!({"superseded":true}));
+            }
+            state.player.control("stop", None).map_err(|_| PlaybackIssue::Unknown)?;
+            state.player.streaming.start(state.inner().clone(), id.clone(), 0.)
+                .map_err(|_| PlaybackIssue::Unknown)?;
+            return Ok(json!({"id":id,"state":"connecting"}));
+        }
+        let source = match state.library.resolve_audio(&id) {
+            Ok(path) => path,
+            Err(_) => drive::preview(&app, &state, &id).await
+                .map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Media))?,
+        };
+        let decoded = blocking(move || audio::decode(&source)).await.map_err(|_| PlaybackIssue::Media)?;
+        let _guard = PLAY_COMMIT.lock().unwrap();
+        if PLAY_REQUEST.load(Ordering::SeqCst) != request {
+            return Ok(json!({"superseded":true}));
+        }
+        state.player.load(decoded, id.clone()).map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Unknown))?;
+        Ok(json!({"playing":true,"id":id}))
+    }.await;
+    if let Err(issue) = result {
+        let _guard = PLAY_COMMIT.lock().unwrap();
+        if PLAY_REQUEST.load(Ordering::SeqCst) == request && !state.player.streaming.active() {
+            state.player.fail_selection(id, issue);
+        }
+    }
+    result.map_err(err)
+}
+#[tauri::command]
+async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Option<u64>) -> Response<Value> {
+    use std::sync::atomic::Ordering;
+    let _guard = PLAY_COMMIT.lock().unwrap();
+    let client = request_id.unwrap_or(0);
+    if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
+    if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
+    PLAY_REQUEST.fetch_add(1, Ordering::SeqCst);
+    state.player.control("stop", None).map_err(err)?;
+    state.player.streaming.start(state.inner().clone(), id.clone(), 0.).map_err(err)?;
+    Ok(json!({"id":id,"requestId":client,"state":"connecting"}))
+}
+
+#[cfg(test)]
+#[test]
+fn every_registered_ipc_command_has_a_manifest_and_main_window_permission() {
+    // Compilation alone does not catch a handler omitted from AppManifest:
+    // Tauri then reports "not allowed / command not found" at runtime.
+    let source = include_str!("main.rs");
+    let handlers = source
+        .rsplit_once(".invoke_handler(tauri::generate_handler![")
+        .expect("typed IPC registration")
+        .1
+        .split_once("])")
+        .unwrap()
+        .0;
+    let manifest = include_str!("../build.rs");
+    let capability: Value = serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+    let permissions = capability["permissions"].as_array().unwrap();
+    for command in handlers.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        let command = command.rsplit("::").next().unwrap();
+        assert!(manifest.contains(&format!("\"{command}\"")), "{command} missing from AppManifest");
+        let permission = format!("allow-{}", command.replace('_', "-"));
+        assert!(permissions.iter().any(|p| p.as_str() == Some(permission.as_str())), "{command} denied to main window");
+    }
+}
+#[tauri::command]
+async fn warm_preview(_app: tauri::AppHandle,state: tauri::State<'_,State>,id:String)->Response<()> {
+    listen_source::warm(state.inner().clone(), id).await;
+    Ok(())
+}
+#[tauri::command]
+fn playback_control(
+    state: tauri::State<'_, State>,
+    action: String,
+    value: Option<f64>,
+    request_id: Option<u64>,
+    seek_id: Option<u64>,
+) -> Response<()> {
+    let _guard = PLAY_COMMIT.lock().unwrap();
+    if request_id.is_some_and(|id| id > 0 && id != CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Ok(());
+    }
+    if action == "seek" && seek_id.is_some_and(|id| {
+        id <= CLIENT_SEEK.fetch_max(id, std::sync::atomic::Ordering::SeqCst)
+    }) {
+        return Ok(());
+    }
+    if action=="stop" {PLAY_REQUEST.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}
+    state.player.control(&action, value).map_err(err)
+}
+#[tauri::command]
+fn playback_status(state: tauri::State<'_, State>) -> playback::Status {
+    let _guard = PLAY_COMMIT.lock().unwrap();
+    let mut status = state.player.status();
+    status.request_id = CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst);
+    status
+}
+#[tauri::command]
+async fn clear_preview_cache(state: tauri::State<'_, State>) -> Response<u64> {
+    let _lock = state.preview_gate.write().await;
+    let lib = state.library.clone();
+    blocking(move || lib.clear_cache()).await
+}
+#[tauri::command]
+fn get_settings(state: tauri::State<'_, State>) -> Response<Settings> {
+    let mut s = state.library.settings().map_err(err)?;
+    s.drive_client_secret.clear();
+    Ok(s)
+}
+#[tauri::command]
+async fn save_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    mut settings: Settings,
+) -> Response<()> {
+    remote::api_url(&settings, "/v1/catalog").map_err(err)?;
+    if !settings.supabase_url.is_empty() {
+        let url = url::Url::parse(&settings.supabase_url).map_err(err)?;
+        if url.scheme() != "https" || url.username() != "" || url.password().is_some() {
+            return Err("Supabase must use HTTPS without embedded credentials".into());
+        }
+    }
+    let _lock = state.catalog_gate.lock().await;
+    let old = state.library.settings().map_err(err)?;
+    if old.api_url != settings.api_url || old.supabase_url != settings.supabase_url {
+        remote::sign_out(&state).await.map_err(err)?;
+        state
+            .library
+            .connect()
+            .map_err(err)?
+            .execute("DELETE FROM settings WHERE key='remote_catalog_cursor'", [])
+            .map_err(err)?;
+    }
+    settings.vps_auth_issuer = if old.api_url == settings.api_url {
+        old.vps_auth_issuer
+    } else {
+        String::new()
+    };
+    settings.drive_client_id.clear();
+    settings.drive_client_secret.clear();
+    state.library.save_settings(&settings).map_err(err)?;
+    if let Some(window) = app.get_webview_window("main") {
+        appearance::apply(&window, &settings).map_err(err)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn choose_vault_folder(state: tauri::State<'_, State>) -> Response<Option<String>> {
+    let folder = rfd::AsyncFileDialog::new()
+        .set_title("Storage for future DAW files. Existing files stay in place.")
+        .pick_folder()
+        .await;
+    folder
+        .map(|f| state.library.choose_vault(f.path()).map_err(err))
+        .transpose()
+}
+#[tauri::command]
+fn reveal_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
+    let p = state.library.resolve_audio(&id).map_err(err)?;
+    open::that(p.parent().ok_or("Invalid sample folder")?).map_err(err)
+}
+#[tauri::command]
+async fn export_sample(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    id: String,
+) -> Response<Option<String>> {
+    let prepared = drive::prepare_original(&app, &state, &id).await.map_err(err)?;
+    let name = Path::new(&prepared.path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let Some(target) = rfd::AsyncFileDialog::new()
+        .set_title("Export sample")
+        .set_file_name(&name)
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let destination = target.path().to_path_buf();
+    let output = destination.to_string_lossy().into_owned();
+    blocking(move || {
+        std::fs::copy(&prepared.path, &destination)?;
+        Ok(())
+    })
+    .await?;
+    Ok(Some(output))
+}
+#[tauri::command]
+async fn backup_library(state: tauri::State<'_, State>) -> Response<String> {
+    let lib = state.library.clone();
+    blocking(move || Ok(lib.backup()?.to_string_lossy().into_owned())).await
+}
+#[tauri::command]
+async fn remote_request(
+    state: tauri::State<'_, State>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Response<Value> {
+    remote::request(&state, &method, &path, body)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+async fn sign_out(state: tauri::State<'_, State>) -> Response<()> {
+    remote::sign_out(&state).await.map_err(err)
+}
+#[tauri::command]
+async fn get_session(state: tauri::State<'_, State>) -> Response<Value> {
+    remote::session(&state).await.map_err(err)
+}
+#[tauri::command]
+async fn sign_in_google(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, State>,
+) -> Response<Value> {
+    let result = google_login::sign_in(&state).await.map_err(err);
+    let _ = window.set_focus();
+    result
+}
+#[tauri::command]
+fn cancel_google_sign_in() {
+    google_login::cancel();
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter("samplevault=info")
+        .init();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .on_page_load(|webview, payload| {
+            #[cfg(dev)]
+            tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
+        })
+        .setup(|app| {
+            let mut data = app.path().app_data_dir()?;
+            if remote::owner_pilot() {
+                data = data.join("owner-pilot");
+            }
+            // ~/Music on macOS, %USERPROFILE%\Music on Windows.
+            let music = app
+                .path()
+                .audio_dir()
+                .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("SampleVault");
+            let library = Library::open(LibraryConfig {
+                data_dir: data.clone(),
+                music_dir: music,
+                min_free_bytes: 10 * 1024 * 1024 * 1024,
+            })?;
+            if remote::owner_pilot() {
+                let mut settings = library.settings()?;
+                settings.api_url = "http://127.0.0.1:18787".into();
+                library.save_settings(&settings)?;
+            }
+            remote::migrate_release_api_url(&library)?;
+            // Cache cleanup touches the disk only; keep it off the launch path.
+            let cleanup = library.clone();
+            std::thread::spawn(move || {
+                match drive::retire_legacy_previews(&cleanup){Ok(bytes) if bytes>0=>tracing::info!(bytes,"Retired legacy cloud listening cache"),Err(_)=>tracing::warn!("Legacy listening cache cleanup deferred"),_=>{}}
+            });
+            std::fs::write(
+                data.join("drag-icon.png"),
+                include_bytes!("../icons/drag.png"),
+            )?;
+            let state = State {
+                library: library.clone(),
+                player: playback::Player::new(),
+                http: remote::client(),
+                preview_gate: Arc::new(tokio::sync::RwLock::new(())),
+                download_gate: Arc::new(tokio::sync::Mutex::new(())),
+                catalog_gate: Arc::new(tokio::sync::Mutex::new(())),
+                drag: Arc::new(Mutex::new(None)),
+            };
+            tauri::async_runtime::spawn(listen_source::warm_connection(state.http.clone()));
+            app.manage(state.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                appearance::apply(&window, &library.settings()?)?;
+                if remote::owner_pilot() {
+                    window.set_title("R9-CLOUD Owner Pilot")?;
+                }
+                #[cfg(dev)]
+                if let Some(url) = app.config().build.dev_url.as_ref() {
+                    // Use the configured live server on every development launch.
+                    window.navigate(url.clone())?;
+                    window.show()?;
+                    window.set_focus()?;
+                    tracing::info!(origin=%url.origin().ascii_serialization(), "Opening development UI");
+                }
+            }
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(drive::resume_requested(handle.clone(), state.clone()));
+            tauri::async_runtime::spawn(drive::watch_catalog(handle, state));
+            // Cloud listeners keep metadata only. Demo audio is never created on startup.
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            presets::preset_search,
+            presets::sync_presets,
+            presets::prepare_preset,
+            presets::start_preset_drag,
+            presets::export_preset,
+            presets::reveal_preset,
+            presets::open_google_auth,
+            presets::cover_preview,
+            library_search,
+            library_stats,
+            list_packs,
+            library_facets,
+            toggle_favorite,
+            refresh_catalog,
+            notifications,
+            prepare_sample,
+            start_sample_drag,
+            cancel_sample_drag,
+            play_sample,
+            listen_full,
+            warm_preview,
+            playback_control,
+            playback_status,
+            clear_preview_cache,
+            get_settings,
+            save_settings,
+            choose_vault_folder,
+            reveal_sample,
+            export_sample,
+            backup_library,
+            remote_request,
+            sign_in_google,
+            cancel_google_sign_in,
+            sign_out,
+            get_session,
+        ])
+        .build(tauri::generate_context!())
+        .expect("R9-CLOUD failed to launch")
+        .run(|app, event| {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::ThemeChanged(_),
+                ..
+            } = &event
+            {
+                if label == "main" {
+                    if let (Some(window), Ok(settings)) = (
+                        app.get_webview_window("main"),
+                        app.state::<State>().library.settings(),
+                    ) {
+                        if settings.theme == "system" {
+                            let _ = appearance::refresh_material(&window, &settings);
+                        }
+                    }
+                }
+            }
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                } else {
+                    if let Some(config) =
+                        app.config().app.windows.iter().find(|w| w.label == "main")
+                    {
+                        if let Ok(builder) = tauri::WebviewWindowBuilder::from_config(app, config) {
+                            if let Ok(window) = builder.build() {
+                                if let Ok(settings) = app.state::<State>().library.settings() {
+                                    let _ = appearance::apply(&window, &settings);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+}

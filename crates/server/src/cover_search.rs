@@ -1,0 +1,311 @@
+//! Optional Google Images via Serper. Local Drive artwork always wins.
+use crate::{
+    auth::Owner,
+    error::{ApiError, ApiResult},
+    AppState,
+};
+use anyhow::{ensure, Context, Result};
+use axum::{extract::State, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::sync::Arc;
+fn key_path(s: &AppState) -> std::path::PathBuf {
+    s.config.cloud_data_dir.join("serper-key.sealed")
+}
+async fn key(s: &AppState) -> Result<Option<String>> {
+    if let Ok(v) = std::env::var("SERPER_API_KEY") {
+        if !v.trim().is_empty() {
+            return Ok(Some(v));
+        }
+    }
+    match tokio::fs::read_to_string(key_path(s)).await {
+        Ok(v) => Ok(Some(crate::connections::unseal(&s.config, &v)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+pub async fn status(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+    let rows = sqlx::query("SELECT state,COUNT(*) AS n FROM pack_web_covers GROUP BY state")
+        .fetch_all(&s.db)
+        .await?;
+    let states = rows
+        .iter()
+        .map(|r| (r.get::<String, _>("state"), json!(r.get::<i64, _>("n"))))
+        .collect::<serde_json::Map<_, _>>();
+    let packs=sqlx::query("SELECT p.id,p.title,COALESCE(w.state,'missing') AS state,COALESCE(w.error,'') AS error,COALESCE((SELECT l.cover_asset_id FROM asset_cover_links l JOIN asset_registry a ON a.id=l.asset_id WHERE a.pack_id=p.id AND l.cover_asset_id!='' ORDER BY l.cover_asset_id LIMIT 1),'') AS cover,COALESCE(w.source_url,'') AS source FROM packs p LEFT JOIN pack_web_covers w ON w.pack_id=p.id WHERE p.status='published' AND EXISTS(SELECT 1 FROM samples WHERE pack_id=p.id AND status='published') ORDER BY p.title").fetch_all(&s.db).await?;
+    let packs=packs.iter().map(|r|json!({"id":r.get::<String,_>("id"),"title":r.get::<String,_>("title"),"state":r.get::<String,_>("state"),"error":r.get::<String,_>("error"),"coverAssetId":r.get::<String,_>("cover"),"source":r.get::<String,_>("source")})).collect::<Vec<_>>();
+    Ok(Json(
+        json!({"provider":"Serper / Google Images","configured":key(&s).await?.is_some(),"dailyLimit":25,"states":states,"packs":packs}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    api_key: String,
+}
+pub async fn configure(
+    State(s): State<AppState>,
+    Owner(owner): Owner,
+    Json(input): Json<Settings>,
+) -> ApiResult<Json<Value>> {
+    if input.api_key.len() < 16
+        || input.api_key.len() > 512
+        || input.api_key.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad("Enter a valid Serper API key"));
+    }
+    let path = key_path(&s);
+    tokio::fs::create_dir_all(&s.config.cloud_data_dir)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let sealed = crate::connections::seal(&s.config, input.api_key.trim())?;
+    // Atomic replacement, private permissions before committing any encrypted credential.
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    use tokio::io::AsyncWriteExt;
+    let mut file = options.open(&temp).await.map_err(anyhow::Error::from)?;
+    file.write_all(sealed.as_bytes())
+        .await
+        .map_err(anyhow::Error::from)?;
+    file.flush().await.map_err(anyhow::Error::from)?;
+    drop(file);
+    tokio::fs::rename(&temp, &path)
+        .await
+        .map_err(anyhow::Error::from)?;
+    sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state='failed'")
+        .execute(&s.db)
+        .await?;
+    let mut tx = s.db.begin().await?;
+    crate::metadata::audit_tx(
+        &mut tx,
+        &owner.sub,
+        "cover.search.configured",
+        "serper",
+        json!(null),
+        json!({"configured":true}),
+        "Owner enabled Google Images cover search",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"configured":true})))
+}
+pub async fn fallback(s: &AppState, asset: &str) -> Result<Option<String>> {
+    Ok(sqlx::query("SELECT w.cover_asset_id FROM pack_web_covers w JOIN asset_registry a ON a.pack_id=w.pack_id WHERE a.id=$1 AND w.state IN ('verified','archive','drive') AND w.cover_asset_id!=''").bind(asset).fetch_optional(&s.db).await?.map(|r|r.get("cover_asset_id")))
+}
+fn relevant(title: &str, candidate: &str) -> bool {
+    let words = samplevault_library::taxonomy::words(title);
+    let terms = words
+        .split_whitespace()
+        .filter(|w| !matches!(*w, "sample" | "samples" | "pack" | "wav" | "zip" | "rar"))
+        .collect::<Vec<_>>();
+    let found = samplevault_library::taxonomy::words(candidate);
+    !terms.is_empty()
+        && terms
+            .iter()
+            .filter(|w| found.contains(&format!(" {w} ")))
+            .count()
+            * 5
+            >= terms.len() * 4
+}
+/// A pack fallback only fills gaps. Each batch publishes artwork, effective
+/// metadata and catalog events together without rewriting analysis or audio.
+pub(crate) async fn publish_missing(s: &AppState, pack: &str, cover: &str) -> Result<u64> {
+    let mut count = 0;
+    loop {
+        let mut tx = s.db.begin().await?;
+        let ids = sqlx::query_scalar::<_, String>("UPDATE samples SET cover_asset_id=$1
+            WHERE id IN (SELECT s.id FROM samples s JOIN asset_registry a ON a.id=s.id
+            WHERE s.pack_id=$2 AND s.status='published' AND COALESCE(s.cover_asset_id,'')=''
+            ORDER BY s.id LIMIT 128) AND COALESCE(cover_asset_id,'')='' RETURNING id")
+            .bind(cover).bind(pack).fetch_all(&mut *tx).await?;
+        if ids.is_empty() { break; }
+        let bindings = crate::sources::file_parameters(2, ids.len());
+        let replacement = if s.config.database_url.starts_with("sqlite:") {
+            "json_set(payload,'$.coverAssetId',$1)"
+        } else {
+            "CAST(jsonb_set(payload::jsonb,'{coverAssetId}',to_jsonb(CAST($1 AS TEXT)),true) AS TEXT)"
+        };
+        let update = format!("UPDATE asset_metadata_effective SET payload={replacement} WHERE asset_id IN ({bindings})");
+        let mut query = sqlx::query(&update).bind(cover);
+        for id in &ids { query = query.bind(id); }
+        query.execute(&mut *tx).await?;
+        let insert = format!("INSERT INTO asset_cover_links(asset_id,cover_asset_id)
+            SELECT id,$1 FROM asset_registry WHERE id IN ({bindings})
+            ON CONFLICT(asset_id) DO UPDATE SET cover_asset_id=excluded.cover_asset_id");
+        let mut query = sqlx::query(&insert).bind(cover);
+        for id in &ids { query = query.bind(id); }
+        query.execute(&mut *tx).await?;
+        let end: i64 = sqlx::query_scalar("UPDATE catalog_clock SET value=value+$1 WHERE id=1 RETURNING value")
+            .bind(ids.len() as i64).fetch_one(&mut *tx).await?;
+        let mut events = sqlx::QueryBuilder::<sqlx::Any>::new("INSERT INTO catalog_events(id,sample_id,action) ");
+        events.push_values(ids.iter().enumerate(), |mut row, (index, id)| {
+            row.push_bind(format!("{:020}", end - ids.len() as i64 + index as i64 + 1))
+                .push_bind(id).push_bind("upsert");
+        });
+        crate::pack_registry::execute_batch(&mut events, &mut tx).await?;
+        tx.commit().await?;
+        count += ids.len() as u64;
+    }
+    Ok(count)
+}
+
+pub(crate) fn verified_source(value: &str) -> Result<url::Url> {
+    let url = crate::sampledrive::safe_url(value)?;
+    ensure!(url.scheme() == "https", "Cover source must use HTTPS");
+    Ok(url)
+}
+
+pub(crate) async fn attach_verified(
+    s: &AppState,
+    pack: &str,
+    title: &str,
+    cover: &str,
+    kind: &str,
+    source: &str,
+    image: &str,
+) -> Result<u64> {
+    ensure!(matches!(kind, "verified" | "archive"), "Invalid cover provenance");
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM packs WHERE id=$1 AND title=$2 AND status='published'")
+        .bind(pack).bind(title).fetch_one(&s.db).await?;
+    ensure!(active == 1, "Cover pack changed during verification");
+    sqlx::query("INSERT INTO pack_web_covers(pack_id,title,cover_asset_id,source_url,image_url,state)
+        VALUES($1,$2,$3,$4,$5,$6)
+        ON CONFLICT(pack_id) DO UPDATE SET title=excluded.title,cover_asset_id=excluded.cover_asset_id,
+        source_url=excluded.source_url,image_url=excluded.image_url,state=excluded.state,error=''
+        WHERE pack_web_covers.state NOT IN ('archive','drive') OR
+        (pack_web_covers.state='archive' AND excluded.state='archive')")
+        .bind(pack).bind(title).bind(cover).bind(source).bind(image).bind(kind).execute(&s.db).await?;
+    let Some(approved) = sqlx::query_scalar::<_, String>(
+        "SELECT cover_asset_id FROM pack_web_covers WHERE pack_id=$1 AND state IN ('verified','archive','drive')")
+        .bind(pack).fetch_optional(&s.db).await? else { return Ok(0); };
+    publish_missing(s, pack, &approved).await
+}
+pub async fn work_one(s: &AppState) -> Result<()> {
+    if !crate::covers::configured(s) {
+        return Ok(());
+    }
+    let Some(api_key) = key(s).await? else {
+        return Ok(());
+    };
+    let now = crate::routes::now();
+    let today = chrono::Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let used: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pack_web_covers WHERE searched_at>=$1")
+            .bind(today)
+            .fetch_one(&s.db)
+            .await?;
+    if used >= 25 {
+        return Ok(());
+    }
+    let row=sqlx::query("SELECT p.id,p.title FROM packs p LEFT JOIN pack_web_covers w ON w.pack_id=p.id WHERE p.status='published' AND EXISTS(SELECT 1 FROM samples WHERE pack_id=p.id AND status='published') AND (w.pack_id IS NULL OR (w.state NOT IN ('verified','archive','drive') AND (w.title!=p.title OR (w.state IN ('failed','local','retry') AND w.next_attempt<=$1)))) ORDER BY p.created_at DESC LIMIT 1").bind(now).fetch_optional(&s.db).await?;
+    let Some(row) = row else { return Ok(()) };
+    let pack: String = row.get("id");
+    let title: String = row.get("title");
+    // Wait for folder artwork normalization and avoid consuming search credits for packs with it.
+    let assets = sqlx::query("SELECT id FROM asset_registry WHERE pack_id=$1 LIMIT 100")
+        .bind(&pack)
+        .fetch_all(&s.db)
+        .await?;
+    for asset in &assets {
+        if crate::covers::drive_cover(s, &asset.get::<String, _>("id"))
+            .await?
+            .is_some()
+            || crate::covers::matching(s, &asset.get::<String, _>("id"))
+                .await?
+                .iter()
+                .any(|r| r.get::<String, _>("state") == "pending")
+        {
+            sqlx::query("INSERT INTO pack_web_covers(pack_id,title,state,next_attempt) VALUES($1,$2,'local',$3) ON CONFLICT(pack_id) DO UPDATE SET state='local',next_attempt=excluded.next_attempt WHERE pack_web_covers.state NOT IN ('verified','archive','drive')").bind(&pack).bind(&title).bind(now+86400*1000).execute(&s.db).await?;
+            return Ok(());
+        }
+    }
+    if sqlx::query("INSERT INTO pack_web_covers(pack_id,title,state,searched_at) VALUES($1,$2,'searching',$3) ON CONFLICT(pack_id) DO UPDATE SET title=excluded.title,state='searching',searched_at=excluded.searched_at WHERE pack_web_covers.state NOT IN ('verified','archive','drive','searching')").bind(&pack).bind(&title).bind(now).execute(&s.db).await?.rows_affected() == 0 {
+        return Ok(());
+    }
+    let result=async{
+        let response=s.http.post("https://google.serper.dev/images").timeout(std::time::Duration::from_secs(30)).header("X-API-KEY",api_key).json(&json!({"q":format!("\"{title}\" sample pack cover"),"num":10})).send().await?.error_for_status()?;
+        let bytes=crate::sampledrive::bounded_body(response,2*1024*1024).await?;let data:Value=serde_json::from_slice(&bytes)?;
+        let mut count = 0;
+        for item in data["images"].as_array().context("No image results")?.iter().take(10) {
+            let result_title = item["title"].as_str().unwrap_or("");
+            if !relevant(&title, result_title) { continue; }
+            let Some(image) = item["imageUrl"].as_str() else { continue; };
+            let Some(source) = item["link"].as_str() else { continue; };
+            let (Ok(image), Ok(source)) = (crate::sampledrive::safe_url(image), crate::sampledrive::safe_url(source)) else { continue; };
+            if image.scheme() != "https" || source.scheme() != "https" { continue; }
+            sqlx::query("INSERT INTO pack_cover_candidates(pack_id,image_url,title,source_url) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                .bind(&pack).bind(image.as_str()).bind(result_title).bind(source.as_str()).execute(&s.db).await?;
+            count += 1;
+        }
+        ensure!(count > 0, "No matching image candidates found");
+        sqlx::query("UPDATE pack_web_covers SET state='review',error='' WHERE pack_id=$1 AND state='searching'")
+            .bind(&pack).execute(&s.db).await?;
+        Ok::<_, anyhow::Error>(())
+    }.await;
+    if let Err(e) = result {
+        sqlx::query(
+            "UPDATE pack_web_covers SET state='failed',error=$1,next_attempt=$2 WHERE pack_id=$3 AND state='searching'",
+        )
+        .bind(e.to_string().chars().take(300).collect::<String>())
+        .bind(now + 7 * 86400 * 1000)
+        .bind(&pack)
+        .execute(&s.db)
+        .await?;
+    }
+    Ok(())
+}
+pub fn start(s: AppState) {
+    tokio::spawn(async move {
+        let _ = sqlx::query(
+            "UPDATE pack_web_covers SET state='failed',next_attempt=0 WHERE state='searching'",
+        )
+        .execute(&s.db)
+        .await;
+        loop {
+            if let Err(e) = work_one(&s).await {
+                tracing::warn!(error=%e,"Cover search deferred");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn requires_full_pack_match() {
+        assert!(relevant(
+            "Brighter Days Future Bass Sample Pack",
+            "Brighter Days Future Bass Sample Pack Cover"
+        ));
+        assert!(!relevant(
+            "Brighter Days Future Bass Sample Pack",
+            "Brighter Days Trap Drums"
+        ));
+    }
+}
+
+#[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)] pub struct Control{action:String,pack_id:Option<String>,image_url:Option<String>}
+pub async fn control(State(s):State<AppState>,Owner(owner):Owner,Json(input):Json<Control>)->ApiResult<Json<Value>>{
+ match input.action.as_str(){
+ "retry"=>{sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state IN ('failed','local') AND ($1='' OR pack_id=$1)").bind(input.pack_id.as_deref().unwrap_or("")).execute(&s.db).await?;},
+ "search"=>{if key(&s).await?.is_none(){return Err(ApiError::bad("Connect Serper before searching"));}work_one(&s).await?;},
+ "candidates"=>{let rows=sqlx::query("SELECT image_url,title,source_url FROM pack_cover_candidates WHERE pack_id=$1 LIMIT 10").bind(input.pack_id.as_deref().unwrap_or("")).fetch_all(&s.db).await?;return Ok(Json(json!({"candidates":rows.iter().map(|r|json!({"url":r.get::<String,_>("image_url"),"title":r.get::<String,_>("title"),"source":r.get::<String,_>("source_url")})).collect::<Vec<_>>()})));},
+ "select"|"preview"=>{let pack=input.pack_id.as_deref().ok_or_else(||ApiError::bad("Choose pack"))?;let url=input.image_url.as_deref().ok_or_else(||ApiError::bad("Choose candidate"))?;
+ if sqlx::query("SELECT 1 FROM pack_cover_candidates WHERE pack_id=$1 AND image_url=$2").bind(pack).bind(url).fetch_optional(&s.db).await?.is_none(){return Err(ApiError::bad("Unknown cover candidate"));}
+ let response=crate::sampledrive::public_get(&crate::sampledrive::safe_url(url)?,Arc::new(reqwest::cookie::Jar::default())).await?.error_for_status().map_err(anyhow::Error::from)?;let bytes=crate::sampledrive::bounded_body(response,10*1024*1024).await?;if input.action=="preview" {use base64::Engine;let (small,_)=tokio::task::spawn_blocking(move||crate::covers::normalize(bytes)).await.map_err(anyhow::Error::from)??;return Ok(Json(json!({"url":format!("data:image/webp;base64,{}",base64::engine::general_purpose::STANDARD.encode(small))})));}let cover=crate::covers::store(&s,bytes).await?;
+ let _=crate::covers::select_pack(State(s.clone()),Owner(owner),axum::extract::Path(pack.to_owned()),Json(crate::covers::Selection{cover_asset_id:Some(cover)})).await?;
+ },_=>return Err(ApiError::bad("Unknown cover action"))};Ok(Json(json!({"ok":true})))
+}

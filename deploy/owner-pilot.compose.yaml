@@ -1,0 +1,63 @@
+name: samplevault-owner
+x-pilot: &pilot
+  image: ${SAMPLEVAULT_OWNER_IMAGE:?Set the verified pilot image}
+  pull_policy: never
+  env_file: ${SAMPLEVAULT_OWNER_ENV:?Set the private pilot environment file}
+  volumes:
+    - "${SAMPLEVAULT_OWNER_DATA:?Set the separate pilot state directory}:/data"
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  networks: [database, outbound]
+services:
+  api:
+    <<: *pilot
+    ports: ["127.0.0.1:58797:8787"]
+    environment:
+      SAMPLEVAULT_IMPORT_WORKER: external
+    cpus: 1
+    mem_limit: 1g
+  media:
+    <<: *pilot
+    command: ["--media"]
+    env_file:
+      - ${SAMPLEVAULT_OWNER_ENV:?Set the private pilot environment file}
+      - path: owner-pilot-cache.env
+        required: false
+    environment:
+      SAMPLEVAULT_PLAYBACK_V3: "1"
+    ports: ["127.0.0.1:58798:8788"]
+    cpus: 1
+    mem_limit: 1g
+  worker:
+    <<: *pilot
+    command: ["--worker"]
+    cpus: 1
+    mem_limit: 1g
+    profiles: ["analysis"]
+  covers:
+    <<: *pilot
+    command: ["--cover-worker"]
+    cpus: 0.5
+    mem_limit: 384m
+    profiles: ["covers"]
+  waveforms:
+    <<: *pilot
+    command: ["--waveform-worker"]
+    cpus: 0.5
+    mem_limit: 384m
+    profiles: ["waveforms"]
+  import:
+    <<: *pilot
+    command: ["--import-worker"]
+    cpus: 1
+    mem_limit: 768m
+  catalog-previews:
+    <<: *pilot
+    command: ["--catalog-preview-worker"]
+    cpus: 0.5
+    mem_limit: 384m
+networks:
+  database:
+    external: true
+    name: samplevault-owner_database
+  outbound:

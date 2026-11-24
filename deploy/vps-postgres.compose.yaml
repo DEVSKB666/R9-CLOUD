@@ -1,0 +1,45 @@
+# Overlay for the isolated SampleVault project, alongside compose.yaml and full-stream.compose.yaml.
+services:
+  postgres:
+    image: ${SAMPLEVAULT_POSTGRES_IMAGE:?Use an official PostgreSQL image pinned by digest}
+    environment:
+      POSTGRES_DB: samplevault
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin
+    secrets: [postgres_admin, postgres_app]
+    volumes:
+      - "postgres_catalog:/var/lib/postgresql/data"
+      - "./postgres-init.sh:/docker-entrypoint-initdb.d/10-samplevault.sh:ro"
+    networks: [database]
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "samplevault"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  api:
+    networks: [default, database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  worker:
+    networks: [default, database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  media:
+    networks: [default, database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+networks:
+  database:
+    internal: true
+volumes:
+  postgres_catalog:
+secrets:
+  postgres_admin:
+    file: ${SAMPLEVAULT_PG_ADMIN_PASSWORD_FILE:?Set the private PostgreSQL admin password file}
+  postgres_app:
+    file: ${SAMPLEVAULT_PG_APP_PASSWORD_FILE:?Set the private SampleVault database password file}

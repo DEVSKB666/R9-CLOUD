@@ -1,0 +1,51 @@
+[package]
+name = "samplevault-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-stream = "0.3"
+futures-util = "0.3"
+samplevault-library = { path = "../library" }
+rusqlite = {version="0.32",features=["bundled"]}
+tokio-util = {version="0.7",features=["io"]}
+
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+reqwest = { workspace = true, features = ["cookies"] }
+scraper = "0.24"
+regex = "1"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit", "set-header", "timeout", "compression-br", "compression-gzip"] }
+governor = "0.8"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "any", "sqlite", "postgres"] }
+jsonwebtoken = "9"
+hmac = "0.12"
+subtle = "2"
+url = "2"
+dotenvy = "0.15"
+aws-sigv4 = "1"
+aws-credential-types = "1"
+
+fs2 = "0.4"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+crc32fast = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+tempfile = "3"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

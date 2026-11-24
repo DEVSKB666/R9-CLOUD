@@ -1,0 +1,518 @@
+use anyhow::{bail, ensure, Context, Result};
+use rustfft::{num_complex::Complex, FftPlanner};
+use std::{fs::File, path::Path};
+use symphonia::core::{
+    audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
+    io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+};
+
+pub use symphonia::core::io::{MediaSource, ReadOnlySource};
+
+pub const MAX_SAMPLES: usize = 24_000_000;
+#[derive(Clone, Debug)]
+pub struct Audio {
+    pub samples: Vec<f32>,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+impl Audio {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / self.channels as usize
+    }
+    pub fn duration(&self) -> f64 {
+        self.frames() as f64 / self.sample_rate as f64
+    }
+    pub fn mono(&self) -> Vec<f32> {
+        self.samples
+            .chunks_exact(self.channels as usize)
+            .map(|x| x.iter().sum::<f32>() / self.channels as f32)
+            .collect()
+    }
+}
+
+pub fn decode(path: &Path) -> Result<Audio> {
+    let file = File::open(path).context("Cannot open audio file")?;
+    decode_source(
+        Box::new(file),
+        path.extension().and_then(|v| v.to_str()),
+        None,
+    )
+    .map(|v| v.0)
+}
+
+/// Bounded preview decoding. The caller may supply a range-backed remote source.
+/// Returns the clip and the full duration only when the container reports it.
+pub fn decode_preview(
+    source: Box<dyn MediaSource>,
+    extension: &str,
+) -> Result<(Audio, Option<f64>)> {
+    decode_source(source, Some(extension), Some(12.0)).map(|v| (v.0, v.1))
+}
+
+pub fn decode_preview_with_cover(
+    source: Box<dyn MediaSource>,
+    extension: &str,
+) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
+    decode_source(source, Some(extension), Some(12.0))
+}
+
+fn decode_source(
+    input: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    seconds: Option<f64>,
+) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
+    let source = MediaSourceStream::new(input, Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = extension {
+        hint.with_extension(ext);
+    }
+    let mut probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            source,
+            &FormatOptions::default(),
+            &MetadataOptions {
+                limit_metadata_bytes: symphonia::core::meta::Limit::Maximum(1024 * 1024),
+                limit_visual_bytes: symphonia::core::meta::Limit::Maximum(10 * 1024 * 1024),
+            },
+        )
+        .context("Unsupported or damaged audio file")?;
+    let choose = |revision: &symphonia::core::meta::MetadataRevision| {
+        revision
+            .visuals()
+            .iter()
+            .filter(|v| {
+                v.data.len() <= 10 * 1024 * 1024
+                    && matches!(
+                        v.media_type.as_str(),
+                        "image/jpeg" | "image/png" | "image/webp"
+                    )
+            })
+            .min_by_key(|v| {
+                if v.usage == Some(symphonia::core::meta::StandardVisualKey::FrontCover) {
+                    0
+                } else {
+                    1
+                }
+            })
+            .map(|v| v.data.to_vec())
+    };
+    let outer = probed
+        .metadata
+        .get()
+        .and_then(|m| m.current().and_then(choose));
+    let mut format = probed.format;
+    let cover = outer.or_else(|| format.metadata().current().and_then(choose));
+    let track = format
+        .default_track()
+        .context("Audio has no default track")?;
+    let total_duration = track
+        .codec_params
+        .n_frames
+        .zip(track.codec_params.sample_rate)
+        .map(|(n, rate)| n as f64 / rate as f64);
+    let id = track.id;
+    let mut decoder =
+        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut audio = Audio {
+        samples: vec![],
+        sample_rate: 0,
+        channels: 0,
+    };
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(v) => v,
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let spec = *decoded.spec();
+        ensure!(
+            (1..=8).contains(&spec.channels.count()),
+            "Audio must have 1–8 channels"
+        );
+        ensure!(
+            (8000..=384000).contains(&spec.rate),
+            "Unsupported sample rate"
+        );
+        if audio.sample_rate != 0 {
+            ensure!(
+                audio.sample_rate == spec.rate && audio.channels as usize == spec.channels.count(),
+                "Changing audio format is unsupported"
+            );
+        }
+        audio.sample_rate = spec.rate;
+        audio.channels = spec.channels.count() as u16;
+        ensure!(
+            decoded.capacity().saturating_mul(spec.channels.count()) <= MAX_SAMPLES,
+            "Decoded packet exceeds the memory limit"
+        );
+        let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        buf.copy_interleaved_ref(decoded);
+        let limit = seconds.map(|s| (s * spec.rate as f64) as usize * spec.channels.count());
+        let remaining = limit
+            .map(|n| n.saturating_sub(audio.samples.len()))
+            .unwrap_or(usize::MAX);
+        let count = buf.samples().len().min(remaining);
+        ensure!(
+            audio.samples.len() + count <= MAX_SAMPLES,
+            "This file exceeds the 96 MB decoded-audio limit; split long stems before importing"
+        );
+        audio.samples.extend(buf.samples()[..count].iter().map(|v| {
+            if v.is_finite() {
+                *v
+            } else {
+                0.0
+            }
+        }));
+        if limit.is_some_and(|n| audio.samples.len() >= n) {
+            break;
+        }
+    }
+    ensure!(
+        !audio.samples.is_empty() && audio.sample_rate != 0,
+        "Audio file is empty"
+    );
+    Ok((audio, total_duration, cover))
+}
+
+pub fn write_wav(path: &Path, audio: &Audio) -> Result<()> {
+    let mut writer = hound::WavWriter::create(
+        path,
+        hound::WavSpec {
+            channels: audio.channels,
+            sample_rate: audio.sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )?;
+    for &sample in &audio.samples {
+        writer.write_sample(if sample.is_finite() { sample } else { 0.0 })?;
+    }
+    writer.finalize()?;
+    File::open(path)?.sync_all()?;
+    Ok(())
+}
+
+pub fn waveform(audio: &Audio, bins: usize) -> Vec<f32> {
+    let mono = audio.mono();
+    let step = mono.len().div_ceil(bins).max(1);
+    let mut out: Vec<f32> = mono
+        .chunks(step)
+        .map(|c| c.iter().fold(0.0_f32, |a, v| a.max(v.abs())))
+        .collect();
+    let max = out.iter().copied().fold(0.0_f32, f32::max).max(0.01);
+    for v in &mut out {
+        *v = (*v / max).sqrt().clamp(0.0, 1.0);
+    }
+    out.resize(bins, 0.0);
+    out.truncate(bins);
+    out
+}
+
+pub fn render(audio: &Audio, source_bpm: Option<f64>, spec: &crate::RenderSpec) -> Result<Audio> {
+    spec.validate()?;
+    let ratio = match (source_bpm, spec.tempo) {
+        (Some(src), Some(target)) if src > 0.0 => target / src,
+        _ => 1.0,
+    };
+    ensure!(
+        (0.125..=8.0).contains(&ratio),
+        "Tempo change exceeds the supported range"
+    );
+    let frames = (audio.frames() as f64 / ratio).round().max(1.0) as usize;
+    ensure!(
+        frames.saturating_mul(audio.channels as usize) <= MAX_SAMPLES,
+        "Rendered audio would exceed the memory limit"
+    );
+    let mut out = if (ratio - 1.0).abs() < 0.00001 && spec.semitones.abs() < 0.00001 {
+        audio.clone()
+    } else {
+        let mut stretcher =
+            signalsmith_stretch::Stretch::preset_default(audio.channels as u32, audio.sample_rate);
+        stretcher.set_transpose_factor_semitones(spec.semitones, None);
+        let mut samples = vec![0.0; frames * audio.channels as usize];
+        ensure!(
+            stretcher.exact(&audio.samples, &mut samples),
+            "The audio renderer could not process this clip"
+        );
+        Audio {
+            samples,
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+        }
+    };
+    if spec.reverse {
+        let channels = out.channels as usize;
+        let len = out.frames();
+        for a in 0..len / 2 {
+            for c in 0..channels {
+                out.samples
+                    .swap(a * channels + c, (len - 1 - a) * channels + c);
+            }
+        }
+    }
+    for v in &mut out.samples {
+        *v = (*v * spec.gain).clamp(-1.0, 1.0);
+    }
+    Ok(out)
+}
+
+pub fn resample_stereo(audio: &Audio, rate: u32) -> Audio {
+    let count = (audio.frames() as f64 * rate as f64 / audio.sample_rate as f64).round() as usize;
+    let mut out = vec![0.0; count * 2];
+    let ch = audio.channels as usize;
+    for i in 0..count {
+        let pos = i as f64 * audio.sample_rate as f64 / rate as f64;
+        let a = (pos.floor() as usize).min(audio.frames() - 1);
+        let b = (a + 1).min(audio.frames() - 1);
+        let t = pos.fract() as f32;
+        for c in 0..2 {
+            let c = c.min(ch - 1);
+            out[i * 2 + c.min(1)] =
+                audio.samples[a * ch + c] * (1.0 - t) + audio.samples[b * ch + c] * t;
+        }
+        if ch == 1 {
+            out[i * 2 + 1] = out[i * 2];
+        }
+    }
+    Audio {
+        samples: out,
+        sample_rate: rate,
+        channels: 2,
+    }
+}
+
+pub struct Analysis {
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub features: Vec<f32>,
+}
+pub fn analyze(audio: &Audio) -> Analysis {
+    let mono = audio.mono();
+    let max_len = mono.len().min(audio.sample_rate as usize * 30);
+    let mono = &mono[..max_len];
+    let rms = (mono.iter().map(|v| v * v).sum::<f32>() / mono.len() as f32).sqrt();
+    let zcr = mono
+        .windows(2)
+        .filter(|w| w[0].signum() != w[1].signum())
+        .count() as f32
+        / mono.len() as f32;
+    let n = 4096;
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(n);
+    let mut buffer = vec![Complex::new(0.0, 0.0); n];
+    let mut chroma = [0.0_f32; 12];
+    let mut bands = [0.0_f32; 6];
+    let mut centroid = 0.0;
+    let mut total = 0.0;
+    for start in (0..mono.len()).step_by(n * 2).take(160) {
+        for (i, b) in buffer.iter_mut().enumerate() {
+            let v = mono.get(start + i).copied().unwrap_or(0.0);
+            *b = Complex::new(
+                v * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()),
+                0.0,
+            );
+        }
+        fft.process(&mut buffer);
+        for (i, v) in buffer.iter().enumerate().take(n / 2).skip(1) {
+            let hz = i as f32 * audio.sample_rate as f32 / n as f32;
+            let amp = v.norm();
+            total += amp;
+            centroid += hz * amp;
+            let band = if hz < 100.0 {
+                0
+            } else if hz < 300.0 {
+                1
+            } else if hz < 1000.0 {
+                2
+            } else if hz < 3000.0 {
+                3
+            } else if hz < 8000.0 {
+                4
+            } else {
+                5
+            };
+            bands[band] += amp;
+            // Only resolved spectral peaks vote; broad noise and leakage used to dominate chroma.
+            if (55.0..=5000.0).contains(&hz)
+                && i + 1 < n / 2
+                && amp > buffer[i - 1].norm()
+                && amp > buffer[i + 1].norm()
+            {
+                let left = buffer[i - 1].norm().max(1e-9).ln();
+                let mid = amp.max(1e-9).ln();
+                let right = buffer[i + 1].norm().max(1e-9).ln();
+                let offset = (0.5 * (left - right) / (left - 2.0 * mid + right)).clamp(-0.5, 0.5);
+                let peak_hz = (i as f32 + offset) * audio.sample_rate as f32 / n as f32;
+                let midi = (69.0 + 12.0 * (peak_hz / 440.0).log2()).round() as i32;
+                chroma[midi.rem_euclid(12) as usize] += amp.sqrt();
+            }
+        }
+    }
+    for v in &mut bands {
+        *v /= total.max(1e-9);
+    }
+    let chroma_total = chroma.iter().sum::<f32>().max(1e-9);
+    for v in &mut chroma {
+        *v /= chroma_total;
+    }
+    let major = [
+        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+    ];
+    let minor = [
+        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+    ];
+    let mut keys = vec![];
+    for tonic in 0..12 {
+        for (mode, profile) in [("major", major), ("minor", minor)] {
+            let xmean = chroma.iter().sum::<f32>() / 12.;
+            let ymean = profile.iter().sum::<f32>() / 12.;
+            let dot: f32 = (0..12)
+                .map(|i| (chroma[(i + tonic) % 12] - xmean) * (profile[i] - ymean))
+                .sum();
+            let norm = (chroma.iter().map(|x| (x - xmean).powi(2)).sum::<f32>()
+                * profile.iter().map(|y| (y - ymean).powi(2)).sum::<f32>())
+            .sqrt();
+            let score = dot / norm.max(1e-9);
+            keys.push((score, tonic, mode));
+        }
+    }
+    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let names = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
+    let key = if rms > 0.002
+        && zcr < 0.28
+        && pitched_bins >= 3
+        && keys[0].0 > 0.65
+        && keys[0].0 - keys[1].0 > 0.08
+    {
+        Some(format!("{} {}", names[keys[0].1], keys[0].2))
+    } else {
+        None
+    };
+    let bpm = estimate_bpm(mono, audio.sample_rate);
+    let mut features = vec![
+        rms.min(1.0),
+        zcr,
+        (centroid / total.max(1e-9) / 16000.0).min(1.0),
+        (audio.duration() as f32 / 30.0).min(1.0),
+    ];
+    features.extend(bands);
+    features.extend(chroma);
+    Analysis { bpm, key, features }
+}
+
+fn estimate_bpm(mono: &[f32], rate: u32) -> Option<f64> {
+    if mono.len() < rate as usize * 2 {
+        return None;
+    }
+    let hop = (rate as usize / 400).max(1);
+    let energy: Vec<f32> = mono
+        .chunks(hop)
+        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let onset: Vec<f32> = energy.windows(2).map(|c| (c[1] - c[0]).max(0.0)).collect();
+    let power: f32 = onset.iter().map(|x| x * x).sum();
+    if power < 1e-7 {
+        return None;
+    }
+    let hz = rate as f64 / hop as f64;
+    // Resolve the octave ambiguity of autocorrelation using stable onset intervals.
+    // Only use this shortcut when several consecutive intervals agree.
+    let peak = onset.iter().copied().fold(0.0_f32, f32::max);
+    let mut positions = Vec::new();
+    for i in 1..onset.len().saturating_sub(1) {
+        if onset[i] > peak * 0.18
+            && onset[i] >= onset[i - 1]
+            && onset[i] > onset[i + 1]
+            && positions
+                .last()
+                .is_none_or(|&last| i - last > (hz * 0.12) as usize)
+        {
+            positions.push(i);
+        }
+    }
+    let mut intervals: Vec<f64> = positions
+        .windows(2)
+        .map(|v| (v[1] - v[0]) as f64 / hz)
+        .collect();
+    if intervals.len() >= 4 {
+        intervals.sort_by(f64::total_cmp);
+        let median = intervals[intervals.len() / 2];
+        let consistent = intervals
+            .iter()
+            .filter(|&&v| (v - median).abs() < median * 0.04)
+            .count();
+        if consistent * 10 >= intervals.len() * 9 && (60.0 / 210.0..=60.0 / 55.0).contains(&median)
+        {
+            let average = intervals
+                .iter()
+                .filter(|&&v| (v - median).abs() < median * 0.04)
+                .sum::<f64>()
+                / consistent as f64;
+            return Some((60.0 / average * 10.).round() / 10.);
+        }
+    }
+    let mut best = (0.0_f32, 0_usize);
+    let correlation = |lag: usize| -> f32 {
+        if lag >= onset.len() {
+            return 0.;
+        }
+        onset[..onset.len() - lag]
+            .iter()
+            .zip(&onset[lag..])
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            / power
+    };
+    for lag in (hz * 60.0 / 200.0) as usize..=(hz * 60.0 / 55.0) as usize {
+        let score = correlation(lag);
+        if score > best.0 {
+            best = (score, lag);
+        }
+    }
+    if best.0 < 0.22 || best.1 == 0 {
+        None
+    } else {
+        let left = correlation(best.1 - 1);
+        let right = correlation(best.1 + 1);
+        let denominator = left - 2.0 * best.0 + right;
+        let offset = if denominator.abs() > 1e-9 {
+            (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
+        } else {
+            0.
+        };
+        Some((hz * 60.0 / (best.1 as f64 + offset as f64) * 10.0).round() / 10.0)
+    }
+}
+
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm = (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|x| x * x).sum::<f32>()).sqrt();
+    dot / norm.max(1e-9)
+}
+
+pub fn validate_audio_extension(path: &Path) -> Result<&str> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if ["wav", "wave", "aif", "aiff", "flac", "mp3"]
+        .iter()
+        .any(|v| ext.eq_ignore_ascii_case(v))
+    {
+        Ok(ext)
+    } else {
+        bail!("Supported formats: WAV, AIFF, FLAC and MP3")
+    }
+}
