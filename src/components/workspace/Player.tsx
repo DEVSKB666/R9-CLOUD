@@ -19,7 +19,7 @@ import type { PlaybackIssue } from "../../types";
 import type { Delivery } from "./SoundActions";
 import { t } from "../../i18n";
 import { bytes, time } from "../../api";
-import { hasWaveform, needsWaveform, prioritizeWaveforms, useWaveformDetail, waveformCoverage } from "../../hooks/waveforms";
+import { hasWaveform, needsWaveform, prioritizeWaveforms, useWaveformDetail, useWaveformV4, waveformCoverage } from "../../hooks/waveforms";
 import { PackArt, Waveform } from "../../Waveform";
 import { GlassPopover, IconButton } from "./Primitives";
 import { Magnet } from "../reactbits";
@@ -53,6 +53,9 @@ export function Player({ w, delivery }: { w: Workspace; delivery: Delivery }) {
   }, []);
   const sample = status.sampleId ? w.getSample(status.sampleId) : w.selected;
   const detail = useWaveformDetail(sample);
+  // v4 exists once the lossless instant preview is derived; playback is then in
+  // memory, so scrubbing can seek continuously while dragging.
+  const v4 = useWaveformV4(sample);
   const waveform = detail?.waveform ?? sample?.waveformV3;
   const selectedWaveform = w.selected && needsWaveform(w.selected) ? w.selected.id : "";
   useEffect(() => {
@@ -164,6 +167,8 @@ export function Player({ w, delivery }: { w: Workspace; delivery: Delivery }) {
             coverage={coverage}
             duration={duration}
             onSeek={status.sampleId && duration > 0 ? (fraction) => control("seek", fraction * duration) : undefined}
+            onScrub={v4 && status.sampleId && duration > 0 ? (fraction) => control("seek", fraction * duration) : undefined}
+            level={v4?.detail}
           />
           <div>
             <span>{time(status.position)}</span>

@@ -72,3 +72,56 @@ export function prioritizeWaveforms(ids: string[], selected = false) {
     for (const id of batch) requested.delete(`${selected}:${id}`);
   });
 }
+
+/** Waveform v4: min/max/RMS per channel plus low/mid/high band share per bin. */
+export type WaveformLevelV4 = {
+  bins: number;
+  min: number[][];
+  max: number[][];
+  rms: number[][];
+  bands: [number, number, number][];
+};
+export type WaveformV4 = {
+  version: 4;
+  frames: number;
+  rate: number;
+  channels: number;
+  overview: WaveformLevelV4;
+  detail: WaveformLevelV4;
+};
+
+const v4Cache = new Map<string, Promise<WaveformV4 | null>>();
+
+function loadV4(id: string) {
+  let request = v4Cache.get(id);
+  if (!request) {
+    request = remote<WaveformV4 | { status: string }>("GET", `/v1/waveforms/${id}/v4`)
+      .then((data) => ("version" in data && data.version === 4 ? (data as WaveformV4) : null))
+      .catch(() => null);
+    v4Cache.set(id, request);
+    // Pending results are retried on the next request; ready ones stay cached.
+    void request.then((data) => { if (!data) v4Cache.delete(id); });
+    if (v4Cache.size > 200) v4Cache.delete(v4Cache.keys().next().value!);
+  }
+  return request;
+}
+
+/** Detailed v4 waveform for the player/inspector (null until the server has derived it). */
+export function useWaveformV4(sample: Sample | null | undefined) {
+  const id = sample?.source === "cloud" ? sample.id : undefined;
+  const [result, setResult] = useState<{ id: string; data: WaveformV4 } | null>(null);
+  useEffect(() => {
+    if (!id || !isTauri() || !/^[a-f0-9]{64}$/.test(id)) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      const data = await loadV4(id);
+      if (!active) return;
+      if (data) setResult({ id, data });
+      else timer = setTimeout(() => void load(), 8000);
+    };
+    void load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [id]);
+  return result && result.id === id ? result.data : null;
+}

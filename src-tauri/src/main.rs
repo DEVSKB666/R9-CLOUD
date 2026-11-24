@@ -8,6 +8,7 @@ mod drive;
 mod dev_session;
 mod google_login;
 mod playback;
+mod preview_cache;
 mod playback_issue;
 mod presets;
 mod remote;
@@ -225,8 +226,7 @@ async fn play_sample(
                 return Ok(json!({"superseded":true}));
             }
             state.player.control("stop", None).map_err(|_| PlaybackIssue::Unknown)?;
-            state.player.streaming.start(state.inner().clone(), id.clone(), 0.)
-                .map_err(|_| PlaybackIssue::Unknown)?;
+            tauri::async_runtime::spawn(start_cloud(state.inner().clone(), id.clone(), request));
             return Ok(json!({"id":id,"state":"connecting"}));
         }
         let source = match state.library.resolve_audio(&id) {
@@ -257,10 +257,47 @@ async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Opt
     let client = request_id.unwrap_or(0);
     if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
     if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
-    PLAY_REQUEST.fetch_add(1, Ordering::SeqCst);
+    let request = PLAY_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
     state.player.control("stop", None).map_err(err)?;
-    state.player.streaming.start(state.inner().clone(), id.clone(), 0.).map_err(err)?;
+    state.player.begin_selection(id.clone());
+    tauri::async_runtime::spawn(start_cloud(state.inner().clone(), id.clone(), request));
     Ok(json!({"id":id,"requestId":client,"state":"connecting"}))
+}
+
+/// Cloud play: lossless preview from the disk cache (no network) or the CDN, played
+/// from memory so seek and scrub are instant. Falls back to streaming the original
+/// when the server has not derived a preview yet.
+async fn start_cloud(state: State, id: String, request: u64) {
+    use std::sync::atomic::Ordering;
+    let current = || PLAY_REQUEST.load(Ordering::SeqCst) == request;
+    let hit = match preview_cache::cached(&state, &id) {
+        Some(hit) => Some(hit),
+        None => tokio::time::timeout(std::time::Duration::from_millis(2500), preview_cache::fetch(&state, &id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten(),
+    };
+    if !current() {
+        return;
+    }
+    if let Some((path, _)) = hit {
+        if let Ok(Ok(audio)) = tauri::async_runtime::spawn_blocking(move || preview_cache::decode(&path)).await {
+            let _guard = PLAY_COMMIT.lock().unwrap();
+            if current() && state.player.load(audio, id.clone()).is_ok() {
+                return;
+            }
+            if !current() {
+                return;
+            }
+        }
+    }
+    let _guard = PLAY_COMMIT.lock().unwrap();
+    if current() {
+        if let Err(error) = state.player.streaming.start(state.clone(), id.clone(), 0.) {
+            tracing::warn!(%error, "Streaming fallback could not start");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +325,10 @@ fn every_registered_ipc_command_has_a_manifest_and_main_window_permission() {
 }
 #[tauri::command]
 async fn warm_preview(_app: tauri::AppHandle,state: tauri::State<'_,State>,id:String)->Response<()> {
+    let prefetch = state.inner().clone();
+    let sample = id.clone();
+    // Hover prefetch of the lossless preview; play then starts from disk.
+    tauri::async_runtime::spawn(async move { let _ = preview_cache::fetch(&prefetch, &sample).await; });
     listen_source::warm(state.inner().clone(), id).await;
     Ok(())
 }

@@ -1,6 +1,8 @@
 import { t } from "./i18n";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { call, time } from "./api";
+import { WaveCanvas } from "./WaveCanvas";
+import type { WaveformLevelV4 } from "./hooks/waveforms";
 
 const coverCache = new Map<string, Promise<string>>();
 const COVER_RETRY_EVENT = "samplevault-covers-retry";
@@ -19,6 +21,10 @@ interface Props {
   large?: boolean;
   duration?: number;
   onSeek?: (fraction: number) => void;
+  /** Called continuously while dragging (rAF-throttled) for realtime scrubbing. */
+  onScrub?: (fraction: number) => void;
+  /** High-resolution v4 data; when present it is drawn on a HiDPI canvas. */
+  level?: WaveformLevelV4 | null;
 }
 
 function clamp(value: number) {
@@ -103,12 +109,25 @@ export const Waveform = memo(function Waveform({
   large = false,
   duration = 0,
   onSeek,
+  onScrub,
+  level,
 }: Props) {
   const [drag, setDrag] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [paintWidth, setPaintWidth] = useState(0);
   const surface = useRef<HTMLDivElement>(null);
   const pointer = useRef<number | null>(null);
+  const scrubFrame = useRef<number | null>(null);
+  const scrubTarget = useRef<number | null>(null);
+  const scrub = (position: number) => {
+    if (!onScrub) return;
+    scrubTarget.current = position;
+    if (scrubFrame.current !== null) return;
+    scrubFrame.current = requestAnimationFrame(() => {
+      scrubFrame.current = null;
+      if (scrubTarget.current !== null) onScrub(scrubTarget.current);
+    });
+  };
   const id = useId();
   const clip = `${id}-progress`;
   const shape = `${id}-shape`;
@@ -138,6 +157,9 @@ export const Waveform = memo(function Waveform({
     return clamp((x - bounds.left) / bounds.width);
   };
   const clearDrag = () => {
+    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
+    scrubFrame.current = null;
+    scrubTarget.current = null;
     pointer.current = null;
     setDrag(null);
     setHover(null);
@@ -146,7 +168,7 @@ export const Waveform = memo(function Waveform({
   return (
     <div
       ref={surface}
-      className={`waveform${active ? " active" : ""}${large ? " large" : ""}`}
+      className={`waveform${active ? " active" : ""}${large ? " large" : ""}${level ? " has-canvas" : ""}`}
       role={onSeek ? "slider" : undefined}
       aria-label={onSeek ? t("Playback position") : undefined}
       aria-valuemin={onSeek ? 0 : undefined}
@@ -171,12 +193,17 @@ export const Waveform = memo(function Waveform({
         pointer.current = event.pointerId;
         event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture?.(event.pointerId);
-        setDrag(fraction(event.currentTarget, event.clientX));
+        const position = fraction(event.currentTarget, event.clientX);
+        setDrag(position);
+        scrub(position);
       }}
       onPointerMove={(event) => {
         if (!onSeek) return;
         const position = fraction(event.currentTarget, event.clientX);
-        if (pointer.current === event.pointerId) setDrag(position);
+        if (pointer.current === event.pointerId) {
+          setDrag(position);
+          scrub(position);
+        }
         else if (pointer.current === null && event.pointerType === "mouse") setHover(position);
       }}
       onPointerLeave={() => setHover(null)}
@@ -193,6 +220,7 @@ export const Waveform = memo(function Waveform({
       }}
       onClick={(event) => event.stopPropagation()}
     >
+      {level && <WaveCanvas level={level} lanes={large ? 2 : 1} progress={drag ?? played} />}
       <svg viewBox={`0 0 ${width} 100`} preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <g id={shape}>
