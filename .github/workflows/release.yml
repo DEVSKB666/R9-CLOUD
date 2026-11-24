@@ -1,6 +1,7 @@
 name: Release
 # Push a tag like v0.2.0 to build macOS (universal) and Windows installers,
-# sign the update bundles, and publish them with latest.json for the in-app updater.
+# sign the update bundles, and publish them with latest.json to the public
+# DEVSKB666/R9-CLOUD-releases repo (the source repo stays private).
 on:
   push:
     tags: ['v*']
@@ -34,8 +35,11 @@ jobs:
       - run: npm ci
       - uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Token with contents:write on the public releases repo.
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         with:
+          owner: DEVSKB666
+          repo: R9-CLOUD-releases
           tagName: ${{ github.ref_name }}
           releaseName: R9-CLOUD ${{ github.ref_name }}
           releaseDraft: false

@@ -276,7 +276,8 @@ impl Sources {
             tokio::task::spawn_blocking(move||->Result<()>{
                 let _lock=lock;
                 let mut files=vec![];let mut total=0;
-                for e in fs::read_dir(&root)?{let e=e?;if !e.file_type()?.is_file()||e.file_name()==".prepare.lock"{continue;}if e.path().extension().is_some_and(|e|e=="part"){fs::remove_file(e.path())?;continue;}let m=e.metadata()?;total+=m.len();files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),e.path(),m.len()));}
+                for e in fs::read_dir(&root)?{let e=e?;if !e.file_type()?.is_file()||e.file_name()==".prepare.lock"{continue;}
+        if e.path().extension().is_some_and(|e|e=="part"){fs::remove_file(e.path())?;continue;}let m=e.metadata()?;total+=m.len();files.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),e.path(),m.len()));}
                 files.sort_by_key(|e|e.0);
                 for (_,path,len) in files {if total+bytes<=4*1024*1024*1024{break;}let f=fs::OpenOptions::new().read(true).write(true).open(&path)?;if fs2::FileExt::try_lock_exclusive(&f).is_ok(){fs::remove_file(&path)?;total-=len;}}
                 ensure!(total+bytes<=4*1024*1024*1024,"Archive temporary quota occupied by active streams");

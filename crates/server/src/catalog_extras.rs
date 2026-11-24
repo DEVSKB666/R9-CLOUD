@@ -416,7 +416,7 @@ pub async fn run(s: AppState)->Result<()> {
                 let rows=q.query_map([cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
-            seed=!page.is_empty();
+            seed = !page.is_empty();
             let roots=s.sources.catalog.roots()?;
             for (next,id,payload) in page {
                 cursor=next;
