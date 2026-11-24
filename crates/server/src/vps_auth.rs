@@ -268,7 +268,7 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
             .fetch_optional(&mut *tx)
             .await?
     {
-        if s.config.owner_pilot && id != s.config.owner_user_id {
+        if s.config.owner_only && id != s.config.owner_user_id {
             return Err(ApiError::forbidden());
         }
         sqlx::query("UPDATE users SET email=$1 WHERE id=$2 AND email<>$1")
@@ -279,7 +279,11 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
         tx.commit().await?;
         return Ok(id);
     }
-    if s.config.owner_pilot {
+    // The Owner's Gmail always links to the provisioned Owner UUID; with public
+    // sign-in other identities fall through to ordinary pending sign-up below.
+    if s.config.owner_pilot
+        && (s.config.owner_only || identity.email.eq_ignore_ascii_case(&s.config.pilot_owner_email))
+    {
         // The provisioned Gmail is verified by Google's signed ID token. Once
         // enrolled, only the stable Google subject can access this workspace.
         if !identity
@@ -380,7 +384,7 @@ pub async fn callback(
     };
     let user = match account(&s, identity).await {
         Ok(user) => user,
-        Err(error) if s.config.owner_pilot && error.0 == StatusCode::FORBIDDEN => {
+        Err(error) if s.config.owner_only && error.0 == StatusCode::FORBIDDEN => {
             redirect
                 .query_pairs_mut()
                 .append_pair("error", "owner_only");
@@ -411,7 +415,7 @@ async fn issue(
     user: &str,
     expiry: i64,
 ) -> ApiResult<Value> {
-    if s.config.owner_pilot && user != s.config.owner_user_id {
+    if s.config.owner_only && user != s.config.owner_user_id {
         return Err(ApiError::forbidden());
     }
     let email = sqlx::query_scalar::<_, String>(
@@ -513,6 +517,7 @@ mod pilot_tests {
         let (_directory, mut s) = crate::security_tests::setup().await;
         let config = std::sync::Arc::make_mut(&mut s.config);
         config.owner_pilot = true;
+        config.owner_only = true;
         config.pilot_owner_email = "pilot-owner@gmail.com".into();
         let original_id = config.owner_user_id.clone();
         let identity = |sub: &str, email: &str| Identity {
@@ -548,5 +553,39 @@ mod pilot_tests {
             .await
             .unwrap();
         assert_eq!(balance, 5);
+    }
+
+    #[tokio::test]
+    async fn public_signin_keeps_owner_link_and_admits_others_as_pending() {
+        let (_directory, mut s) = crate::security_tests::setup().await;
+        let config = std::sync::Arc::make_mut(&mut s.config);
+        config.owner_pilot = true;
+        config.owner_only = false;
+        config.pilot_owner_email = "pilot-owner@gmail.com".into();
+        let owner_id = config.owner_user_id.clone();
+        let identity = |sub: &str, email: &str| Identity {
+            sub: sub.into(),
+            email: email.into(),
+            email_verified: true,
+            nonce: String::new(),
+            azp: None,
+        };
+        assert_eq!(
+            account(&s, identity("owner-google", "pilot-owner@gmail.com")).await.unwrap(),
+            owner_id
+        );
+        let customer = account(&s, identity("customer-google", "customer@gmail.com")).await.unwrap();
+        assert_ne!(customer, owner_id);
+        let status: String = sqlx::query_scalar("SELECT status FROM users WHERE id=$1")
+            .bind(&customer)
+            .fetch_one(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+        // A second Google subject can still never take over the Owner's Gmail.
+        assert_eq!(
+            account(&s, identity("attacker-google", "pilot-owner@gmail.com")).await.unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
     }
 }

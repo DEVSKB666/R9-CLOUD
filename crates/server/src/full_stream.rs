@@ -56,7 +56,7 @@ impl axum::extract::FromRequestParts<AppState> for Listener {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::unauthenticated)?;
         let claims = s.verifier.verify(token).await?;
-        if s.config.owner_pilot && claims.sub != s.config.owner_user_id {
+        if s.config.owner_only && claims.sub != s.config.owner_user_id {
             return Err(ApiError::forbidden());
         }
         Ok(Self(claims))

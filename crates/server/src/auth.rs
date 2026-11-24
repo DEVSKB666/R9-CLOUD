@@ -152,7 +152,7 @@ impl FromRequestParts<AppState> for User {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::unauthenticated)?;
         let claims = state.verifier.verify(token).await?;
-        if state.config.owner_pilot && claims.sub != state.config.owner_user_id {
+        if state.config.owner_only && claims.sub != state.config.owner_user_id {
             return Err(ApiError::forbidden());
         }
         // Routine authenticated reads must not rewrite the same user/wallet rows.

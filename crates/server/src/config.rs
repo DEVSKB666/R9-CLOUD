@@ -5,6 +5,9 @@ pub struct Config {
     pub bind: SocketAddr,
     pub full_stream_enabled: bool,
     pub owner_pilot: bool,
+    /// Pilot deployments allow only the Owner to sign in unless
+    /// `SAMPLEVAULT_PUBLIC_SIGNIN=1` opens sign-up (new accounts start pending).
+    pub owner_only: bool,
     pub pilot_owner_email: String,
     pub media_public_url: String,
     pub database_url: String,
@@ -127,6 +130,7 @@ impl Config {
         Ok(Self {
             full_stream_enabled: get("FULL_STREAM_ENABLED")=="true",
             owner_pilot,
+            owner_only: owner_pilot && get("SAMPLEVAULT_PUBLIC_SIGNIN") != "1",
             pilot_owner_email,
             media_public_url: env::var("MEDIA_PUBLIC_URL").unwrap_or_else(|_|"https://cloud.r9clubradio.com".into()),
             supabase_public_key: get("SUPABASE_PUBLIC_KEY"),

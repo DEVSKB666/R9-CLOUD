@@ -19,6 +19,7 @@ pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
     let cfg = Config {
         full_stream_enabled:false,
         owner_pilot: false,
+        owner_only: false,
         pilot_owner_email: String::new(),
         media_public_url:"https://cloud.r9clubradio.com".into(),
         supabase_public_key: String::new(),
@@ -3945,6 +3946,7 @@ async fn reviewed_cover_fills_the_live_pack_even_with_an_empty_legacy_duplicate(
     enable_vps_auth(&mut s);
     let config = Arc::make_mut(&mut s.config);
     config.owner_pilot = true;
+    config.owner_only = true;
     config.r2_bucket.clear();
     let title: String = sqlx::query_scalar("SELECT title FROM packs WHERE id=$1")
         .bind(PACK).fetch_one(&s.db).await.unwrap();
@@ -4631,6 +4633,7 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
     enable_vps_auth(&mut state);
     let config = Arc::make_mut(&mut state.config);
     config.owner_pilot = true;
+    config.owner_only = true;
     config.r2_bucket.clear();
 
     let mut png = std::io::Cursor::new(Vec::new());
@@ -4735,6 +4738,7 @@ async fn nested_zip_keeps_audio_and_midi_under_the_drive_pack() {
     let (_dir, mut state) = setup().await;
     let (drive, server) = drive_setup(&mut state).await;
     Arc::make_mut(&mut state.config).owner_pilot = true;
+    Arc::make_mut(&mut state.config).owner_only = true;
     state.sources.catalog.add_root("root_main", "Drive", true, true).unwrap();
     let root = state.sources.catalog.roots().unwrap().remove(0);
     let pack = fixture_file("fixture_parent_pack", "Artist - Main Pack", &root.id, true);

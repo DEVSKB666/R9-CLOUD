@@ -1,5 +1,17 @@
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Docker healthcheck: `samplevault-server --healthcheck [url]` (the slim image has no curl).
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let url = std::env::args().nth(2).unwrap_or_else(|| "http://127.0.0.1:8787/health".into());
+        let ok = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()?
+            .get(url)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(

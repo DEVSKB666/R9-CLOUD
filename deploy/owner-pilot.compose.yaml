@@ -8,12 +8,22 @@ x-pilot: &pilot
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
   networks: [database, outbound]
+  stop_grace_period: 20s
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
 services:
   api:
     <<: *pilot
     ports: ["127.0.0.1:58797:8787"]
     environment:
       SAMPLEVAULT_IMPORT_WORKER: external
+    healthcheck:
+      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8787/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     cpus: 1
     mem_limit: 1g
   media:
@@ -25,6 +35,12 @@ services:
         required: false
     environment:
       SAMPLEVAULT_PLAYBACK_V3: "1"
+    healthcheck:
+      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8788/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     ports: ["127.0.0.1:58798:8788"]
     cpus: 1
     mem_limit: 1g
