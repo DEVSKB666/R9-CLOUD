@@ -67,6 +67,13 @@ services:
     command: ["--import-worker"]
     cpus: 1
     mem_limit: 768m
+  derive:
+    <<: *pilot
+    command: ["--derive-worker"]
+    environment:
+      DERIVE_CONCURRENCY: "2"
+    cpus: 2
+    mem_limit: 3g
   catalog-previews:
     <<: *pilot
     command: ["--catalog-preview-worker"]
