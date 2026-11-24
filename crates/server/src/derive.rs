@@ -129,6 +129,12 @@ async fn derive_one(s: &AppState, sample: &str, version: &str) -> Result<u64> {
     Ok(fetched)
 }
 
+/// `error` is NOT NULL (default '') in `source_jobs`.
+async fn mark_done(db: &sqlx::AnyPool, job: &str) -> Result<()> {
+    sqlx::query("UPDATE source_jobs SET state='done',error='' WHERE id=$1").bind(job).execute(db).await?;
+    Ok(())
+}
+
 async fn work_one(s: &AppState) -> Result<Option<u64>> {
     let row = sqlx::query("SELECT j.id AS job,j.attempts,j.next_attempt,s.id,a.version FROM source_jobs j
         JOIN samples s ON s.id=j.payload JOIN packs p ON p.id=s.pack_id JOIN asset_registry a ON a.id=s.id
@@ -156,7 +162,7 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     }
     match derive_one(s, &sample, &version).await {
         Ok(bytes) => {
-            sqlx::query("UPDATE source_jobs SET state='done',error=NULL WHERE id=$1").bind(&job).execute(&s.db).await?;
+            mark_done(&s.db, &job).await?;
             Ok(Some(bytes))
         }
         Err(error) => {
@@ -295,5 +301,31 @@ pub async fn waveform_v4(
             }
             Ok(Json(json!({"status":"pending"})))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jobs_enqueue_once_and_complete_under_the_real_schema() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        enqueue(&s.db, "sample-a", "v1", true).await.unwrap();
+        enqueue(&s.db, "sample-a", "v1", false).await.unwrap(); // idempotent
+        let job = job_id("sample-a", "v1");
+        let (count, next): (i64, i64) = sqlx::query_as("SELECT count(*),min(next_attempt) FROM source_jobs WHERE id=$1")
+            .bind(&job).fetch_one(&s.db).await.unwrap();
+        assert_eq!((count, next), (1, NEW_SAMPLE_PRIORITY));
+        mark_done(&s.db, &job).await.unwrap();
+        let (state, error): (String, String) = sqlx::query_as("SELECT state,error FROM source_jobs WHERE id=$1")
+            .bind(&job).fetch_one(&s.db).await.unwrap();
+        assert_eq!((state.as_str(), error.as_str()), ("done", ""));
+    }
+
+    #[test]
+    fn object_keys_are_sharded_and_content_addressed() {
+        let hash = "ab".repeat(32);
+        assert_eq!(object_key(&hash, "flac"), format!("previews/v1/ab/{hash}.flac"));
     }
 }
