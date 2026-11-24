@@ -502,7 +502,7 @@
   "pending": "รอดำเนินการ",
   "active": "ใช้งานได้",
   "suspended": "ถูกระงับ",
-  "queued": "อยู่ในคิว",
+  "queued": "รอคิว",
   "retry": "รอลองใหม่",
   "running": "กำลังดำเนินการ",
   "New sounds": "เสียงใหม่",
@@ -845,5 +845,18 @@
   "New version available": "มีเวอร์ชันใหม่",
   "Update and restart": "อัปเดตและเปิดใหม่",
   "Updating…": "กำลังอัปเดต…",
-  "Update failed. Try again later.": "อัปเดตไม่สำเร็จ ลองใหม่ภายหลัง"
+  "Update failed. Try again later.": "อัปเดตไม่สำเร็จ ลองใหม่ภายหลัง",
+  "Instant previews": "พรีวิวทันที",
+  "Lossless copies on the CDN. Each sound is converted once; new packs are converted automatically.": "สำเนาคุณภาพเต็ม (lossless) บน CDN แปลงครั้งเดียวต่อเสียง แพ็กใหม่แปลงให้อัตโนมัติ",
+  "Server version": "เวอร์ชันเซิร์ฟเวอร์",
+  "sounds ready": "เสียงพร้อมแล้ว",
+  "converting": "กำลังแปลง",
+  "remaining": "เหลือประมาณ",
+  "CDN storage": "พื้นที่บน CDN",
+  "min": "นาที",
+  "h": "ชม.",
+  "days": "วัน",
+  "Preview storage is not configured on the server.": "เซิร์ฟเวอร์ยังไม่ได้ตั้งค่าที่เก็บพรีวิว",
+  "could not be converted": "เสียงแปลงไม่สำเร็จ",
+  "Retry failed": "ลองแปลงใหม่"
 }

@@ -624,3 +624,13 @@ h1, h2, h3,
 .waveform.has-canvas .waveform-lane, .waveform.has-canvas use { display: none; }
 .waveform.large.has-canvas { height: 64px; }
 .waveform[role="slider"]:active { cursor: grabbing; }
+.instant-previews { display: grid; gap: 10px; margin-bottom: 16px; }
+.instant-previews-head { display: flex; gap: 12px; align-items: flex-start; }
+.instant-previews-head > svg { color: var(--signal); margin-top: 2px; flex-shrink: 0; }
+.instant-previews-head > div { flex: 1; min-width: 0; }
+.instant-previews-head h3, .instant-previews-head p { margin: 0; }
+.instant-previews-head p { color: var(--muted); }
+.instant-previews-bar { height: 8px; border-radius: 999px; background: var(--field); overflow: hidden; }
+.instant-previews-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--signal), var(--pulse)); transition: width 600ms var(--ease); }
+.instant-previews-numbers { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.instant-previews-numbers strong { color: var(--text); }

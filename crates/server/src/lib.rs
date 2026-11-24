@@ -343,6 +343,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/waveforms/prioritize", post(waveforms::prioritize).layer(DefaultBodyLimit::max(2048)))
         .route("/v1/waveforms/{id}", get(waveforms::detail))
         .route("/v1/waveforms/{id}/v4", get(derive::waveform_v4))
+        .route("/v1/admin/derive", get(derive::status))
+        .route("/v1/admin/derive/retry", post(derive::retry))
         .route("/v1/admin/taxonomy",get(taxonomy_admin::status).post(taxonomy_admin::reconcile))
         .route("/v1/admin/pack-management", get(management::packs))
         .route("/v1/admin/pack-management/{id}", post(management::action))

@@ -129,6 +129,11 @@ async fn derive_one(s: &AppState, sample: &str, version: &str) -> Result<u64> {
     Ok(fetched)
 }
 
+/// Minimum time a worker should spend on `bytes` to stay within `bytes_per_second`.
+pub fn budget_delay(bytes: u64, bytes_per_second: f64) -> Duration {
+    Duration::from_secs_f64(bytes as f64 / bytes_per_second.max(1.0))
+}
+
 /// `error` is NOT NULL (default '') in `source_jobs`.
 async fn mark_done(db: &sqlx::AnyPool, job: &str) -> Result<()> {
     sqlx::query("UPDATE source_jobs SET state='done',error='' WHERE id=$1").bind(job).execute(db).await?;
@@ -213,7 +218,10 @@ pub async fn run(s: AppState) -> Result<()> {
         .bind(JOB)
         .execute(&s.db)
         .await?;
-    let concurrency = std::env::var("DERIVE_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(2usize).clamp(1, 8);
+    let concurrency = std::env::var("DERIVE_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(3usize).clamp(1, 8);
+    let max_mbps = std::env::var("DERIVE_MAX_MBPS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0).max(0.5);
+    // Each worker gets an equal share of the download budget.
+    let per_worker = max_mbps * 1_048_576.0 / concurrency as f64;
     let backfill_loop = async {
         loop {
             if crate::connections::connected(&s.config) && !crate::connections::rejected(&s.config)? {
@@ -232,8 +240,15 @@ pub async fn run(s: AppState) -> Result<()> {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
+            let started = std::time::Instant::now();
             match work_one(&s).await {
-                Ok(Some(_)) => {}
+                Ok(Some(bytes)) => {
+                    // Keep this worker within its share of DERIVE_MAX_MBPS.
+                    let floor = budget_delay(bytes, per_worker);
+                    if let Some(rest) = floor.checked_sub(started.elapsed()) {
+                        tokio::time::sleep(rest).await;
+                    }
+                }
                 Ok(None) => tokio::time::sleep(Duration::from_millis(500)).await,
                 Err(error) => {
                     tracing::warn!(%error, "Derive worker error");
@@ -304,6 +319,60 @@ pub async fn waveform_v4(
     }
 }
 
+/// `GET /v1/admin/derive`: instant-preview progress for the Owner console.
+pub async fn status(State(s): State<AppState>, _owner: crate::auth::Owner) -> ApiResult<Json<Value>> {
+    let now = crate::routes::now();
+    let jobs = sqlx::query("SELECT state,count(*) AS n FROM source_jobs WHERE kind=$1 GROUP BY state")
+        .bind(JOB)
+        .fetch_all(&s.db)
+        .await?;
+    let count = |state: &str| jobs.iter().find(|r| r.get::<String, _>("state") == state).map_or(0, |r| r.get::<i64, _>("n"));
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM samples s JOIN packs p ON p.id=s.pack_id
+        WHERE s.status='published' AND p.status='published'")
+        .fetch_one(&s.db)
+        .await?;
+    let ready: (i64, Option<i64>) = sqlx::query_as("SELECT count(*),CAST(sum(bytes) AS BIGINT) FROM media_previews")
+        .fetch_one(&s.db)
+        .await?;
+    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM media_previews WHERE created_at>=$1")
+        .bind(now - 15 * 60_000)
+        .fetch_one(&s.db)
+        .await?;
+    let failed = sqlx::query("SELECT payload,error FROM source_jobs WHERE kind=$1 AND state='failed' ORDER BY id LIMIT 20")
+        .bind(JOB)
+        .fetch_all(&s.db)
+        .await?
+        .iter()
+        .map(|r| json!({"sampleId": r.get::<String,_>("payload"), "error": r.get::<String,_>("error")}))
+        .collect::<Vec<_>>();
+    let remaining = (total - ready.0).max(0);
+    let per_minute = recent as f64 / 15.0;
+    Ok(Json(json!({
+        "enabled": s.config.previews_ready(),
+        "total": total,
+        "ready": ready.0,
+        "storageBytes": ready.1.unwrap_or(0),
+        "queued": count("queued") + count("retry"),
+        "running": count("running"),
+        "failed": count("failed"),
+        "failures": failed,
+        "perMinute": per_minute,
+        "etaMinutes": if per_minute > 0.0 { Some((remaining as f64 / per_minute).ceil() as i64) } else { None },
+        "version": env!("R9_GIT_SHA"),
+    })))
+}
+
+/// `POST /v1/admin/derive/retry`: requeue failed derive jobs.
+pub async fn retry(State(s): State<AppState>, _owner: crate::auth::Owner) -> ApiResult<Json<Value>> {
+    let n = sqlx::query("UPDATE source_jobs SET state='queued',attempts=0,next_attempt=$1,error='' WHERE kind=$2 AND state='failed'")
+        .bind(crate::routes::now())
+        .bind(JOB)
+        .execute(&s.db)
+        .await?
+        .rows_affected();
+    Ok(Json(json!({"requeued": n})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +390,25 @@ mod tests {
         let (state, error): (String, String) = sqlx::query_as("SELECT state,error FROM source_jobs WHERE id=$1")
             .bind(&job).fetch_one(&s.db).await.unwrap();
         assert_eq!((state.as_str(), error.as_str()), ("done", ""));
+    }
+
+    #[test]
+    fn bandwidth_budget_scales_with_bytes() {
+        assert_eq!(budget_delay(10 * 1_048_576, 5.0 * 1_048_576.0), Duration::from_secs(2));
+        assert_eq!(budget_delay(0, 1_048_576.0), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn status_reports_progress_for_the_owner() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        enqueue(&s.db, "x", "v1", false).await.unwrap();
+        let Json(body) = status(State(s.clone()), crate::auth::Owner(crate::auth::Claims {
+            sub: "owner".into(), exp: u64::MAX, iss: String::new(), email: String::new(),
+            aal: "aal1".into(), role: String::new(),
+        })).await.unwrap();
+        assert_eq!(body["queued"], 1);
+        assert_eq!(body["ready"], 0);
+        assert!(body["total"].as_i64().unwrap() >= 0);
     }
 
     #[test]
