@@ -1,3 +1,4 @@
+pub mod derive;
 pub mod stream_decode;
 pub mod audio;
 pub mod demo;

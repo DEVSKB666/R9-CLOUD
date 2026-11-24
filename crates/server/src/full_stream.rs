@@ -264,9 +264,10 @@ pub async fn grant(
     let verified = g.verified.as_ref().ok_or_else(|| ApiError::config("Media source"))?;
     let (bytes, codec_start) = (verified.source.size, verified.codec_start);
     let url = grant_url(&s, &mut g)?;
+    let preview = crate::derive::preview_for(&s, &g.sample).await.unwrap_or(None);
     Ok((
         HeaderMap::from_iter([(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"))]),
-        Json(json!({"url":url.as_str(),"expiresAt":g.expires,"bytes":bytes,"version":g.version,"codecStart":codec_start,"timing":{"accessMs":access_ms,"sourceMs":source_ms}})),
+        Json(json!({"url":url.as_str(),"expiresAt":g.expires,"bytes":bytes,"version":g.version,"codecStart":codec_start,"preview":preview,"timing":{"accessMs":access_ms,"sourceMs":source_ms}})),
     ))
 }
 
@@ -282,7 +283,8 @@ async fn start(State(s): State<AppState>, Listener(user): Listener, Json(input):
     let end = size.checked_sub(1).ok_or_else(ApiError::not_found)?.min(INITIAL_BYTES - 1);
     let codec = verified.codec_start;
     let url = grant_url(&s, &mut grant)?;
-    let metadata = json!({"url":url.as_str(),"expiresAt":grant.expires,"bytes":size,"version":grant.version,"codecStart":codec,
+    let preview = crate::derive::preview_for(&s, &grant.sample).await.unwrap_or(None);
+    let metadata = json!({"url":url.as_str(),"expiresAt":grant.expires,"bytes":size,"version":grant.version,"codecStart":codec,"preview":preview,
         "timing":{"accessMs":access_ms,"sourceMs":source_ms}});
     let headers = HeaderMap::from_iter([(header::RANGE, format!("bytes=0-{end}").parse().map_err(anyhow::Error::from)?)]);
     let mut response = serve_range(s, grant.sample.clone(), grant, Method::GET, headers, false).await?;

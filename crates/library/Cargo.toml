@@ -27,3 +27,5 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 rawzip = "=0.5.2"
 
 tempfile = "3"
+flacenc = "0.5"
+ebur128 = "0.1"

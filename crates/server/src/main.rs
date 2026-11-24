@@ -108,6 +108,9 @@ async fn main() -> anyhow::Result<()> {
         samplevault_server::hardening::shutdown_signal().await;
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("--derive-worker") {
+        return samplevault_server::derive::run(state).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("--waveform-worker") {
         return samplevault_server::waveforms::run(state).await;
     }

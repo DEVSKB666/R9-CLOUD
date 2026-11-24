@@ -20,6 +20,12 @@ pub struct Config {
     pub stripe_webhook_secret: String,
     pub checkout_return_url: String,
     pub r2_account_id: String,
+    /// Separate R2 bucket + public CDN base for instant previews (see `derive`).
+    pub preview_r2_account_id: String,
+    pub preview_r2_bucket: String,
+    pub preview_r2_access_key: String,
+    pub preview_r2_secret_key: String,
+    pub preview_public_url: String,
     pub r2_bucket: String,
     pub r2_cache_bucket:String,
     pub r2_cache_private_verified:bool,
@@ -154,6 +160,11 @@ impl Config {
             checkout_return_url,
             billing_enabled: get("ENABLE_BILLING") == "true",
             r2_account_id: get("R2_ACCOUNT_ID"),
+            preview_r2_account_id: get("PREVIEW_R2_ACCOUNT_ID"),
+            preview_r2_bucket: get("PREVIEW_R2_BUCKET"),
+            preview_r2_access_key: get("PREVIEW_R2_ACCESS_KEY_ID"),
+            preview_r2_secret_key: get("PREVIEW_R2_SECRET_ACCESS_KEY"),
+            preview_public_url: get("PREVIEW_PUBLIC_URL").trim_end_matches('/').to_owned(),
             r2_bucket: get("R2_BUCKET"),
             r2_cache_bucket: env::var("R2_CACHE_BUCKET").unwrap_or_else(|_|"samplevault-media-cache".into()),
             r2_cache_private_verified: get("R2_CACHE_PRIVATE_VERIFIED")=="true",
@@ -172,6 +183,12 @@ impl Config {
     }
     pub fn auth_ready(&self) -> bool {
         self.vps_auth.is_some() || !self.supabase_url.is_empty()
+    }
+    pub fn previews_ready(&self) -> bool {
+        ![&self.preview_r2_account_id, &self.preview_r2_bucket, &self.preview_r2_access_key,
+          &self.preview_r2_secret_key, &self.preview_public_url]
+            .iter()
+            .any(|v| v.is_empty())
     }
     pub fn storage_ready(&self) -> bool {
         ![

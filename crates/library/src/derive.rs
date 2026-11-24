@@ -1,0 +1,390 @@
+//! One-pass derivation for instant previews.
+//!
+//! Decodes an original once and produces:
+//! * a **lossless** preview: integer PCM (≤24-bit WAV/AIFF/...) is re-packed as FLAC,
+//!   bit-identical to the source samples; anything else (FLAC, float/32-bit PCM,
+//!   compressed formats) is kept byte-for-byte;
+//! * a multi-resolution waveform with min/max, RMS and low/mid/high band energy;
+//! * integrated loudness (EBU R128) and sample peak.
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Cursor;
+use symphonia::core::{
+    audio::SampleBuffer,
+    codecs::{self, CodecType, DecoderOptions},
+    errors::Error as SymphoniaError,
+    formats::FormatOptions,
+    io::MediaSourceStream,
+    meta::MetadataOptions,
+    probe::Hint,
+};
+
+pub const OVERVIEW_BINS: usize = 256;
+pub const DETAIL_BINS: usize = 4096;
+/// Re-encoding needs every sample in memory; larger originals are kept as-is.
+pub const MAX_REENCODE_FRAMES: u64 = 48_000 * 60 * 20;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformLevel {
+    pub bins: usize,
+    /// Per channel, `bins` values each, -127..=127 (linear amplitude × 127).
+    pub min: Vec<Vec<i8>>,
+    pub max: Vec<Vec<i8>>,
+    /// Per channel, 0..=255 (linear RMS × 255).
+    pub rms: Vec<Vec<u8>>,
+    /// Per bin `[low, mid, high]` share of energy, 0..=255 each (mono mix).
+    pub bands: Vec<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformV4 {
+    pub version: u8,
+    pub frames: u64,
+    pub rate: u32,
+    pub channels: u16,
+    pub overview: WaveformLevel,
+    pub detail: WaveformLevel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewCodec {
+    /// Bit-identical re-pack of integer PCM.
+    Flac,
+    /// The original file, untouched.
+    Original,
+}
+
+#[derive(Debug, Clone)]
+pub struct Derived {
+    pub preview: Vec<u8>,
+    pub codec: PreviewCodec,
+    /// File extension for the preview object (`flac`, or the original's).
+    pub extension: String,
+    pub rate: u32,
+    pub channels: u16,
+    /// Source bit depth when known (0 for compressed sources).
+    pub bits: u16,
+    pub frames: u64,
+    /// SHA-256 of the decoded integer PCM (or of the original bytes when kept as-is).
+    /// Content-addresses the preview so duplicates share one object.
+    pub content_hash: String,
+    pub waveform: WaveformV4,
+    pub lufs: Option<f64>,
+    pub peak: f32,
+}
+
+struct Decoded {
+    rate: u32,
+    channels: usize,
+    bits: u32,
+    codec: CodecType,
+    /// Interleaved samples at the source integer scale (only for integer PCM ≤24-bit).
+    ints: Option<Vec<i32>>,
+    /// Interleaved float samples for analysis.
+    floats: Vec<f32>,
+}
+
+fn integer_pcm(codec: CodecType) -> bool {
+    use codecs::*;
+    [
+        CODEC_TYPE_PCM_S8, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S24LE,
+        CODEC_TYPE_PCM_S24BE, CODEC_TYPE_PCM_U8, CODEC_TYPE_PCM_U16LE, CODEC_TYPE_PCM_U16BE,
+        CODEC_TYPE_PCM_U24LE, CODEC_TYPE_PCM_U24BE,
+    ]
+    .contains(&codec)
+}
+
+fn decode(bytes: &[u8], extension: &str) -> Result<Decoded> {
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let mut hint = Hint::new();
+    if !extension.is_empty() {
+        hint.with_extension(extension);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+        .context("Unsupported audio file")?;
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .context("The file contains no audio track")?
+        .clone();
+    let params = &track.codec_params;
+    let rate = params.sample_rate.context("Unknown sample rate")?;
+    let channels = params.channels.map(|c| c.count()).context("Unknown channel layout")?;
+    ensure!((1..=8).contains(&channels), "Unsupported channel count");
+    let bits = params.bits_per_sample.unwrap_or(0);
+    let codec = params.codec;
+    let keep_ints = (integer_pcm(codec) || codec == codecs::CODEC_TYPE_FLAC) && (8..=24).contains(&bits);
+    let mut decoder = symphonia::default::get_codecs()
+        .make(params, &DecoderOptions::default())
+        .context("No decoder for this audio format")?;
+    let mut ints = keep_ints.then(Vec::new);
+    let mut floats = Vec::new();
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::ResetRequired) => break,
+            Err(e) => return Err(e.into()),
+        };
+        if packet.track_id() != track.id {
+            continue;
+        }
+        let audio = match decoder.decode(&packet) {
+            Ok(audio) => audio,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let spec = *audio.spec();
+        let frames = audio.frames() as u64;
+        if let Some(ints) = ints.as_mut() {
+            let mut buf = SampleBuffer::<i32>::new(frames, spec);
+            buf.copy_interleaved_ref(audio.clone());
+            // Symphonia widens integers to full-scale i32; shift back to the source scale.
+            let shift = 32 - bits;
+            ints.extend(buf.samples().iter().map(|v| v >> shift));
+            ensure!(
+                (ints.len() / channels) as u64 <= MAX_REENCODE_FRAMES,
+                "Original too long for preview re-encode"
+            );
+        }
+        let mut buf = SampleBuffer::<f32>::new(frames, spec);
+        buf.copy_interleaved_ref(audio);
+        floats.extend_from_slice(buf.samples());
+    }
+    ensure!(!floats.is_empty(), "The file contains no decodable audio");
+    Ok(Decoded { rate, channels, bits, codec, ints, floats })
+}
+
+fn hash_ints(samples: &[i32]) -> String {
+    let mut hash = Sha256::new();
+    for sample in samples {
+        hash.update(sample.to_le_bytes());
+    }
+    hex::encode(hash.finalize())
+}
+
+fn encode_flac(samples: &[i32], channels: usize, bits: u32, rate: u32) -> Result<Vec<u8>> {
+    use flacenc::component::BitRepr;
+    use flacenc::error::Verify;
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|(_, e)| anyhow::anyhow!("FLAC config: {e:?}"))?;
+    let source = flacenc::source::MemSource::from_samples(samples, channels, bits as usize, rate as usize);
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+        .map_err(|e| anyhow::anyhow!("FLAC encode: {e:?}"))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream.write(&mut sink).map_err(|e| anyhow::anyhow!("FLAC write: {e:?}"))?;
+    let mut flac = sink.as_slice().to_vec();
+    // STREAMINFO (offset 8) minimum block size must exclude the short final block
+    // (FLAC spec); flacenc counts it, which makes strict decoders treat the stream as
+    // variable-blocksize and reject its fixed-blocksize frame numbers.
+    ensure!(flac.len() > 12 && &flac[..4] == b"fLaC", "FLAC encoder produced no stream header");
+    let (max_hi, max_lo) = (flac[10], flac[11]);
+    flac[8] = max_hi;
+    flac[9] = max_lo;
+    Ok(flac)
+}
+
+/// Bins with min/max/RMS per channel and 3-band energy share of the mono mix.
+pub fn waveform_level(floats: &[f32], channels: usize, bins: usize) -> WaveformLevel {
+    let frames = floats.len() / channels.max(1);
+    let bins = bins.min(frames.max(1)).max(1);
+    let mut min = vec![vec![0i8; bins]; channels];
+    let mut max = vec![vec![0i8; bins]; channels];
+    let mut rms = vec![vec![0u8; bins]; channels];
+    let mut bands = vec![[0u8; 3]; bins];
+    // One-pole crossovers at ~200 Hz and ~2.5 kHz (coefficients for 44.1–48 kHz;
+    // colour only, so exact corners do not matter).
+    let (a_low, a_high) = (0.028f32, 0.30f32);
+    let (mut lp_low, mut lp_high) = (0f32, 0f32);
+    for bin in 0..bins {
+        let start = bin * frames / bins;
+        let end = ((bin + 1) * frames / bins).max(start + 1).min(frames);
+        let count = (end - start).max(1) as f32;
+        let mut energy = [0f32; 3];
+        for ch in 0..channels {
+            let (mut lo, mut hi, mut sq) = (0f32, 0f32, 0f32);
+            for frame in start..end {
+                let v = floats[frame * channels + ch];
+                lo = lo.min(v);
+                hi = hi.max(v);
+                sq += v * v;
+            }
+            min[ch][bin] = (lo.clamp(-1.0, 1.0) * 127.0).round() as i8;
+            max[ch][bin] = (hi.clamp(-1.0, 1.0) * 127.0).round() as i8;
+            rms[ch][bin] = ((sq / count).sqrt().clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+        for frame in start..end {
+            let mono = (0..channels).map(|ch| floats[frame * channels + ch]).sum::<f32>() / channels as f32;
+            lp_low += a_low * (mono - lp_low);
+            lp_high += a_high * (mono - lp_high);
+            let (low, mid, high) = (lp_low, lp_high - lp_low, mono - lp_high);
+            energy[0] += low * low;
+            energy[1] += mid * mid;
+            energy[2] += high * high;
+        }
+        let total: f32 = energy.iter().sum();
+        if total > 0.0 {
+            bands[bin] = energy.map(|e| ((e / total) * 255.0).round() as u8);
+        }
+    }
+    WaveformLevel { bins, min, max, rms, bands }
+}
+
+fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
+    let peak = floats.iter().fold(0f32, |p, v| p.max(v.abs()));
+    let lufs = ebur128::EbuR128::new(channels as u32, rate, ebur128::Mode::I)
+        .ok()
+        .and_then(|mut meter| {
+            meter.add_frames_f32(floats).ok()?;
+            meter.loudness_global().ok()
+        })
+        .filter(|v| v.is_finite());
+    (lufs, peak)
+}
+
+/// Derive a lossless preview, waveform and loudness from an original.
+pub fn derive(original: &[u8], extension: &str) -> Result<Derived> {
+    let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    let decoded = decode(original, &extension)?;
+    let channels = decoded.channels;
+    let frames = (decoded.floats.len() / channels) as u64;
+    let waveform = WaveformV4 {
+        version: 4,
+        frames,
+        rate: decoded.rate,
+        channels: channels as u16,
+        overview: waveform_level(&decoded.floats, channels, OVERVIEW_BINS),
+        detail: waveform_level(&decoded.floats, channels, DETAIL_BINS),
+    };
+    let (lufs, peak) = loudness(&decoded.floats, channels, decoded.rate);
+    // Only uncompressed integer PCM is re-packed; FLAC and everything else stay as uploaded.
+    let repack = integer_pcm(decoded.codec);
+    let (preview, codec, out_ext, content_hash) = match decoded.ints.as_deref().filter(|_| repack) {
+        Some(ints) => {
+            let flac = encode_flac(ints, channels, decoded.bits, decoded.rate)?;
+            // Prove the preview is bit-identical before it is ever published.
+            let check = decode(&flac, "flac")?;
+            let roundtrip = check.ints.context("FLAC preview did not decode to integer PCM")?;
+            let hash = hash_ints(ints);
+            if roundtrip.len() != ints.len() || hash_ints(&roundtrip) != hash {
+                bail!("FLAC preview is not bit-identical to the original");
+            }
+            (flac, PreviewCodec::Flac, "flac".to_owned(), hash)
+        }
+        None => {
+            let hash = hex::encode(Sha256::digest(original));
+            let ext = if extension.is_empty() { "bin".to_owned() } else { extension.clone() };
+            (original.to_vec(), PreviewCodec::Original, ext, hash)
+        }
+    };
+    Ok(Derived {
+        preview,
+        codec,
+        extension: out_ext,
+        rate: decoded.rate,
+        channels: channels as u16,
+        bits: if codec == PreviewCodec::Flac { decoded.bits as u16 } else { decoded.bits.min(64) as u16 },
+        frames,
+        content_hash,
+        waveform,
+        lufs,
+        peak,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(channels: u16, rate: u32, bits: u16, frames: usize) -> (Vec<u8>, Vec<i32>) {
+        let mut samples = Vec::new();
+        let full = (1i64 << (bits - 1)) - 1;
+        for i in 0..frames {
+            for ch in 0..channels {
+                let t = i as f64 / rate as f64;
+                let v = (t * (220.0 + 110.0 * ch as f64) * std::f64::consts::TAU).sin() * 0.7
+                    + ((i * 7919 + ch as usize * 104729) % 97) as f64 / 97.0 * 0.01;
+                samples.push((v * full as f64).round() as i32);
+            }
+        }
+        let bytes_per = bits / 8;
+        let data_len = samples.len() as u32 * bytes_per as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * channels as u32 * bytes_per as u32).to_le_bytes());
+        out.extend_from_slice(&(channels * bytes_per).to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for s in &samples {
+            out.extend_from_slice(&s.to_le_bytes()[..bytes_per as usize]);
+        }
+        (out, samples)
+    }
+
+    #[test]
+    fn flac_preview_is_bit_identical_for_common_formats() {
+        for (channels, rate, bits) in [(2, 44_100, 16), (1, 48_000, 24), (2, 96_000, 24), (2, 48_000, 16)] {
+            let (file, samples) = wav(channels, rate, bits, rate as usize / 2 + 123);
+            let derived = derive(&file, "wav").unwrap();
+            assert_eq!(derived.codec, PreviewCodec::Flac);
+            assert_eq!(derived.extension, "flac");
+            assert_eq!((derived.rate, derived.channels, derived.bits), (rate, channels, bits));
+            assert_eq!(derived.frames as usize, samples.len() / channels as usize);
+            let back = decode(&derived.preview, "flac").unwrap().ints.unwrap();
+            assert_eq!(back, samples, "{channels}ch {rate}Hz {bits}-bit");
+            assert_eq!(derived.content_hash, hash_ints(&samples));
+            assert!(derived.preview.len() < file.len(), "FLAC should be smaller than WAV");
+        }
+    }
+
+    #[test]
+    fn waveform_has_both_levels_with_rms_and_bands() {
+        let (file, _) = wav(2, 48_000, 24, 48_000);
+        let derived = derive(&file, "wav").unwrap();
+        let wf = &derived.waveform;
+        assert_eq!((wf.overview.bins, wf.detail.bins), (OVERVIEW_BINS, DETAIL_BINS));
+        assert_eq!(wf.detail.min.len(), 2);
+        assert!(wf.detail.max[0].iter().any(|&v| v > 80), "0.7 FS sine should reach ~89");
+        assert!(wf.detail.min[0].iter().any(|&v| v < -80));
+        assert!(wf.overview.rms[0].iter().all(|&v| (110..=140).contains(&v)), "sine RMS ≈ 0.495");
+        assert!(wf.overview.bands.iter().all(|b| b.iter().map(|&v| v as u32).sum::<u32>() >= 250));
+        assert!(derived.lufs.unwrap() < -3.0 && derived.lufs.unwrap() > -12.0);
+        assert!(derived.peak > 0.69 && derived.peak < 0.72);
+    }
+
+    #[test]
+    fn identical_audio_gets_identical_content_hash() {
+        let (a, _) = wav(2, 44_100, 16, 10_000);
+        let (b, _) = wav(2, 44_100, 16, 10_000);
+        assert_eq!(derive(&a, "wav").unwrap().content_hash, derive(&b, "wav").unwrap().content_hash);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(derive(b"not audio at all", "wav").is_err());
+    }
+
+    #[test]
+    fn compressed_sources_are_kept_byte_for_byte() {
+        let (file, samples) = wav(2, 44_100, 16, 20_000);
+        let flac = derive(&file, "wav").unwrap().preview;
+        let derived = derive(&flac, "flac").unwrap();
+        assert_eq!(derived.codec, PreviewCodec::Original);
+        assert_eq!(derived.extension, "flac");
+        assert_eq!(derived.preview, flac, "never re-encoded");
+        assert_eq!(derived.frames as usize, samples.len() / 2);
+    }
+}

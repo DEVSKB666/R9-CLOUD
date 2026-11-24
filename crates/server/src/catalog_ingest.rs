@@ -397,6 +397,14 @@ impl Sources {
                 });
                 jobs.push(" ON CONFLICT(id) DO NOTHING");
                 crate::pack_registry::execute_batch(&mut jobs,&mut tx).await?;
+                // Instant lossless preview + waveform v4 for every new sample.
+                let mut derive=QueryBuilder::<Any>::new("INSERT INTO source_jobs(id,kind,payload,next_attempt) ");
+                derive.push_values(&records,|mut row,(sample,source,_,_,_,_)| {
+                    row.push_bind(crate::derive::job_id(&sample.id,source["version"].as_str().unwrap_or("")))
+                        .push_bind(crate::derive::JOB).push_bind(&sample.id).push_bind(-900_000_000_000_i64);
+                });
+                derive.push(" ON CONFLICT(id) DO NOTHING");
+                crate::pack_registry::execute_batch(&mut derive,&mut tx).await?;
             }
             let end: i64 = sqlx::query_scalar(
                 "UPDATE catalog_clock SET value=value+$1 WHERE id=1 RETURNING value",

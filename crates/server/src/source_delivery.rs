@@ -101,6 +101,50 @@ impl std::fmt::Display for SourceIssue {
 }
 impl std::error::Error for SourceIssue {}
 impl Sources {
+    /// Read a sample's original bytes (loose file or ZIP member) for preview derivation.
+    /// Returns the bytes and the original file extension.
+    pub(crate) async fn original_bytes(&self, s: &AppState, id: &str) -> Result<(Vec<u8>, String)> {
+        let location = self.location(s, id)?;
+        let size = location.file.size.parse::<u64>()?;
+        let length = location.manifest.as_ref().map_or(size, |m| m.bytes);
+        ensure!(length <= crate::derive::MAX_ORIGINAL_BYTES, "Source exceeds preview derivation limit");
+        let filename = location.entry.as_ref().unwrap_or(&location.file.name);
+        let ext = audio::validate_audio_extension(Path::new(filename))?.to_owned();
+        self.verify_location(s, &location).await?;
+        let source = if location.file.zip() {
+            self.range_source(s, &location.file).await?
+        } else {
+            RemoteAudio::header(s, &location.file, self.token(s).await?)?
+        }.for_waveform(false);
+        let member = location.manifest.clone();
+        ensure!(location.entry.is_none() || member.is_some(), SourceIssue::ArchiveNeedsIndex);
+        let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+            let mut source = source;
+            let mut bytes = Vec::with_capacity(length.min(64 * 1024 * 1024) as usize);
+            if let Some(member) = member {
+                let start = samplevault_library::archive::data_start(&mut source, &member, size)?;
+                source.seek(SeekFrom::Start(start))?;
+                match member.method {
+                    0 => { source.take(member.bytes).read_to_end(&mut bytes)?; }
+                    8 => {
+                        flate2::read::DeflateDecoder::new(source.take(member.compressed))
+                            .take(member.bytes + 1)
+                            .read_to_end(&mut bytes)?;
+                    }
+                    _ => anyhow::bail!("Unsupported ZIP compression"),
+                }
+                ensure!(bytes.len() as u64 == member.bytes && crc32fast::hash(&bytes) == member.crc,
+                    "ZIP member did not match its index");
+            } else {
+                source.seek(SeekFrom::Start(0))?;
+                source.take(size).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() as u64 == size, "Original was truncated");
+            }
+            Ok(bytes)
+        }).await??;
+        self.verify_location(s, &location).await?;
+        Ok((bytes, ext))
+    }
     pub(crate) async fn measure_waveform(&self, s: &AppState, id: &str) -> Result<crate::waveforms::Waveform> {
         use samplevault_library::stream_decode::{media_region, PacketDecoder};
         let location = self.location(s, id)?;

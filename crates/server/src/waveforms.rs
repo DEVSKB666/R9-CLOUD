@@ -267,7 +267,7 @@ async fn persist(s: &AppState, id: &str, version: &str, key: &str, waveform: &Wa
     Ok(())
 }
 
-async fn busy_playback(s: &AppState) -> bool {
+pub(crate) async fn busy_playback(s: &AppState) -> bool {
     let Ok(cap) = crate::connections::seal(&s.config, &format!("media-metrics:{}", chrono::Utc::now().timestamp() + 10)) else { return false; };
     let Ok(response) = s.http.get("http://media:8788/internal/metrics").header("x-samplevault-internal", cap)
         .timeout(Duration::from_millis(350)).send().await else { return false; };

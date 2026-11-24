@@ -2,6 +2,7 @@ mod stream_cache;
 mod zip_stream;
 pub mod full_stream;
 pub mod hardening;
+pub mod derive;
 pub mod archive_inspector;
 pub mod auth;
 mod vps_auth;
@@ -223,6 +224,7 @@ impl AppState {
             include_str!("../migrations/010_source_reconciliation.sql"),
             include_str!("../migrations/011_vps_auth.sql"),
             include_str!("../migrations/012_production_catalog.sql"),
+            include_str!("../migrations/013_media_previews.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -340,6 +342,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/waveforms", get(waveforms::status))
         .route("/v1/waveforms/prioritize", post(waveforms::prioritize).layer(DefaultBodyLimit::max(2048)))
         .route("/v1/waveforms/{id}", get(waveforms::detail))
+        .route("/v1/waveforms/{id}/v4", get(derive::waveform_v4))
         .route("/v1/admin/taxonomy",get(taxonomy_admin::status).post(taxonomy_admin::reconcile))
         .route("/v1/admin/pack-management", get(management::packs))
         .route("/v1/admin/pack-management/{id}", post(management::action))
