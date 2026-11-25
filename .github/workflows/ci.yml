@@ -32,6 +32,28 @@ jobs:
       - run: npm ci && npm run build
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious
+  # Windows: build the desktop app and run its tests on a real Windows runner
+  # (MSVC toolchain, WebView2, Windows keyring backend).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test -p samplevault -p samplevault-library --locked
+      - name: Build Windows installer (unsigned, not published)
+        run: npx tauri build --bundles nsis
+        env:
+          SAMPLEVAULT_API_URL: https://samplevault-api.r9clubradio.com
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r9-cloud-windows-installer
+          path: target/release/bundle/nsis/*.exe
+          retention-days: 7
   secrets:
     runs-on: ubuntu-latest
     steps:
