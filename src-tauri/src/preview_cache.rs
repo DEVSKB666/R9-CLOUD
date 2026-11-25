@@ -114,7 +114,12 @@ async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
     };
     state.library.set_value(&format!("{INDEX_PREFIX}{id}"), &serde_json::to_string(&entry)?)?;
     let library = state.library.clone();
-    tauri::async_runtime::spawn_blocking(move || evict(&library.cache_dir().join("previews"), DEFAULT_LIMIT));
+    // Settings → Storage "cache size" (also chosen in first-run setup) bounds the cache.
+    let limit = library
+        .settings()
+        .map(|s| u64::from(s.cache_limit_gb.max(1)) * 1024 * 1024 * 1024)
+        .unwrap_or(DEFAULT_LIMIT);
+    tauri::async_runtime::spawn_blocking(move || evict(&library.cache_dir().join("previews"), limit));
     Ok(Some((path, entry)))
 }
 
