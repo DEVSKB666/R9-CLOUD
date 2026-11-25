@@ -283,6 +283,8 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     }
 }
 
+const FEATURE_BATCH: usize = 40;
+
 /// Fingerprint samples whose lossless preview already exists (derived before
 /// fingerprints were added) straight from the CDN copy: no Google Drive fetch.
 async fn backfill_features(s: &AppState) -> Result<u64> {
@@ -362,10 +364,23 @@ pub async fn run(s: AppState) -> Result<()> {
                 if let Err(error) = backfill(&s).await {
                     tracing::warn!(%error, "Preview backfill deferred");
                 }
-                match backfill_features(&s).await {
-                    Ok(n) if n > 0 => tracing::info!(fingerprinted = n, "Fingerprinted existing previews"),
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(%error, "Fingerprint backfill deferred"),
+                // Keep going while there is a full batch of work (bounded per cycle so
+                // new-pack derivation and the preview backfill still get their turn).
+                let mut total = 0;
+                for _ in 0..30 {
+                    match backfill_features(&s).await {
+                        Ok(n) => {
+                            total += n;
+                            if n < FEATURE_BATCH as u64 { break; }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Fingerprint backfill deferred");
+                            break;
+                        }
+                    }
+                }
+                if total > 0 {
+                    tracing::info!(fingerprinted = total, "Fingerprinted existing previews");
                 }
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
