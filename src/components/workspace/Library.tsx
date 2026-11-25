@@ -31,6 +31,19 @@ import { CatalogFilters } from "./CatalogFilters";
 import { PackMediaTabs } from "./MediaCatalog";
 import { BlurText, CountUp, TiltedCard } from "../reactbits";
 import { EmptyCrate, EqBars, SearchWave, UnpluggedCable } from "../art";
+import { parseSmartQuery } from "../../search/smartQuery";
+
+/** Shows which filters were understood from a natural-language search. */
+function SmartSearchHint({ search }: { search: string }) {
+  const { recognised } = parseSmartQuery(search);
+  if (!recognised.length) return null;
+  return (
+    <p className="smart-hint" role="status">
+      <span>{t("Understood")}</span>
+      {recognised.map((label) => <em key={label}>{label}</em>)}
+    </p>
+  );
+}
 export function PackCard({
   pack,
   onOpen,
@@ -405,6 +418,7 @@ export function LibraryView({
         </section>
       )}
       {checked.length>0&&<div className="batch-prepare-toolbar"><PackPrepare ids={checked}/><button className="text-button" onClick={()=>setChecked([])}>ยกเลิกการเลือก</button></div>}
+      <SmartSearchHint search={w.search} />
       <div className="library-toolbar">
         <div
           className="type-segments"

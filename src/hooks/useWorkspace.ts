@@ -1,3 +1,4 @@
+import { parseSmartQuery } from "../search/smartQuery";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -132,10 +133,14 @@ export function useWorkspace() {
     }
     setError("");
     try {
+      // "dark 808 140 bpm F minor" → text "dark 808" + tempo/key filters.
+      // Explicit filter choices always win over what was parsed from the text.
+      const smart = parseSmartQuery(search);
       const r = await call<SearchResult>("library_search", {
         query: {
-          ...query,
-          text: search,
+          ...smart.filters,
+          ...Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined)),
+          text: smart.text,
           pack,
           hideDemo: preferences?.showDemoSounds === false,
           favorites: page === "favorites",
