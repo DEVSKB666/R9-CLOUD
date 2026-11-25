@@ -19,9 +19,9 @@ sudo docker logout ghcr.io >/dev/null
 PREVIOUS=$(sudo grep '^SAMPLEVAULT_OWNER_IMAGE=' "$ENV_FILE" | cut -d= -f2)
 set_image() { sudo sed -i "s#^SAMPLEVAULT_OWNER_IMAGE=.*#SAMPLEVAULT_OWNER_IMAGE=$1#" "$ENV_FILE"; }
 up() {
+  # The Cloudflare tunnel is part of this compose project (service "tunnel") and is
+  # left running across app deploys so public traffic never drops.
   (cd "$DIR/deploy" && sudo docker compose --env-file ../pilot-runtime.env -f owner-pilot.compose.yaml up -d "${SERVICES[@]}")
-  # The Cloudflare tunnel reaches the stack over this network.
-  sudo docker network connect samplevault-owner_outbound samplevault-media-tunnel-1 2>/dev/null || true
 }
 healthy() {
   for _ in $(seq 1 36); do

@@ -79,8 +79,26 @@ services:
     command: ["--catalog-preview-worker"]
     cpus: 0.5
     mem_limit: 384m
+  # Cloudflare Tunnel for cloud.r9clubradio.com (media) and samplevault-api.r9clubradio.com
+  # (API). Ingress is managed in Cloudflare and targets samplevault-owner-{media,api}-1.
+  tunnel:
+    image: cloudflare/cloudflared@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/media_tunnel_token"]
+    # The token file is owned by 10001 with mode 0400.
+    user: "10001:10001"
+    secrets: [media_tunnel_token]
+    networks: [outbound]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 networks:
   database:
     external: true
     name: samplevault-owner_database
   outbound:
+secrets:
+  media_tunnel_token:
+    file: ${SAMPLEVAULT_TUNNEL_TOKEN_PATH:-/home/ubuntu/samplevault/config/media-tunnel.token}
