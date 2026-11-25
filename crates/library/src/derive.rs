@@ -215,26 +215,36 @@ fn hash_ints(samples: &[i32]) -> String {
     hex::encode(hash.finalize())
 }
 
-fn encode_flac(samples: &[i32], channels: usize, bits: u32, rate: u32) -> Result<Vec<u8>> {
-    use flacenc::component::BitRepr;
-    use flacenc::error::Verify;
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|(_, e)| anyhow::anyhow!("FLAC config: {e:?}"))?;
-    let source = flacenc::source::MemSource::from_samples(samples, channels, bits as usize, rate as usize);
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-        .map_err(|e| anyhow::anyhow!("FLAC encode: {e:?}"))?;
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).map_err(|e| anyhow::anyhow!("FLAC write: {e:?}"))?;
-    let mut flac = sink.as_slice().to_vec();
-    // STREAMINFO (offset 8) minimum block size must exclude the short final block
-    // (FLAC spec); flacenc counts it, which makes strict decoders treat the stream as
-    // variable-blocksize and reject its fixed-blocksize frame numbers.
-    ensure!(flac.len() > 12 && &flac[..4] == b"fLaC", "FLAC encoder produced no stream header");
-    let (max_hi, max_lo) = (flac[10], flac[11]);
-    flac[8] = max_hi;
-    flac[9] = max_lo;
-    Ok(flac)
+/// Encode with the reference libFLAC encoder (`flac` CLI). It streams, so memory
+/// stays flat, and accepts WAV/AIFF directly. Returns `None` when `flac` is not
+/// installed; the caller then keeps the original bytes (still lossless).
+fn encode_flac(original: &[u8]) -> Result<Option<Vec<u8>>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let binary = std::env::var("FLAC_BIN").unwrap_or_else(|_| "flac".into());
+    let mut child = match Command::new(&binary)
+        .args(["-8", "--silent", "--no-padding", "--force", "--stdout", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut stdin = child.stdin.take().context("flac stdin")?;
+    let input = original.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output()?;
+    writer.join().map_err(|_| anyhow::anyhow!("flac writer panicked"))??;
+    ensure!(
+        output.status.success(),
+        "flac encoder failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    ensure!(output.stdout.starts_with(b"fLaC"), "flac encoder produced no FLAC stream");
+    Ok(Some(output.stdout))
 }
 
 /// Bins with min/max/RMS per channel and 3-band energy share of the mono mix.
@@ -316,20 +326,26 @@ pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
     // Analysis is done: release the float copy before encoding.
     decoded.floats = Vec::new();
     let (preview, codec, out_ext, content_hash) = match decoded.ints.take().filter(|_| repack) {
-        Some(ints) => {
-            let hash = hash_ints(&ints);
-            let flac = encode_flac(&ints, channels, decoded.bits, decoded.rate)?;
-            let samples = ints.len() as u64;
-            drop(ints);
-            drop(original);
-            // Prove the preview is bit-identical before it is ever published.
-            let flac: Arc<[u8]> = flac.into();
-            let (check, count) = flac_pcm_hash(flac.clone(), decoded.bits)?;
-            if count != samples || check != hash {
-                bail!("FLAC preview is not bit-identical to the original");
+        Some(ints) => match encode_flac(&original)? {
+            Some(flac) => {
+                let hash = hash_ints(&ints);
+                let samples = ints.len() as u64;
+                drop(ints);
+                drop(original);
+                // Prove the preview is bit-identical before it is ever published.
+                let flac: Arc<[u8]> = flac.into();
+                let (check, count) = flac_pcm_hash(flac.clone(), decoded.bits)?;
+                if count != samples || check != hash {
+                    bail!("FLAC preview is not bit-identical to the original");
+                }
+                (flac.to_vec(), PreviewCodec::Flac, "flac".to_owned(), hash)
             }
-            (flac.to_vec(), PreviewCodec::Flac, "flac".to_owned(), hash)
-        }
+            None => {
+                let hash = hex::encode(Sha256::digest(&original));
+                let ext = if extension.is_empty() { "bin".to_owned() } else { extension.clone() };
+                (original.to_vec(), PreviewCodec::Original, ext, hash)
+            }
+        },
         None => {
             let hash = hex::encode(Sha256::digest(&original));
             let ext = if extension.is_empty() { "bin".to_owned() } else { extension.clone() };
@@ -461,5 +477,15 @@ mod tests {
         let (file, _) = wav(2, 44_100, 16, 86 * 1_048_576 / 4);
         let derived = derive(file, "wav").unwrap();
         assert_eq!(derived.codec, PreviewCodec::Flac);
+    }
+
+    #[test]
+    #[ignore]
+    fn real_file_from_env() {
+        let path = std::env::var("DERIVE_FILE").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let ext = path.rsplit('.').next().unwrap().to_owned();
+        let d = derive(bytes, &ext).unwrap();
+        eprintln!("ok codec={:?} frames={} bits={} preview={}", d.codec, d.frames, d.bits, d.preview.len());
     }
 }

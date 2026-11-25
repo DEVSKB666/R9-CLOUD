@@ -53,6 +53,25 @@ import worker ──► publish to catalog (visible in the app immediately)
 
 R2 has no egress fees.
 
+## Derive worker: correctness and stability
+
+* **Encoder:** the reference libFLAC encoder (`flac` CLI in the server image). It streams, so
+  memory stays flat (≈30 MB for a typical loop). An earlier pure-Rust encoder (`flacenc`) used up
+  to 1.5 GB on some 24-bit WAVs and produced non-identical output, replaced Nov 2026.
+* **Bit-exact guarantee:** every FLAC preview is decoded back and its PCM hash compared with the
+  original before upload; a mismatch fails the job, so a lossy or corrupt preview can never be
+  published. Already-compressed originals (FLAC, MP3, …) are copied byte-for-byte. If `flac` is
+  unavailable, the original bytes are used (still lossless).
+* **Memory:** `DERIVE_MEMORY_MB` (default 1800) is a shared budget; each job reserves ~8× its
+  original size. Decoding is capped at the file's declared length (+10%) and 10 min of audio.
+* **One bad file can't stall the queue:** per-job timeout (180 s); errors retry with backoff and
+  fail after 7 attempts with a short reason shown in the Owner console; a job that was running
+  when the worker died 3 times is quarantined automatically on restart.
+* **Scaling:** raise `DERIVE_CONCURRENCY`, or run another derive container on a second machine
+  pointing at the same database, jobs are claimed atomically from `source_jobs`.
+* **Diagnostics:** `docker compose run --rm derive --derive-sample <sample-id>` saves the
+  original to `state/cloud/derive-debug/` and prints the derivation result.
+
 ## Deploys
 
 1. Push to `main` → GitHub Actions **Server** workflow builds the image on GitHub's runners

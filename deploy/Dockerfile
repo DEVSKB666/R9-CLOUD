@@ -12,7 +12,8 @@ ENV R9_GIT_SHA=$R9_GIT_SHA
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target,sharing=locked \
     cargo build --release --locked -p samplevault-server -j ${CARGO_JOBS} && cp target/release/samplevault-server /samplevault-server
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 samplevault && mkdir /data && chown samplevault /data
+# flac: reference libFLAC encoder for lossless instant previews (streams, low memory).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 flac && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 samplevault && mkdir /data && chown samplevault /data
 COPY --from=builder /samplevault-server /usr/local/bin/samplevault-server
 USER samplevault
 WORKDIR /data

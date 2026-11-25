@@ -28,6 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
+      - run: brew install flac
       - run: npm ci && npm run build
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious

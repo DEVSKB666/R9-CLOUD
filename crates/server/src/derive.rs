@@ -179,6 +179,30 @@ pub fn budget_delay(bytes: u64, bytes_per_second: f64) -> Duration {
     Duration::from_secs_f64(bytes as f64 / bytes_per_second.max(1.0))
 }
 
+/// Longest a single derivation (fetch + decode + encode + upload) may take.
+const JOB_TIMEOUT: Duration = Duration::from_secs(180);
+/// A job that was running when the worker died this many times is quarantined.
+const CRASH_LIMIT: i64 = 3;
+
+/// Called at worker start. Jobs still `running` were interrupted by a crash or
+/// restart: count it as an attempt, and quarantine jobs that keep killing the
+/// worker so the rest of the queue always makes progress. Returns how many were
+/// quarantined.
+async fn recover_interrupted(db: &sqlx::AnyPool) -> Result<u64> {
+    let quarantined = sqlx::query("UPDATE source_jobs SET state='failed',attempts=attempts+1,
+        error='Quarantined: stopped the preview worker repeatedly' WHERE kind=$1 AND state='running' AND attempts+1>=$2")
+        .bind(JOB)
+        .bind(CRASH_LIMIT)
+        .execute(db)
+        .await?
+        .rows_affected();
+    sqlx::query("UPDATE source_jobs SET state='queued',attempts=attempts+1 WHERE kind=$1 AND state='running'")
+        .bind(JOB)
+        .execute(db)
+        .await?;
+    Ok(quarantined)
+}
+
 /// `error` is NOT NULL (default '') in `source_jobs`.
 async fn mark_done(db: &sqlx::AnyPool, job: &str) -> Result<()> {
     sqlx::query("UPDATE source_jobs SET state='done',error='' WHERE id=$1").bind(job).execute(db).await?;
@@ -211,7 +235,12 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
         return Ok(None);
     }
     let size = row.try_get::<i64, _>("bytes").unwrap_or(0).max(0) as u64;
-    match derive_one(s, &sample, &version, size).await {
+    // One file can never stall the queue: a hung fetch or decode becomes a job error.
+    let outcome = match tokio::time::timeout(JOB_TIMEOUT, derive_one(s, &sample, &version, size)).await {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!("Timed out after {}s", JOB_TIMEOUT.as_secs())),
+    };
+    match outcome {
         Ok(bytes) => {
             mark_done(&s.db, &job).await?;
             Ok(Some(bytes))
@@ -220,11 +249,18 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
             let attempts = row.get::<i64, _>("attempts");
             let auth = error.is::<crate::sources::DriveReauthRequired>();
             let state = if !auth && attempts >= 6 { "failed" } else { "retry" };
+            // Short, owner-readable reason for the dashboard (no URLs or secrets).
+            let reason = if auth {
+                "Reconnect Google Drive".to_owned()
+            } else {
+                let text = error.to_string();
+                format!("Preview could not be prepared: {}", text.chars().take(160).collect::<String>())
+            };
             sqlx::query("UPDATE source_jobs SET state=$1,attempts=$2,next_attempt=$3,error=$4 WHERE id=$5")
                 .bind(state)
                 .bind(attempts + i64::from(!auth))
                 .bind(crate::routes::now() + (30_000_i64 << attempts.min(6)))
-                .bind(if auth { "Reconnect Google Drive" } else { "Preview could not be prepared" })
+                .bind(&reason)
                 .bind(&job)
                 .execute(&s.db)
                 .await?;
@@ -260,10 +296,10 @@ pub async fn run(s: AppState) -> Result<()> {
         .truncate(false)
         .open(s.config.cloud_data_dir.join("derive-worker.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)?;
-    sqlx::query("UPDATE source_jobs SET state='queued' WHERE kind=$1 AND state='running'")
-        .bind(JOB)
-        .execute(&s.db)
-        .await?;
+    let quarantined = recover_interrupted(&s.db).await?;
+    if quarantined > 0 {
+        tracing::warn!(quarantined, "Derive jobs that repeatedly crashed the worker were quarantined");
+    }
     let concurrency = std::env::var("DERIVE_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(3usize).clamp(1, 8);
     let max_mbps = std::env::var("DERIVE_MAX_MBPS").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0).max(0.5);
     // Each worker gets an equal share of the download budget.
@@ -436,6 +472,30 @@ mod tests {
         let (state, error): (String, String) = sqlx::query_as("SELECT state,error FROM source_jobs WHERE id=$1")
             .bind(&job).fetch_one(&s.db).await.unwrap();
         assert_eq!((state.as_str(), error.as_str()), ("done", ""));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_keeps_crashing_the_worker_is_quarantined() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        enqueue(&s.db, "poison", "v1", false).await.unwrap();
+        enqueue(&s.db, "healthy", "v1", false).await.unwrap();
+        let state = |id: &str| {
+            let db = s.db.clone();
+            let job = job_id(id, "v1");
+            async move {
+                sqlx::query_as::<_, (String, i64)>("SELECT state,attempts FROM source_jobs WHERE id=$1")
+                    .bind(job).fetch_one(&db).await.unwrap()
+            }
+        };
+        for restart in 1..=CRASH_LIMIT {
+            // Simulate the worker dying mid-job on the poison file.
+            sqlx::query("UPDATE source_jobs SET state='running' WHERE id=$1")
+                .bind(job_id("poison", "v1")).execute(&s.db).await.unwrap();
+            let quarantined = recover_interrupted(&s.db).await.unwrap();
+            assert_eq!(quarantined, u64::from(restart == CRASH_LIMIT));
+        }
+        assert_eq!(state("poison").await, ("failed".into(), CRASH_LIMIT));
+        assert_eq!(state("healthy").await, ("queued".into(), 0), "other jobs are untouched");
     }
 
     #[test]
