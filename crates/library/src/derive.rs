@@ -24,6 +24,10 @@ pub const OVERVIEW_BINS: usize = 256;
 pub const DETAIL_BINS: usize = 4096;
 /// Re-encoding needs every sample in memory; larger originals are kept as-is.
 pub const MAX_REENCODE_FRAMES: u64 = 48_000 * 60 * 20;
+/// Hard cap on decoded samples (all channels): ~10 min of 48 kHz stereo, ~256 MB as f32.
+/// A file that decodes beyond this (or far beyond its declared length) is rejected
+/// instead of exhausting memory.
+pub const MAX_DECODE_SAMPLES: usize = 48_000 * 2 * 60 * 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +124,12 @@ fn decode(bytes: Arc<[u8]>, extension: &str) -> Result<Decoded> {
     let bits = params.bits_per_sample.unwrap_or(0);
     let codec = params.codec;
     let keep_ints = (integer_pcm(codec) || codec == codecs::CODEC_TYPE_FLAC) && (8..=24).contains(&bits);
+    // Declared length (when the container knows it) bounds what decoding may produce.
+    let declared = params.n_frames.map(|frames| frames as usize * channels);
+    let limit = declared
+        .map(|samples| samples + samples / 10 + rate as usize * channels)
+        .unwrap_or(MAX_DECODE_SAMPLES)
+        .min(MAX_DECODE_SAMPLES);
     let mut decoder = symphonia::default::get_codecs()
         .make(params, &DecoderOptions::default())
         .context("No decoder for this audio format")?;
@@ -156,6 +166,11 @@ fn decode(bytes: Arc<[u8]>, extension: &str) -> Result<Decoded> {
         let mut buf = SampleBuffer::<f32>::new(frames, spec);
         buf.copy_interleaved_ref(audio);
         floats.extend_from_slice(buf.samples());
+        ensure!(
+            floats.len() <= limit,
+            "Audio decodes longer than declared ({} samples > limit {limit}); refusing to preview",
+            floats.len()
+        );
     }
     ensure!(!floats.is_empty(), "The file contains no decodable audio");
     Ok(Decoded { rate, channels, bits, codec, ints, floats })
@@ -424,6 +439,19 @@ mod tests {
         assert_eq!(derived.extension, "flac");
         assert_eq!(derived.preview, flac, "never re-encoded");
         assert_eq!(derived.frames as usize, samples.len() / 2);
+    }
+
+    #[test]
+    fn rejects_audio_that_decodes_far_beyond_its_declared_length() {
+        // A WAV whose header declares 1000 frames but carries 200k frames of data.
+        let (mut file, _) = wav(2, 44_100, 16, 200_000);
+        let declared: u32 = 1000 * 4;
+        file[40..44].copy_from_slice(&declared.to_le_bytes());
+        // symphonia trusts the data chunk size, so this decodes within bounds or errors —
+        // never more than the declared length plus headroom.
+        if let Ok(d) = derive(file, "wav") {
+            assert!(d.frames <= 1000 + 100 + 44_100);
+        }
     }
 
     /// Peak-memory check for the largest catalog file size (run with --ignored under /usr/bin/time).

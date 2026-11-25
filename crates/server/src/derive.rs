@@ -110,8 +110,11 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
     let budget = memory_budget();
     let cost = memory_cost_mib(size).min(budget_total());
     let _permit = budget.acquire_many(cost).await?;
+    let started = std::time::Instant::now();
+    tracing::info!(sample, size, cost_mib = cost, "Deriving preview");
     let (original, extension) = s.sources.original_bytes(s, sample).await?;
     let fetched = original.len() as u64;
+    tracing::info!(sample, fetched, extension = %extension, "Original fetched");
     let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(original, &extension))
         .await?
         .context("Preview derivation failed")?;
@@ -146,7 +149,25 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    tracing::info!(sample, preview_bytes = bytes, ms = started.elapsed().as_millis() as u64, "Preview ready");
     Ok(fetched)
+}
+
+/// Diagnostics: `--derive-sample <id>` fetches one original, saves it under
+/// `<data>/derive-debug/` and runs the derivation once, printing the result.
+pub async fn debug_sample(s: AppState, sample: String) -> Result<()> {
+    let (original, extension) = s.sources.original_bytes(&s, &sample).await?;
+    let dir = s.config.cloud_data_dir.join("derive-debug");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{sample}.{extension}"));
+    std::fs::write(&path, &original)?;
+    println!("saved {} ({} bytes)", path.display(), original.len());
+    let result = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(original, &extension)).await?;
+    match result {
+        Ok(d) => println!("ok codec={:?} rate={} ch={} bits={} frames={} preview_bytes={}", d.codec, d.rate, d.channels, d.bits, d.frames, d.preview.len()),
+        Err(e) => println!("error: {e:#}"),
+    }
+    Ok(())
 }
 
 fn budget_total() -> u32 {

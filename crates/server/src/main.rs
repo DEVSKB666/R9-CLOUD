@@ -108,6 +108,10 @@ async fn main() -> anyhow::Result<()> {
         samplevault_server::hardening::shutdown_signal().await;
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("--derive-sample") {
+        let id = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("usage: --derive-sample <sample-id>"))?;
+        return samplevault_server::derive::debug_sample(state, id).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("--derive-worker") {
         return samplevault_server::derive::run(state).await;
     }
