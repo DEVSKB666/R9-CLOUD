@@ -1250,7 +1250,6 @@ impl Sources {
             .into_iter()
             .find(|r| r.id == root_id)
             .context("Source removed while indexing")?;
-        let count = samples.len() as u64;
         let items=samples.into_iter().map(|(sample,payload,identity)|(sample,payload,identity,file_id.clone())).collect::<Vec<_>>();
         // A ZIP next to its extracted folder must not create a second pack of the same sounds.
         let (items, _skipped) = crate::dedupe::drop_extracted_duplicates(s, &root.id, items).await?;

@@ -171,7 +171,7 @@ export interface Session {
   userId?: string;
   error?: string;
 }
-export type Page = "library" | "favorites" | "packs" | "presets" | "midi" | "settings" | "admin";
+export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "admin";
 export interface Preset {
   id: string;
   name: string;

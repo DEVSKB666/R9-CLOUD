@@ -5,6 +5,7 @@ pub mod hardening;
 pub mod derive;
 mod dedupe;
 pub mod similar;
+pub mod artists;
 pub mod archive_inspector;
 pub mod auth;
 mod vps_auth;
@@ -228,6 +229,7 @@ impl AppState {
             include_str!("../migrations/012_production_catalog.sql"),
             include_str!("../migrations/013_media_previews.sql"),
             include_str!("../migrations/014_sound_features.sql"),
+            include_str!("../migrations/015_artists.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -348,6 +350,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/waveforms/{id}/v4", get(derive::waveform_v4))
         .route("/v1/admin/derive", get(derive::status))
         .route("/v1/sounds/{id}/similar", get(similar::similar))
+        .route("/v1/artists", get(artists::list))
+        .route("/v1/artists/{slug}", get(artists::detail))
+        .route("/v1/admin/artists", get(artists::admin_list))
+        .route("/v1/admin/artists/{slug}", put(artists::upsert).delete(artists::remove))
         .route("/v1/admin/derive/retry", post(derive::retry))
         .route("/v1/admin/taxonomy",get(taxonomy_admin::status).post(taxonomy_admin::reconcile))
         .route("/v1/admin/pack-management", get(management::packs))

@@ -294,11 +294,21 @@ async fn backfill_features(s: &AppState) -> Result<u64> {
     let mut done = 0;
     for row in rows {
         let sample: String = row.get("sample_id");
-        let url = public_url(s, &row.get::<String, _>("object_key"));
         let extension: String = row.get("extension");
+        // Read from R2 directly with a signed request: Cloudflare answers the
+        // public CDN hostname with 403 when called from the origin's own IP.
+        let key: String = row.get("object_key");
+        let url = crate::storage::presign(&preview_storage(s), "GET", &key, 300).map_err(|e| anyhow::anyhow!("{}", e.2))?;
         let bytes = match s.http.get(&url).timeout(Duration::from_secs(60)).send().await {
             Ok(r) if r.status().is_success() => r.bytes().await?.to_vec(),
-            _ => continue,
+            Ok(r) => {
+                tracing::warn!(sample, status = %r.status(), "Preview object not readable for fingerprint");
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(sample, error = %error.without_url(), "Preview object fetch failed");
+                continue;
+            }
         };
         let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(bytes, &extension)).await?;
         match derived {

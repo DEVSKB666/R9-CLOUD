@@ -10,7 +10,8 @@ let reuse = false;
 try {
   const response = await fetch(new URL("/", devUrl), { signal: AbortSignal.timeout(1500) });
   const html = await response.text();
-  reuse = response.ok && html.includes("/src/main.tsx") && html.includes("SampleVault");
+  // This project's Vite dev server (title is R9-CLOUD; older builds said SampleVault).
+  reuse = response.ok && html.includes("/src/main.tsx") && (html.includes("R9-CLOUD") || html.includes("SampleVault"));
   if (!reuse && response.ok) throw new Error("Port 1420 is serving another project. Close that server first.");
 } catch (error) {
   if (error.message?.includes("another project")) throw error;

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FolderOpen, HardDrive, Keyboard, Moon, Sparkles, Sun, Laptop } from "lucide-react";
-import { call, bytes } from "../../api";
+import { call, bytes, isUiPreview } from "../../api";
 import { applyPreferences, t } from "../../i18n";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
 import type { Settings, Stats } from "../../types";
@@ -8,6 +8,8 @@ import type { Settings, Stats } from "../../types";
 const ONBOARDED_KEY = "r9.onboarded.v1";
 
 export function needsOnboarding() {
+  // UI preview screenshots can skip setup with ?preview=1&onboarded=1.
+  if (isUiPreview && new URLSearchParams(location.search).get("onboarded") === "1") return false;
   try {
     return localStorage.getItem(ONBOARDED_KEY) !== "1";
   } catch {

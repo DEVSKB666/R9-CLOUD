@@ -787,3 +787,93 @@ h1, h2, h3,
 .palette-item[aria-selected="true"] { background: var(--signal-soft); color: var(--signal); box-shadow: inset 3px 0 0 var(--signal); }
 .palette-empty { padding: 18px; text-align: center; color: var(--dim); }
 .palette-footer { padding: 8px 14px; border-top: 1px solid var(--separator); font-size: 11px; color: var(--dim); }
+
+/* ---------- Artists & collections ---------- */
+.artist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 18px; }
+.artist-card {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  border-radius: var(--r-shell);
+  overflow: hidden;
+  display: grid;
+  align-items: end;
+  text-align: left;
+  border: 1px solid var(--glass-border);
+  background: var(--panel-solid);
+  isolation: isolate;
+  transition: transform 300ms var(--ease-out-back), box-shadow 300ms var(--ease);
+}
+.artist-card:hover { transform: translateY(-4px) scale(1.01); box-shadow: 0 24px 60px color-mix(in srgb, var(--a1) 30%, transparent); }
+.artist-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
+.artist-card-art {
+  position: absolute;
+  inset: -20%;
+  z-index: -2;
+  background:
+    conic-gradient(from 210deg at 50% 60%, var(--a1), var(--a2), var(--a1)),
+    var(--panel-solid);
+  filter: blur(36px) saturate(1.2);
+  opacity: 0.85;
+  animation: artist-drift 18s linear infinite;
+}
+.artist-card::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to top, #08061acc 10%, transparent 65%); }
+@keyframes artist-drift { to { rotate: 360deg; } }
+.artist-card-text { display: grid; gap: 2px; padding: 18px; }
+.artist-card-text small { color: var(--a2); font-size: 11px; }
+.artist-card-text strong { font-family: var(--font-display); font-size: 22px; line-height: 1.1; color: #fff; letter-spacing: -0.01em; }
+.artist-card-text em { font-style: normal; color: #ffffffb0; font-size: 12px; }
+
+.artist-page { min-height: 100%; }
+.artist-hero {
+  position: relative;
+  min-height: clamp(320px, 52vh, 520px);
+  display: grid;
+  align-items: end;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(60% 70% at 70% 40%, color-mix(in srgb, var(--a1) 28%, transparent), transparent 70%),
+    radial-gradient(50% 60% at 20% 80%, color-mix(in srgb, var(--a2) 22%, transparent), transparent 70%),
+    var(--ink);
+}
+.artist-hero-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; opacity: 0.55; }
+.artist-hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to top, var(--ink) 4%, transparent 60%); }
+.sound-sculpture { position: absolute; right: -4%; top: 50%; translate: 0 -50%; width: min(70vw, 760px); aspect-ratio: 1; z-index: -1; }
+.artist-back { position: absolute; top: 16px; left: 20px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: #00000040; border: 1px solid #ffffff22; color: #fff; backdrop-filter: blur(8px); }
+.artist-hero-text { display: grid; gap: 8px; padding: 32px clamp(20px, 4vw, 56px); max-width: 720px; }
+.artist-hero-text small { color: var(--a2); }
+.artist-name { margin: 0; font-family: var(--font-display); font-size: clamp(40px, 7vw, 96px); line-height: 0.95; letter-spacing: -0.035em; color: #fff; font-variation-settings: "wdth" 85; }
+.artist-hero-text p { margin: 0; color: #ffffffc0; font-size: 16px; max-width: 56ch; }
+.artist-play { justify-self: start; margin-top: 8px; }
+.artist-body { display: grid; gap: 28px; padding-top: 24px; }
+.artist-body h2 { margin: 0 0 12px; font-size: 18px; }
+.artist-signatures { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.artist-signature { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px 10px 10px; border-radius: var(--r-card); border: 1px solid var(--border); background: var(--panel); text-align: left; transition: border-color 200ms var(--ease), background-color 200ms var(--ease); }
+.artist-signature span { display: grid; min-width: 0; }
+.artist-signature strong, .artist-signature small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artist-signature small { color: var(--dim); }
+.artist-signature > svg { color: var(--a1); }
+.artist-signature:hover, .artist-signature.is-playing { border-color: color-mix(in srgb, var(--a1) 55%, transparent); background: color-mix(in srgb, var(--a1) 10%, var(--panel)); }
+.artist-dna-bars { display: grid; gap: 8px; }
+.artist-dna-bars div { display: grid; grid-template-columns: 110px minmax(0, 1fr) 44px; align-items: center; gap: 10px; font-size: 13px; }
+.artist-dna-bars i { height: 8px; border-radius: 999px; background: linear-gradient(90deg, var(--a1), var(--a2)); min-width: 4px; }
+.artist-dna-bars small { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+.artist-dna-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.artist-dna-tags em { font-style: normal; padding: 3px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--a2) 40%, transparent); color: var(--a2); font-size: 12px; }
+.artist-about p { color: var(--muted); max-width: 70ch; }
+.artist-about a { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; color: var(--signal); }
+:root[data-effects="off"] .artist-card-art { animation: none; }
+@media (prefers-reduced-motion: reduce) { .artist-card-art { animation: none; } }
+@media (max-width: 760px) { .sound-sculpture { right: -30%; opacity: 0.6; } }
+.artist-admin { display: grid; gap: 14px; }
+.artist-admin .owner-section-title { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.artist-admin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.artist-admin-list li { display: flex; align-items: center; gap: 8px; }
+.artist-admin-list li > button:first-child { flex: 1; display: grid; text-align: left; padding: 10px 12px; border-radius: var(--r-control); border: 1px solid var(--border); background: var(--field); }
+.artist-admin-list small { color: var(--dim); }
+.artist-form { display: grid; gap: 12px; }
+.artist-colors { display: flex; gap: 8px; }
+.artist-colors input { width: 40px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: none; }
+.artist-bio { grid-column: 1 / -1; }
+.artist-packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-card); padding: 10px; }
+.artist-packs small { color: var(--dim); margin-left: 4px; }

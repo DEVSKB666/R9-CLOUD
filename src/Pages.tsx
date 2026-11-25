@@ -44,6 +44,7 @@ import { ArchiveInspector } from "./components/workspace/ArchiveInspector";
 import { SampleDrive } from "./components/workspace/SampleDrive";
 import { Sheet } from "./components/workspace/Primitives";
 import { motion } from "motion/react";
+import { ArtistAdmin } from "./components/artists/ArtistAdmin";
 import Particles from "./components/reactbits/Particles";
 import { BlurText, CountUp, SpotlightCard, Squares, StarBorder } from "./components/reactbits";
 import { LogoMark } from "./components/art";
@@ -725,6 +726,7 @@ export function OwnerPage({
           ["sampledrive", "SampleDrive", Download],
           ["catalog", "Catalog", AudioLines],
           ["categories", "Categories", FolderOpen],
+          ["artists", "Artists & collections", Star],
           ["customers", "Customers", Users],
           ["audit", "Activity log", History],
         ].map(([id, label, Icon]) => {
@@ -1085,6 +1087,7 @@ export function OwnerPage({
           </div>
         </>
       )}
+      {tab === "artists" && <ArtistAdmin notify={notify} />}
       {tab === "audit" && (
         <div className="data-table">
           <table>

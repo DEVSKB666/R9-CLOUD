@@ -73,6 +73,7 @@ export function CommandPalette({ w, open, onClose, onSignIn }: { w: Workspace; o
       go("library", "All sounds", <AudioLines size={16} />, "library samples"),
       go("favorites", "Favorites", <Heart size={16} />, "liked saved"),
       go("packs", "Sample packs", <Package size={16} />, "collections"),
+      go("artists", "Artists", <Sparkles size={16} />, "artist collections style"),
       go("presets", "Presets", <SlidersHorizontal size={16} />, "synth patches"),
       go("midi", "MIDI", <Music2 size={16} />, "melodies chords"),
       go("settings", "Settings", <Settings2 size={16} />, "preferences theme language cache storage"),

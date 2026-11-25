@@ -22,6 +22,7 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "./hooks/useWorkspace";
@@ -46,6 +47,7 @@ import { Inspector } from "./components/workspace/Inspector";
 import { MediaCatalogPage } from "./components/workspace/MediaCatalog";
 import { UpdateBanner } from "./components/workspace/UpdateBanner";
 import { CommandPalette } from "./components/workspace/CommandPalette";
+import { ArtistsPage } from "./components/artists/Artists";
 import {
   GlassPopover,
   IconButton,
@@ -296,6 +298,8 @@ export default function App() {
           <PageTransition id={soundsPage ? "sounds" : w.page}>
           {soundsPage ? (
             <LibraryView w={w} delivery={delivery} onDetails={details} />
+          ) : w.page === "artists" ? (
+            <ArtistsPage w={w} />
           ) : w.page === "packs" ? (
             <PackGallery w={w} />
           ) : w.page === "presets" || w.page === "midi" ? (
@@ -529,6 +533,12 @@ function Sidebar({
               label: "Sample packs",
               Icon: Package,
               count: w.packs.length,
+            },
+            {
+              page: "artists",
+              label: "Artists",
+              Icon: Sparkles,
+              count: 0,
             },
           ] as const
         ).map(({ page, label, Icon, count }) => (

@@ -159,6 +159,10 @@ export async function previewCall(
       total: items.length,
     };
   }
+  if (command === "samples_by_ids") {
+    const ids = (args.ids as string[]) ?? [];
+    return ids.map((id) => sounds.find((s) => s.id === id)).filter(Boolean);
+  }
   if (command === "library_search") {
     if (fixture === "loading") return new Promise(() => {});
     if (fixture === "error")
@@ -307,6 +311,17 @@ export async function previewCall(
       jobs: [{ id: "preview-sampledrive-job", postId: 77680, rootId: "root_main", title: "Studio Drums — Sample Pack", state: "running", phase: "upload", error: "", downloadedBytes: 420000000, totalBytes: 420000000, uploadedBytes: 160000000, completedFiles: 48, totalFiles: 120 }],
     };
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};
+    // UI preview only: sample "inspired" collections to showcase the artist pages.
+    if (path === "/v1/artists" || path.startsWith("/v1/artists/")) {
+      const all = [
+        { slug: "melodic-bass", name: "Melodic Bass", kind: "inspired", tagline: "Soaring leads, emotional chords, huge drops.", genres: ["Melodic Bass", "Future Bass"], palette: ["#8B7BFF", "#7CF0D6", "#FFB23F"], heroImage: "", packIds: packs.slice(0, 3).map((p) => p.id), signatureIds: sounds.slice(0, 6).map((s) => s.id) },
+        { slug: "cinematic-edm", name: "Cinematic EDM", kind: "inspired", tagline: "Epic risers and widescreen pads.", genres: ["Cinematic", "Progressive"], palette: ["#FF7A5A", "#FFB23F", "#8B7BFF"], heroImage: "", packIds: packs.slice(3, 5).map((p) => p.id), signatureIds: sounds.slice(6, 12).map((s) => s.id) },
+        { slug: "dreamy-pop", name: "Dreamy Pop", kind: "inspired", tagline: "Airy vocals and glassy plucks.", genres: ["Pop", "Chill"], palette: ["#7CF0D6", "#FF9ECF", "#8B7BFF"], heroImage: "", packIds: packs.slice(5, 7).map((p) => p.id), signatureIds: sounds.slice(12, 18).map((s) => s.id) },
+      ];
+      if (path === "/v1/artists") return { artists: all };
+      const one = all.find((a) => path.endsWith(a.slug)) ?? all[0];
+      return { ...one, dna: { instruments: { Synth: 42, Drums: 21, Vocals: 12, Bass: 9, FX: 6 }, characters: { bright: 20, tonal: 18, punchy: 9 }, kinds: { loop: 30 } } };
+    }
     if(path.startsWith("/v1/admin/drive/browse")) return {items:[{id:"root_main",name:"R9-CLOUD",folder:true,archive:false,rootId:"root_main",state:"imported",count:497,error:""}],nextPageToken:null};
     if (path === "/v1/admin/pack-management") return {packs:[{id:"preview-pack",title:"Brighter Days Future Bass Sample Pack",genre:"Future Bass",state:"published",sounds:497,presets:0,tags:["bright"],sources:[]}]};
     if (path.startsWith("/v1/admin/assets?") || path === "/v1/admin/assets") {
