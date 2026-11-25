@@ -9,7 +9,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
+use std::{io::Cursor, sync::Arc};
 use symphonia::core::{
     audio::SampleBuffer,
     codecs::{self, CodecType, DecoderOptions},
@@ -98,8 +98,9 @@ fn integer_pcm(codec: CodecType) -> bool {
     .contains(&codec)
 }
 
-fn decode(bytes: &[u8], extension: &str) -> Result<Decoded> {
-    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+fn decode(bytes: Arc<[u8]>, extension: &str) -> Result<Decoded> {
+    // Shared, zero-copy input: the original is never duplicated in memory.
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
         hint.with_extension(extension);
@@ -158,6 +159,37 @@ fn decode(bytes: &[u8], extension: &str) -> Result<Decoded> {
     }
     ensure!(!floats.is_empty(), "The file contains no decodable audio");
     Ok(Decoded { rate, channels, bits, codec, ints, floats })
+}
+
+/// Decode a FLAC stream and hash its integer samples without keeping them in memory.
+fn flac_pcm_hash(flac: Arc<[u8]>, bits: u32) -> Result<(String, u64)> {
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(flac)), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("flac");
+    let mut format = symphonia::default::get_probe()
+        .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+        .context("FLAC preview did not parse")?
+        .format;
+    let track = format.default_track().context("FLAC preview has no track")?.clone();
+    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let shift = 32 - bits;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
+        };
+        let audio = decoder.decode(&packet)?;
+        let mut buf = SampleBuffer::<i32>::new(audio.frames() as u64, *audio.spec());
+        buf.copy_interleaved_ref(audio);
+        for v in buf.samples() {
+            hash.update((v >> shift).to_le_bytes());
+        }
+        count += buf.samples().len() as u64;
+    }
+    Ok((hex::encode(hash.finalize()), count))
 }
 
 fn hash_ints(samples: &[i32]) -> String {
@@ -249,9 +281,10 @@ fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
 }
 
 /// Derive a lossless preview, waveform and loudness from an original.
-pub fn derive(original: &[u8], extension: &str) -> Result<Derived> {
+pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
-    let decoded = decode(original, &extension)?;
+    let original: Arc<[u8]> = original.into();
+    let mut decoded = decode(original.clone(), &extension)?;
     let channels = decoded.channels;
     let frames = (decoded.floats.len() / channels) as u64;
     let waveform = WaveformV4 {
@@ -265,20 +298,25 @@ pub fn derive(original: &[u8], extension: &str) -> Result<Derived> {
     let (lufs, peak) = loudness(&decoded.floats, channels, decoded.rate);
     // Only uncompressed integer PCM is re-packed; FLAC and everything else stay as uploaded.
     let repack = integer_pcm(decoded.codec);
-    let (preview, codec, out_ext, content_hash) = match decoded.ints.as_deref().filter(|_| repack) {
+    // Analysis is done: release the float copy before encoding.
+    decoded.floats = Vec::new();
+    let (preview, codec, out_ext, content_hash) = match decoded.ints.take().filter(|_| repack) {
         Some(ints) => {
-            let flac = encode_flac(ints, channels, decoded.bits, decoded.rate)?;
+            let hash = hash_ints(&ints);
+            let flac = encode_flac(&ints, channels, decoded.bits, decoded.rate)?;
+            let samples = ints.len() as u64;
+            drop(ints);
+            drop(original);
             // Prove the preview is bit-identical before it is ever published.
-            let check = decode(&flac, "flac")?;
-            let roundtrip = check.ints.context("FLAC preview did not decode to integer PCM")?;
-            let hash = hash_ints(ints);
-            if roundtrip.len() != ints.len() || hash_ints(&roundtrip) != hash {
+            let flac: Arc<[u8]> = flac.into();
+            let (check, count) = flac_pcm_hash(flac.clone(), decoded.bits)?;
+            if count != samples || check != hash {
                 bail!("FLAC preview is not bit-identical to the original");
             }
-            (flac, PreviewCodec::Flac, "flac".to_owned(), hash)
+            (flac.to_vec(), PreviewCodec::Flac, "flac".to_owned(), hash)
         }
         None => {
-            let hash = hex::encode(Sha256::digest(original));
+            let hash = hex::encode(Sha256::digest(&original));
             let ext = if extension.is_empty() { "bin".to_owned() } else { extension.clone() };
             (original.to_vec(), PreviewCodec::Original, ext, hash)
         }
@@ -338,12 +376,12 @@ mod tests {
     fn flac_preview_is_bit_identical_for_common_formats() {
         for (channels, rate, bits) in [(2, 44_100, 16), (1, 48_000, 24), (2, 96_000, 24), (2, 48_000, 16)] {
             let (file, samples) = wav(channels, rate, bits, rate as usize / 2 + 123);
-            let derived = derive(&file, "wav").unwrap();
+            let derived = derive(file.clone(), "wav").unwrap();
             assert_eq!(derived.codec, PreviewCodec::Flac);
             assert_eq!(derived.extension, "flac");
             assert_eq!((derived.rate, derived.channels, derived.bits), (rate, channels, bits));
             assert_eq!(derived.frames as usize, samples.len() / channels as usize);
-            let back = decode(&derived.preview, "flac").unwrap().ints.unwrap();
+            let back = decode(derived.preview.clone().into(), "flac").unwrap().ints.unwrap();
             assert_eq!(back, samples, "{channels}ch {rate}Hz {bits}-bit");
             assert_eq!(derived.content_hash, hash_ints(&samples));
             assert!(derived.preview.len() < file.len(), "FLAC should be smaller than WAV");
@@ -353,7 +391,7 @@ mod tests {
     #[test]
     fn waveform_has_both_levels_with_rms_and_bands() {
         let (file, _) = wav(2, 48_000, 24, 48_000);
-        let derived = derive(&file, "wav").unwrap();
+        let derived = derive(file.clone(), "wav").unwrap();
         let wf = &derived.waveform;
         assert_eq!((wf.overview.bins, wf.detail.bins), (OVERVIEW_BINS, DETAIL_BINS));
         assert_eq!(wf.detail.min.len(), 2);
@@ -369,22 +407,31 @@ mod tests {
     fn identical_audio_gets_identical_content_hash() {
         let (a, _) = wav(2, 44_100, 16, 10_000);
         let (b, _) = wav(2, 44_100, 16, 10_000);
-        assert_eq!(derive(&a, "wav").unwrap().content_hash, derive(&b, "wav").unwrap().content_hash);
+        assert_eq!(derive(a, "wav").unwrap().content_hash, derive(b, "wav").unwrap().content_hash);
     }
 
     #[test]
     fn rejects_garbage() {
-        assert!(derive(b"not audio at all", "wav").is_err());
+        assert!(derive(b"not audio at all".to_vec(), "wav").is_err());
     }
 
     #[test]
     fn compressed_sources_are_kept_byte_for_byte() {
         let (file, samples) = wav(2, 44_100, 16, 20_000);
-        let flac = derive(&file, "wav").unwrap().preview;
-        let derived = derive(&flac, "flac").unwrap();
+        let flac = derive(file.clone(), "wav").unwrap().preview;
+        let derived = derive(flac.clone(), "flac").unwrap();
         assert_eq!(derived.codec, PreviewCodec::Original);
         assert_eq!(derived.extension, "flac");
         assert_eq!(derived.preview, flac, "never re-encoded");
         assert_eq!(derived.frames as usize, samples.len() / 2);
+    }
+
+    /// Peak-memory check for the largest catalog file size (run with --ignored under /usr/bin/time).
+    #[test]
+    #[ignore]
+    fn large_original_memory() {
+        let (file, _) = wav(2, 44_100, 16, 86 * 1_048_576 / 4);
+        let derived = derive(file, "wav").unwrap();
+        assert_eq!(derived.codec, PreviewCodec::Flac);
     }
 }

@@ -16,7 +16,24 @@ use std::time::Duration;
 
 pub const JOB: &str = "derive-v1";
 /// Originals above this size keep using the streaming path.
-pub const MAX_ORIGINAL_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ORIGINAL_BYTES: u64 = 256 * 1024 * 1024;
+/// Peak memory of one derivation is about this multiple of the original size
+/// (original + 32-bit samples for encode and analysis + preview).
+const MEMORY_FACTOR: u64 = 8;
+
+/// Global memory budget (MiB) shared by all derive workers, so several large
+/// originals can never run at once and exceed the container limit.
+fn memory_budget() -> &'static tokio::sync::Semaphore {
+    static BUDGET: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    BUDGET.get_or_init(|| {
+        let mib = std::env::var("DERIVE_MEMORY_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1800usize);
+        tokio::sync::Semaphore::new(mib.max(64))
+    })
+}
+
+fn memory_cost_mib(original_bytes: u64) -> u32 {
+    ((original_bytes * MEMORY_FACTOR) / 1_048_576 + 16).min(u32::MAX as u64) as u32
+}
 const NEW_SAMPLE_PRIORITY: i64 = -900_000_000_000;
 
 pub fn job_id(sample: &str, version: &str) -> String {
@@ -89,10 +106,13 @@ fn content_type(extension: &str) -> &'static str {
     }
 }
 
-async fn derive_one(s: &AppState, sample: &str, version: &str) -> Result<u64> {
+async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Result<u64> {
+    let budget = memory_budget();
+    let cost = memory_cost_mib(size).min(budget_total());
+    let _permit = budget.acquire_many(cost).await?;
     let (original, extension) = s.sources.original_bytes(s, sample).await?;
     let fetched = original.len() as u64;
-    let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(&original, &extension))
+    let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(original, &extension))
         .await?
         .context("Preview derivation failed")?;
     let key = object_key(&derived.content_hash, &derived.extension);
@@ -129,6 +149,10 @@ async fn derive_one(s: &AppState, sample: &str, version: &str) -> Result<u64> {
     Ok(fetched)
 }
 
+fn budget_total() -> u32 {
+    std::env::var("DERIVE_MEMORY_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1800u32).max(64)
+}
+
 /// Minimum time a worker should spend on `bytes` to stay within `bytes_per_second`.
 pub fn budget_delay(bytes: u64, bytes_per_second: f64) -> Duration {
     Duration::from_secs_f64(bytes as f64 / bytes_per_second.max(1.0))
@@ -141,7 +165,7 @@ async fn mark_done(db: &sqlx::AnyPool, job: &str) -> Result<()> {
 }
 
 async fn work_one(s: &AppState) -> Result<Option<u64>> {
-    let row = sqlx::query("SELECT j.id AS job,j.attempts,j.next_attempt,s.id,a.version FROM source_jobs j
+    let row = sqlx::query("SELECT j.id AS job,j.attempts,j.next_attempt,s.id,s.bytes,a.version FROM source_jobs j
         JOIN samples s ON s.id=j.payload JOIN packs p ON p.id=s.pack_id JOIN asset_registry a ON a.id=s.id
         WHERE j.kind=$1 AND j.state IN ('queued','retry') AND j.next_attempt<=$2
         AND j.id=$1 || ':' || s.id || ':' || a.version AND s.status='published' AND p.status='published'
@@ -165,7 +189,8 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     if claimed == 0 {
         return Ok(None);
     }
-    match derive_one(s, &sample, &version).await {
+    let size = row.try_get::<i64, _>("bytes").unwrap_or(0).max(0) as u64;
+    match derive_one(s, &sample, &version, size).await {
         Ok(bytes) => {
             mark_done(&s.db, &job).await?;
             Ok(Some(bytes))
@@ -390,6 +415,12 @@ mod tests {
         let (state, error): (String, String) = sqlx::query_as("SELECT state,error FROM source_jobs WHERE id=$1")
             .bind(&job).fetch_one(&s.db).await.unwrap();
         assert_eq!((state.as_str(), error.as_str()), ("done", ""));
+    }
+
+    #[test]
+    fn memory_cost_grows_with_original_size() {
+        assert_eq!(memory_cost_mib(0), 16);
+        assert_eq!(memory_cost_mib(100 * 1_048_576), 816);
     }
 
     #[test]
