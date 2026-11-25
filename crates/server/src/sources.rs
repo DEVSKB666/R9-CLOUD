@@ -836,6 +836,7 @@ pub(crate) async fn event_tx(
 }
 pub fn start(s: AppState) {
     crate::drive_scan::start(s.clone());
+    crate::dedupe::start(s.clone());
     if std::env::var("MEDIA_WORKER_MODE").as_deref()!=Ok("external") {crate::catalog_audio::start(s.clone());crate::taxonomy_admin::start(s.clone());}
     let worker = s.clone();
     tokio::spawn(async move {

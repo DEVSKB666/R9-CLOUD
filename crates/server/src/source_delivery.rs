@@ -1252,6 +1252,9 @@ impl Sources {
             .context("Source removed while indexing")?;
         let count = samples.len() as u64;
         let items=samples.into_iter().map(|(sample,payload,identity)|(sample,payload,identity,file_id.clone())).collect::<Vec<_>>();
+        // A ZIP next to its extracted folder must not create a second pack of the same sounds.
+        let (items, _skipped) = crate::dedupe::drop_extracted_duplicates(s, &root.id, items).await?;
+        let count = items.len() as u64;
         let progress_key=format!("zip-progress-v1:{}:{}:{}",root.id,file_id,content_version(file));
         self.catalog.library.set_value(&progress_key,&json!({"total":count,"completed":0}).to_string())?;
         let mut completed=0;

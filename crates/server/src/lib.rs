@@ -3,6 +3,7 @@ mod zip_stream;
 pub mod full_stream;
 pub mod hardening;
 pub mod derive;
+mod dedupe;
 pub mod archive_inspector;
 pub mod auth;
 mod vps_auth;

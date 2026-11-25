@@ -130,8 +130,16 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM media_previews WHERE sample_id=$1").bind(sample).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO media_previews(sample_id,version,content_hash,object_key,codec,extension,bytes,rate,channels,bits,frames,lufs,peak,created_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
+    // The Any driver cannot encode a NULL float for Postgres ("incorrect binary data
+    // format"), so an unmeasurable loudness (silence, very short clips) is written as a
+    // SQL NULL literal instead of a bound None.
+    let lufs = derived.lufs.filter(|v| v.is_finite());
+    let lufs_sql = if lufs.is_some() { "$12" } else { "NULL" };
+    let peak_slot = if lufs.is_some() { "$13" } else { "$12" };
+    let created_slot = if lufs.is_some() { "$14" } else { "$13" };
+    let insert = format!("INSERT INTO media_previews(sample_id,version,content_hash,object_key,codec,extension,bytes,rate,channels,bits,frames,lufs,peak,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,{lufs_sql},{peak_slot},{created_slot})");
+    let query = sqlx::query(&insert)
         .bind(sample)
         .bind(version)
         .bind(&derived.content_hash)
@@ -142,8 +150,12 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
         .bind(i64::from(derived.rate))
         .bind(i64::from(derived.channels))
         .bind(i64::from(derived.bits))
-        .bind(derived.frames as i64)
-        .bind(derived.lufs)
+        .bind(derived.frames as i64);
+    let query = match lufs {
+        Some(value) => query.bind(value),
+        None => query,
+    };
+    query
         .bind(f64::from(derived.peak))
         .bind(crate::routes::now())
         .execute(&mut *tx)
