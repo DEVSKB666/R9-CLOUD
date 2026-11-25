@@ -79,6 +79,8 @@ pub struct Derived {
     pub waveform: WaveformV4,
     pub lufs: Option<f64>,
     pub peak: f32,
+    /// Timbre/tempo/key fingerprint for "find similar" and audio tags.
+    pub fingerprint: crate::fingerprint::Fingerprint,
 }
 
 struct Decoded {
@@ -321,6 +323,7 @@ pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
         detail: waveform_level(&decoded.floats, channels, DETAIL_BINS),
     };
     let (lufs, peak) = loudness(&decoded.floats, channels, decoded.rate);
+    let fingerprint = crate::fingerprint::fingerprint(&decoded.floats, channels, decoded.rate);
     // Only uncompressed integer PCM is re-packed; FLAC and everything else stay as uploaded.
     let repack = integer_pcm(decoded.codec);
     // Analysis is done: release the float copy before encoding.
@@ -364,6 +367,7 @@ pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
         waveform,
         lufs,
         peak,
+        fingerprint,
     })
 }
 

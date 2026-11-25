@@ -1,3 +1,4 @@
+import { SimilarSounds } from "./SimilarSounds";
 import {
   CheckCircle2,
   Cloud,
@@ -183,6 +184,7 @@ export function Inspector({
           {t("Files you use stay in your permanent library, even offline.")}
         </p>
       </div>
+      {s.source === "cloud" && <SimilarSounds sample={s} w={w} />}
     </section>
   );
 }

@@ -10,6 +10,7 @@
     "core:window:allow-set-size",
     "core:window:allow-set-min-size",
     "allow-library-search",
+    "allow-samples-by-ids",
     "allow-library-stats",
     "allow-list-packs",
     "allow-library-facets",

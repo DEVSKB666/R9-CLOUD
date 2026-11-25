@@ -160,6 +160,7 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
         .bind(crate::routes::now())
         .execute(&mut *tx)
         .await?;
+    crate::similar::store(&mut *tx, sample, version, &derived.fingerprint).await?;
     tx.commit().await?;
     tracing::info!(sample, preview_bytes = bytes, ms = started.elapsed().as_millis() as u64, "Preview ready");
     Ok(fetched)
@@ -282,6 +283,35 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     }
 }
 
+/// Fingerprint samples whose lossless preview already exists (derived before
+/// fingerprints were added) straight from the CDN copy: no Google Drive fetch.
+async fn backfill_features(s: &AppState) -> Result<u64> {
+    let rows = sqlx::query("SELECT m.sample_id,m.version,m.object_key,m.extension FROM media_previews m
+        LEFT JOIN sound_features f ON f.sample_id=m.sample_id AND f.version=m.version
+        WHERE f.sample_id IS NULL LIMIT 40")
+        .fetch_all(&s.db)
+        .await?;
+    let mut done = 0;
+    for row in rows {
+        let sample: String = row.get("sample_id");
+        let url = public_url(s, &row.get::<String, _>("object_key"));
+        let extension: String = row.get("extension");
+        let bytes = match s.http.get(&url).timeout(Duration::from_secs(60)).send().await {
+            Ok(r) if r.status().is_success() => r.bytes().await?.to_vec(),
+            _ => continue,
+        };
+        let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(bytes, &extension)).await?;
+        match derived {
+            Ok(d) => {
+                crate::similar::store(&s.db, &sample, &row.get::<String, _>("version"), &d.fingerprint).await?;
+                done += 1;
+            }
+            Err(error) => tracing::warn!(%error, sample, "Fingerprint deferred"),
+        }
+    }
+    Ok(done)
+}
+
 /// Queue derive jobs for published samples that have no current preview yet.
 async fn backfill(s: &AppState) -> Result<u64> {
     let rows = sqlx::query("SELECT s.id,a.version FROM samples s JOIN packs p ON p.id=s.pack_id
@@ -321,6 +351,11 @@ pub async fn run(s: AppState) -> Result<()> {
             if crate::connections::connected(&s.config) && !crate::connections::rejected(&s.config)? {
                 if let Err(error) = backfill(&s).await {
                     tracing::warn!(%error, "Preview backfill deferred");
+                }
+                match backfill_features(&s).await {
+                    Ok(n) if n > 0 => tracing::info!(fingerprinted = n, "Fingerprinted existing previews"),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "Fingerprint backfill deferred"),
                 }
             }
             tokio::time::sleep(Duration::from_secs(30)).await;

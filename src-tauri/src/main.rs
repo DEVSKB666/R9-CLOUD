@@ -56,6 +56,14 @@ async fn library_search(
     let lib = state.library.clone();
     blocking(move || lib.search(&query)).await
 }
+/// Look up catalog sounds by id (e.g. "find similar" results), in the given order.
+#[tauri::command]
+async fn samples_by_ids(state: tauri::State<'_, State>, ids: Vec<String>) -> Response<Vec<samplevault_library::Sample>> {
+    let lib = state.library.clone();
+    blocking(move || {
+        Ok(ids.iter().take(100).filter_map(|id| lib.record(id).ok().map(|r| r.sample)).collect())
+    }).await
+}
 #[tauri::command]
 async fn library_stats(state: tauri::State<'_, State>) -> Response<LibraryStats> {
     let lib = state.library.clone();
@@ -574,6 +582,7 @@ fn main() {
             presets::open_google_auth,
             presets::cover_preview,
             library_search,
+            samples_by_ids,
             library_stats,
             list_packs,
             library_facets,

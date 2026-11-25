@@ -1,3 +1,4 @@
+pub mod fingerprint;
 pub mod derive;
 pub mod stream_decode;
 pub mod audio;

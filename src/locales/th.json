@@ -882,5 +882,13 @@
   "drag the waveform to scrub": "ลากคลื่นเสียงเพื่อกรอ",
   "Skip setup": "ข้ามการตั้งค่า",
   "Back": "ย้อนกลับ",
-  "Start listening": "เริ่มฟังเลย"
+  "Start listening": "เริ่มฟังเลย",
+  "More like this": "เสียงแบบนี้อีก",
+  "Similarity filters": "ตัวกรองความคล้าย",
+  "Compatible key": "คีย์เข้ากัน",
+  "Same tempo": "จังหวะเดียวกัน",
+  "Finding similar sounds…": "กำลังหาเสียงที่คล้ายกัน…",
+  "This sound is still being analysed. Try again in a moment.": "เสียงนี้ยังวิเคราะห์ไม่เสร็จ ลองอีกครั้งในอีกสักครู่",
+  "Similar sounds are not available right now.": "ยังหาเสียงที่คล้ายกันไม่ได้ในตอนนี้",
+  "No close matches with these filters.": "ไม่พบเสียงที่ใกล้เคียงกับตัวกรองนี้"
 }

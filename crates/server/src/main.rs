@@ -132,6 +132,7 @@ async fn main() -> anyhow::Result<()> {
     samplevault_server::presets::start(state.clone());
     samplevault_server::sampledrive::start(state.clone());
     samplevault_server::pack_registry::start(state.clone());
+    samplevault_server::similar::start(state.clone());
     let app = samplevault_server::router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind,"SampleVault API running");

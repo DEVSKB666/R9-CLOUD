@@ -10,6 +10,7 @@ fn main() {
             "open_google_auth",
             "cover_preview",
             "library_search",
+            "samples_by_ids",
             "library_stats",
             "list_packs",
             "library_facets",

@@ -734,3 +734,28 @@ h1, h2, h3,
 @media (prefers-reduced-motion: reduce) {
   .launch-glow, .launch-mark > svg, .launch-ring { animation: none !important; }
 }
+
+/* ---------- More like this ---------- */
+.similar { display: grid; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--separator); }
+.similar header { display: flex; align-items: center; gap: 8px; color: var(--signal); }
+.similar header h3 { margin: 0; font-size: 15px; color: var(--text); }
+.similar-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.similar-filters button { padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--field); font-size: 12px; }
+.similar-filters button[aria-pressed="true"] { border-color: var(--signal); background: var(--signal-soft); color: var(--text); }
+.similar-note { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--dim); font-size: 13px; }
+.similar-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.similar-list li { display: grid; grid-template-columns: 28px 32px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px; border-radius: var(--r-control); }
+.similar-list li:hover { background: var(--hover); }
+.similar-play { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: var(--signal); }
+.similar-play:hover { background: var(--signal-soft); }
+.similar-name { display: grid; text-align: left; min-width: 0; }
+.similar-name strong, .similar-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.similar-name small { color: var(--dim); }
+.similar-match {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--pulse-soft) var(--match), transparent var(--match)), var(--field);
+  color: var(--pulse);
+}
