@@ -761,3 +761,29 @@ h1, h2, h3,
 }
 .smart-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -6px 0 12px; color: var(--dim); font-size: 12px; }
 .smart-hint em { font-style: normal; padding: 2px 8px; border-radius: 999px; background: var(--pulse-soft); color: var(--pulse); border: 1px solid color-mix(in srgb, var(--pulse) 30%, transparent); }
+.filter-options button { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.filter-count-badge { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 11px; }
+.filter-options button[aria-pressed="true"] .filter-count-badge { color: var(--signal); }
+.saved-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.saved-filter { display: inline-flex; align-items: center; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--signal) 35%, var(--border)); background: var(--signal-soft); }
+.saved-filter > button:first-child { display: inline-flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; font-size: 12px; }
+.saved-filter-remove { padding: 4px 8px 4px 4px; color: var(--dim); }
+.saved-filter-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px dashed var(--border); color: var(--muted); font-size: 12px; }
+.saved-filter-form { display: inline-flex; gap: 6px; }
+.saved-filter-form input { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--field); font-size: 12px; }
+.saved-filter-form .button { padding: 4px 12px; font-size: 12px; }
+
+/* ---------- ⌘K command palette ---------- */
+.palette-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; justify-items: center; align-items: start; padding: 12vh 16px 16px; background: #05030f80; backdrop-filter: blur(6px); animation: fade-in 160ms var(--ease); }
+.palette { width: min(640px, 100%); border-radius: var(--r-shell); border: 1px solid var(--glass-border); background: var(--popover); box-shadow: 0 30px 80px #000a, var(--glass-shadow); overflow: hidden; animation: pop-in 180ms var(--ease); }
+.palette-input { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--separator); color: var(--signal); }
+.palette-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 16px; color: var(--text); }
+.palette-input kbd { font-family: var(--font-ui); font-size: 11px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); color: var(--dim); }
+.palette-list { list-style: none; margin: 0; padding: 6px; max-height: min(52vh, 460px); overflow-y: auto; }
+.palette-group { padding: 8px 10px 4px; font-size: 11px; color: var(--dim); }
+.palette-item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--r-control); cursor: pointer; color: var(--muted); }
+.palette-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.palette-item small { color: var(--dim); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item[aria-selected="true"] { background: var(--signal-soft); color: var(--signal); box-shadow: inset 3px 0 0 var(--signal); }
+.palette-empty { padding: 18px; text-align: center; color: var(--dim); }
+.palette-footer { padding: 8px 14px; border-top: 1px solid var(--separator); font-size: 11px; color: var(--dim); }

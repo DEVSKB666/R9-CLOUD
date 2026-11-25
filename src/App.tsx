@@ -45,6 +45,7 @@ import { Player } from "./components/workspace/Player";
 import { Inspector } from "./components/workspace/Inspector";
 import { MediaCatalogPage } from "./components/workspace/MediaCatalog";
 import { UpdateBanner } from "./components/workspace/UpdateBanner";
+import { CommandPalette } from "./components/workspace/CommandPalette";
 import {
   GlassPopover,
   IconButton,
@@ -58,7 +59,8 @@ export default function App() {
     [sidebarOpen, setSidebarOpen] = useState(false),
     [collapsed, setCollapsed] = useState(false),
     [inspectorOpen, setInspectorOpen] = useState(false),
-    [notificationsOpen, setNotificationsOpen] = useState(false);
+    [notificationsOpen, setNotificationsOpen] = useState(false),
+    [paletteOpen, setPaletteOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const soundsPage = w.page === "library" || w.page === "favorites";
   const inlineInspector =
@@ -76,13 +78,19 @@ export default function App() {
     const handler = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("[role=dialog],[role=menu]"))
         return;
+      // "/" focuses the search box (⌘K opens the command palette).
+      if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea,select")) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
       if (
         (e.metaKey || e.ctrlKey) &&
         e.key.toLowerCase() === "k" &&
         w.preferences?.keyboardShortcuts !== false
       ) {
         e.preventDefault();
-        searchRef.current?.focus();
+        setPaletteOpen(true);
         return;
       }
       if (w.preferences?.keyboardShortcuts === false) return;
@@ -389,6 +397,7 @@ export default function App() {
           </IconButton>
         </div>
       )}
+      <CommandPalette w={w} open={paletteOpen} onClose={() => setPaletteOpen(false)} onSignIn={() => setSignIn(true)} />
       {layout.mode === "companion" && (
         <Dock
           items={[

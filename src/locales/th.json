@@ -891,5 +891,22 @@
   "This sound is still being analysed. Try again in a moment.": "เสียงนี้ยังวิเคราะห์ไม่เสร็จ ลองอีกครั้งในอีกสักครู่",
   "Similar sounds are not available right now.": "ยังหาเสียงที่คล้ายกันไม่ได้ในตอนนี้",
   "No close matches with these filters.": "ไม่พบเสียงที่ใกล้เคียงกับตัวกรองนี้",
-  "Understood": "เข้าใจว่า"
+  "Understood": "เข้าใจว่า",
+  "Saved filters": "ตัวกรองที่บันทึกไว้",
+  "Apply saved filters": "ใช้ตัวกรองที่บันทึกไว้",
+  "Remove": "ลบ",
+  "Save filters": "บันทึกตัวกรอง",
+  "Name, e.g. My trap kit": "ตั้งชื่อ เช่น ชุดแทร็ปของฉัน",
+  "Saved filter name": "ชื่อตัวกรอง",
+  "Command palette": "แถบคำสั่ง",
+  "Search sounds, packs, pages and actions…": "ค้นหาเสียง แพ็ก หน้า และคำสั่ง…",
+  "Actions": "คำสั่ง",
+  "Go to": "ไปที่",
+  "Owner": "ผู้ดูแล",
+  "No matches": "ไม่พบรายการ",
+  "move": "เลื่อน",
+  "open / play": "เปิด / เล่น",
+  "close": "ปิด",
+  "Retry failed conversions": "ลองแปลงไฟล์ที่ล้มเหลวใหม่",
+  "Failed conversions were queued again.": "ส่งไฟล์ที่แปลงไม่สำเร็จเข้าคิวใหม่แล้ว"
 }

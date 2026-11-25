@@ -1,3 +1,4 @@
+import { SavedFilters } from "./SavedFilters";
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, X } from "lucide-react";
 import { call } from "../../api";
@@ -5,7 +6,7 @@ import { t } from "../../i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
 import type { Query } from "../../types";
 import { GlassPopover } from "./Primitives";
-type Facets = { instruments: string[]; genres: string[]; tags: string[] };
+type Facets = { instruments: string[]; genres: string[]; tags: string[]; counts?: Record<string, Record<string, number>> };
 export function CatalogFilters({ w }: { w: Workspace }) {
   const [open, setOpen] = useState("");
   const [facets, setFacets] = useState<Facets>({
@@ -72,9 +73,13 @@ export function CatalogFilters({ w }: { w: Workspace }) {
       >
         {t("Any")}
       </button>
-      {values.map((value) => (
+      {values
+        // With counts available, never offer an option that returns nothing.
+        .filter((value) => !facets.counts?.[field] || (facets.counts[field][value.toLowerCase()] ?? 0) > 0 || w.query[field] === value)
+        .map((value) => (
         <button
           key={value}
+          data-count={facets.counts?.[field]?.[value.toLowerCase()] ?? undefined}
           aria-pressed={w.query[field] === value}
           onClick={() => {
             patch({ [field]: value });
@@ -82,6 +87,9 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           }}
         >
           {t(value)}
+          {facets.counts?.[field]?.[value.toLowerCase()] !== undefined && (
+            <small className="filter-count-badge">{facets.counts[field][value.toLowerCase()].toLocaleString()}</small>
+          )}
         </button>
       ))}
     </div>
@@ -116,6 +124,15 @@ export function CatalogFilters({ w }: { w: Workspace }) {
     chips.push({ label: t("Downloaded"), clear: { downloaded: false } });
   return (
     <div className="catalog-filter-area">
+      <SavedFilters
+        query={w.query}
+        search={w.search}
+        apply={(saved) => {
+          // Replace the current filters with the saved set, then the search text.
+          w.setQuery((q) => ({ text: q.text, limit: q.limit, offset: 0, ...saved.filters }));
+          w.searchFor(saved.search);
+        }}
+      />
       <div className="catalog-filter-bar" aria-label={t("Search filters")}>
         <button
           className={`catalog-filter ${w.query.downloaded ? "active" : ""}`}
