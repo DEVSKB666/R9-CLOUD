@@ -766,6 +766,9 @@ impl Library {
                 fs::remove_file(&temporary)?;
             } else {
                 fs::rename(&temporary, &target)?;
+                // Directory fsync makes the rename durable on Unix; Windows cannot
+                // open a directory as a file.
+                #[cfg(unix)]
                 File::open(&object)?.sync_all()?;
             }
             Ok(duration)

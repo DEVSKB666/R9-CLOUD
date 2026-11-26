@@ -197,7 +197,9 @@ pub fn write_wav(path: &Path, audio: &Audio) -> Result<()> {
         writer.write_sample(if sample.is_finite() { sample } else { 0.0 })?;
     }
     writer.finalize()?;
-    File::open(path)?.sync_all()?;
+    // Windows needs write access for FlushFileBuffers; a read-only handle fails
+    // with "Access is denied".
+    std::fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
     Ok(())
 }
 
