@@ -639,6 +639,9 @@ fn main() {
                     }
                 }
             }
+            // Dock-icon click with no open window: macOS only (`RunEvent::Reopen` does
+            // not exist on Windows/Linux, where closing the window quits the app).
+            #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
