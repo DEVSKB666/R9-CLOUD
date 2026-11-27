@@ -969,5 +969,7 @@
   "Save the page as official first, then add photos.": "บันทึกหน้าเป็นแบบทางการก่อน แล้วจึงเพิ่มรูป",
   "Photo exceeds 12 MB": "รูปใหญ่เกิน 12 MB",
   "Photo added.": "เพิ่มรูปแล้ว",
-  "Research notes (owner only, with sources)": "บันทึกข้อมูลศิลปิน (เห็นเฉพาะเจ้าของ พร้อมแหล่งอ้างอิง)"
+  "Research notes (owner only, with sources)": "บันทึกข้อมูลศิลปิน (เห็นเฉพาะเจ้าของ พร้อมแหล่งอ้างอิง)",
+  "closest": "ใกล้สไตล์ที่สุด",
+  "Ranked by how close the pack sounds to the reference sounds (audio analysis)": "จัดอันดับจากความใกล้เคียงของเสียงในแพ็กกับเสียงอ้างอิง (วิเคราะห์จากเสียงจริง)"
 }

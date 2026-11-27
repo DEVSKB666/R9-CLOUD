@@ -32,7 +32,7 @@ it("lists collections and opens a page with signature sounds and Sound DNA", asy
   expect(screen.getAllByText("Bass Pack").length).toBeGreaterThan(0);
   expect(document.querySelectorAll("img").length).toBe(0); // inspired pages never show artist photos
   expect(screen.getByRole("img", { name: /Instrument mix|สัดส่วนเครื่องดนตรี/ })).toBeTruthy(); // DNA radar
-  expect(await screen.findByText(/87%/)).toBeTruthy();
+  expect(await screen.findByText(/#1/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Neon Skies/ }));
   expect(openPack).toHaveBeenCalledWith("p2");
   fireEvent.click(screen.getByRole("button", { name: "Future Bass" }));

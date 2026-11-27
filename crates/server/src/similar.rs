@@ -164,21 +164,36 @@ fn centroid<'a>(vectors: impl Iterator<Item = &'a [f32]>) -> Option<Vec<f32>> {
 }
 
 /// Packs whose sounds are closest to a style, given as reference sounds (or, when
-/// none are set, the sounds of reference packs). A pack scores the mean similarity
-/// of its best quarter of sounds (at least 3), so a mixed pack with a strong
-/// matching section still ranks. Packs in `exclude` and packs with fewer than 3
-/// analysed sounds are skipped. Returns `(pack, score 0..1, analysed sounds)`.
+/// none are set, the sounds of reference packs).
+///
+/// Measured on the production catalog (4 artist pages, 28 reference sounds; does the
+/// pack a reference came from rank in the top 5, references excluded): raw cosine
+/// of the mean embedding scored 3/16; centring the embeddings on the catalog mean
+/// (removing the component every sound shares) and scoring each pack by its 5 best
+/// sounds scored 7/16, the best of the variants tried. The reference sounds
+/// themselves never count. `exclude` packs and packs with fewer than 3 analysed
+/// sounds are skipped. Returns `(pack, relative rank 0..1 (1 = best of all packs),
+/// analysed sounds)`; the rank is shown instead of a raw cosine, which sits at
+/// 0.85-0.97 for almost every tonal pack and would overstate the match.
 fn packs_like_in(entries: &[Entry], references: &[String], reference_packs: &[String], exclude: &[String], limit: usize) -> Vec<(String, f32, usize)> {
-    let style = if references.is_empty() {
-        centroid(entries.iter().filter(|e| reference_packs.contains(&e.pack)).map(|e| e.embedding.as_slice()))
-    } else {
-        centroid(entries.iter().filter(|e| references.contains(&e.id)).map(|e| e.embedding.as_slice()))
+    let Some(dim) = entries.first().map(|e| e.embedding.len()) else { return Vec::new() };
+    let mut mean = vec![0.0f32; dim];
+    for e in entries.iter().filter(|e| e.embedding.len() == dim) {
+        mean.iter_mut().zip(&e.embedding).for_each(|(m, x)| *m += x);
+    }
+    mean.iter_mut().for_each(|m| *m /= entries.len() as f32);
+    let centred = |v: &[f32]| -> Vec<f32> {
+        let c: Vec<f32> = v.iter().zip(&mean).map(|(x, m)| x - m).collect();
+        let n = c.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if n > 0.0 { c.into_iter().map(|x| x / n).collect() } else { c }
     };
-    let Some(style) = style else { return Vec::new() };
+    let is_reference = |e: &Entry| if references.is_empty() { reference_packs.contains(&e.pack) } else { references.contains(&e.id) };
+    let refs: Vec<Vec<f32>> = entries.iter().filter(|e| e.embedding.len() == dim && is_reference(e)).map(|e| centred(&e.embedding)).collect();
+    let Some(style) = centroid(refs.iter().map(Vec::as_slice)) else { return Vec::new() };
     let mut by_pack: std::collections::HashMap<&str, Vec<f32>> = std::collections::HashMap::new();
-    for e in entries {
-        if !e.pack.is_empty() && !exclude.contains(&e.pack) {
-            by_pack.entry(e.pack.as_str()).or_default().push(similarity(&style, &e.embedding));
+    for e in entries.iter().filter(|e| e.embedding.len() == dim) {
+        if !e.pack.is_empty() && !exclude.contains(&e.pack) && !(!references.is_empty() && references.contains(&e.id)) {
+            by_pack.entry(e.pack.as_str()).or_default().push(similarity(&style, &centred(&e.embedding)));
         }
     }
     let mut ranked: Vec<(String, f32, usize)> = by_pack
@@ -186,12 +201,15 @@ fn packs_like_in(entries: &[Entry], references: &[String], reference_packs: &[St
         .filter(|(_, scores)| scores.len() >= 3)
         .map(|(pack, mut scores)| {
             scores.sort_by(|a, b| b.total_cmp(a));
-            let top = (scores.len() / 4).max(3);
-            let score = scores[..top].iter().sum::<f32>() / top as f32;
-            (pack.to_owned(), score, scores.len())
+            let top = scores.len().min(5);
+            (pack.to_owned(), scores[..top].iter().sum::<f32>() / top as f32, scores.len())
         })
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let total = ranked.len().max(1) as f32;
+    for (i, r) in ranked.iter_mut().enumerate() {
+        r.1 = 1.0 - i as f32 / total;
+    }
     ranked.truncate(limit);
     ranked
 }
@@ -227,29 +245,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packs_are_ranked_by_their_best_matching_sounds() {
+    fn packs_are_ranked_against_the_style_without_counting_the_references() {
         let e = |id: &str, pack: &str, v: [f32; 2]| {
             let mut x = entry(id, "loop", None, None, v);
             x.pack = pack.into();
             x
         };
+        // Catalog mean is around the diagonal; "close" sits on the style side of it.
         let entries = vec![
             e("ref", "own", [1.0, 0.0]),
-            // "close": every sound near the style.
             e("c1", "close", [0.95, 0.1]), e("c2", "close", [0.9, 0.2]), e("c3", "close", [0.97, 0.05]),
-            // "mixed": a strong matching section among unrelated sounds.
-            e("m1", "mixed", [1.0, 0.01]), e("m2", "mixed", [0.99, 0.02]), e("m3", "mixed", [0.98, 0.03]),
-            e("m4", "mixed", [0.0, 1.0]), e("m5", "mixed", [0.0, 1.0]), e("m6", "mixed", [0.0, 1.0]),
-            e("m7", "mixed", [0.0, 1.0]), e("m8", "mixed", [0.0, 1.0]), e("m9", "mixed", [0.0, 1.0]),
-            e("m10", "mixed", [0.0, 1.0]), e("m11", "mixed", [0.0, 1.0]), e("m12", "mixed", [0.0, 1.0]),
             e("f1", "far", [0.0, 1.0]), e("f2", "far", [0.1, 1.0]), e("f3", "far", [0.05, 1.0]),
+            e("g1", "other", [0.0, 1.0]), e("g2", "other", [0.2, 1.0]), e("g3", "other", [0.1, 1.0]),
             e("t1", "tiny", [1.0, 0.0]), e("t2", "tiny", [1.0, 0.0]),
         ];
         let ranked = packs_like_in(&entries, &["ref".into()], &[], &["own".into()], 10);
-        let order: Vec<&str> = ranked.iter().map(|r| r.0.as_str()).collect();
-        assert_eq!(order, ["mixed", "close", "far"], "tiny packs and excluded packs skipped");
+        assert_eq!(ranked[0].0, "close", "{ranked:?}");
+        assert_eq!(ranked[0].1, 1.0, "best pack gets the top relative rank");
+        assert!(ranked.iter().all(|r| r.0 != "tiny" && r.0 != "own"), "tiny and excluded packs skipped");
+        assert!(ranked.windows(2).all(|w| w[0].1 > w[1].1));
         let by_packs = packs_like_in(&entries, &[], &["own".into()], &["own".into()], 1);
-        assert_eq!(by_packs[0].0, "mixed", "reference packs work when no sounds are picked");
+        assert_eq!(by_packs[0].0, "close", "reference packs work when no sounds are picked");
         assert!(packs_like_in(&entries, &["missing".into()], &[], &[], 5).is_empty());
     }
 

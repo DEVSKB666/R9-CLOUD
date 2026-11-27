@@ -164,7 +164,7 @@ export function PackRail({ packs, onOpen, renderArt }: { packs: MatchedPack[]; o
                   <strong>{p.title}</strong>
                   <small>{p.sounds} {t("sounds")}</small>
                 </span>
-                <em className="artist-rail-match" title={t("Computed from audio fingerprints")}>{p.match}% {t("match")}</em>
+                <em className="artist-rail-match" title={t("Ranked by how close the pack sounds to the reference sounds (audio analysis)")}>#{i + 1} {t("closest")}</em>
               </button>
             </TiltedCard>
           </motion.div>
