@@ -18,7 +18,6 @@
   z-index: 1;
   background-size: cover;
   background-position: center;
-  filter: blur(46px) saturate(1.6);
   will-change: transform, opacity;
 }
 .intro::after {
@@ -130,13 +129,17 @@
 .intro-card.is-current::after {
   content: "";
   position: absolute;
-  inset: 0;
-  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.35) 45%, transparent 60%);
-  background-size: 250% 100%;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 60%;
+  background: linear-gradient(115deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: translateX(-120%);
+  will-change: transform;
   animation: intro-sheen 1.3s ease-in-out 0.2s both;
   pointer-events: none;
 }
-@keyframes intro-sheen { from { background-position: 120% 0; } to { background-position: -30% 0; } }
+@keyframes intro-sheen { from { transform: translateX(-120%); } to { transform: translateX(220%); } }
 .intro-card figcaption {
   position: absolute;
   inset: auto 0 0;
@@ -246,3 +249,10 @@
 .retro-beach canvas { image-rendering: auto; }
 .beach-tint { position: absolute; inset: 0; opacity: 0.22; transition: background-color 900ms ease; pointer-events: none; }
 .palm-fronds { will-change: transform; }
+
+/* Small screens: smaller palms at the edges (after the base .palm rules). */
+@media (max-width: 620px) {
+  .palm { height: 42vh; bottom: 10%; }
+  .palm-left { left: -14vw; }
+  .palm-right { right: -14vw; height: 36vh; }
+}

@@ -131,6 +131,10 @@ export function Intro({ onDone }: { onDone: () => void }) {
   const calmNow = useCalm();
   const [calm] = useState(calmNow);
   const [scene, setScene] = useState<Scene>({ kind: "logo" });
+  // Narrow screens: a tighter, smaller finale row so all four cards fit.
+  const [narrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 620);
+  const rowStep = narrow ? 34 : 50;
+  const rowScale = narrow ? 0.3 : 0.42;
   const done = useRef(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
@@ -243,7 +247,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
           <motion.div
             key={current.id}
             className="intro-backdrop"
-            style={{ backgroundImage: `url(${current.image})` }}
+            style={{ backgroundImage: `url(${current.backdrop})` }}
             initial={{ opacity: 0, scale: 1.25 }}
             animate={{ opacity: 0.28, scale: 1.12 }}
             exit={{ opacity: 0 }}
@@ -288,7 +292,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
             const finale = scene.kind !== "member";
             const offset = scene.kind === "member" ? i - scene.index : 0;
             const target = finale
-              ? { x: `${(i - (members.length - 1) / 2) * 50}%`, y: "8%", rotateY: 0, scale: 0.42, opacity: 1 }
+              ? { x: `${(i - (members.length - 1) / 2) * rowStep}%`, y: "8%", rotateY: 0, scale: rowScale, opacity: 1 }
               : {
                   x: `${offset * 58}%`,
                   y: "0%",
@@ -301,7 +305,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
                 key={m.id}
                 className={`intro-card ${offset === 0 && !finale ? "is-current" : ""}`}
                 style={{ zIndex: 10 - Math.abs(offset), "--card-accent": m.accent, "--card-glow": m.glow } as React.CSSProperties}
-                initial={calm ? { opacity: 0, x: `${(i - (members.length - 1) / 2) * 50}%`, y: "8%", scale: 0.42 } : { x: `${(i + 1) * 70}%`, rotateY: -60, scale: 0.6, opacity: 0 }}
+                initial={calm ? { opacity: 0, x: `${(i - (members.length - 1) / 2) * rowStep}%`, y: "8%", scale: rowScale } : { x: `${(i + 1) * 70}%`, rotateY: -60, scale: 0.6, opacity: 0 }}
                 animate={target}
                 transition={calm ? { duration: 0.6, delay: i * 0.08 } : { type: "spring", stiffness: 90, damping: 18, mass: 0.9, delay: finale ? i * 0.06 : 0 }}
               >
