@@ -32,6 +32,7 @@ futures-util = "0.3"
 flate2 = "1"
 tokio-util = { version = "0.7", features = ["io"] }
 drag = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"
 tauri-plugin-updater = "2"

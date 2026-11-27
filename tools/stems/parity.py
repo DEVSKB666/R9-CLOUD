@@ -2,7 +2,7 @@
 
     .venv/bin/python tools/stems/parity.py <input.wav> <rust_out_dir> [--hq]
 
-Runs `demucs.apply.apply_model(htdemucs, split=True, overlap=0.1, shifts=0)`
+Runs `demucs.apply.apply_model(htdemucs, split=True, overlap=0.25, shifts=0)`
 with separate.py's normalisation and reports, per stem, the SDR of the app
 output against the reference (higher = closer; > 60 dB is numerically equal).
 """
@@ -34,7 +34,7 @@ def main() -> None:
     ref = mix.mean(0)
     norm = (mix - ref.mean()) / ref.std()
     with torch.no_grad():
-        sources = apply_model(model, norm[None], shifts=0, split=True, overlap=0.1, progress=False)[0]
+        sources = apply_model(model, norm[None], shifts=0, split=True, overlap=0.25, progress=False)[0]
     sources = sources * ref.std() + ref.mean()
     names = {"drums": 0, "bass": 1, "instruments": 2, "vocals": 3}
     worst = float("inf")

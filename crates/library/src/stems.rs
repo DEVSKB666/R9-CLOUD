@@ -4,7 +4,7 @@
 //! the HQ second pass — lives here so it can be tested with a fake model.
 //!
 //! Defaults follow the reference implementation (Demucs `apply_model` with
-//! `split=True`): 44.1 kHz, 7.8 s segments, 10 % overlap, linear transition
+//! `split=True`): 44.1 kHz, 7.8 s segments, 25 % overlap, linear transition
 //! weights.
 
 use crate::audio::{resample_hq, Audio};
@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const SEGMENT_SECONDS: f32 = 7.8;
-pub const DEFAULT_OVERLAP: f32 = 0.1;
+/// Demucs reference default (FL Studio uses 0.1); higher overlap = smoother seams.
+pub const DEFAULT_OVERLAP: f32 = 0.25;
 pub const DEFAULT_TRANSITION_POWER: f32 = 1.0;
 /// Model output order (HTDemucs `sources`).
 pub const SOURCES: usize = 4;
@@ -517,8 +518,8 @@ mod tests {
         assert_eq!(out[0].name, "drums");
         assert!(max_diff(&out[0].audio.samples, &audio.samples) < 1e-4);
         assert!(out[1].audio.samples.iter().all(|v| v.abs() < 1e-4));
-        // ceil(4321 / 900) segments
-        assert_eq!(model.calls, 5);
+        // ceil(4321 / 750) segments at 25 % overlap
+        assert_eq!(model.calls, 6);
     }
 
     #[test]

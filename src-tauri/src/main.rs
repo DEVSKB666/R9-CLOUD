@@ -12,6 +12,7 @@ mod preview_cache;
 mod playback_issue;
 mod presets;
 mod remote;
+mod stems;
 use samplevault_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
     SearchResult, Settings,
@@ -690,6 +691,21 @@ fn main() {
             cancel_google_sign_in,
             sign_out,
             get_session,
+            stems::stems_status,
+            stems::stems_install,
+            stems::stems_pick_file,
+            stems::stems_start,
+            stems::stems_cancel,
+            stems::stems_open,
+            stems::stems_history,
+            stems::stems_reveal,
+            stems::stems_export,
+            stems::stems_delete,
+            stems::start_stem_drag,
+            stems::stem_player_load,
+            stems::stem_player_control,
+            stems::stem_player_track,
+            stems::stem_player_status,
         ])
         .build(tauri::generate_context!())
         .expect("R9-CLOUD failed to launch")

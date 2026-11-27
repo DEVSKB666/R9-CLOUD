@@ -46,6 +46,21 @@
     "allow-open-google-auth",
     "allow-cover-preview",
     "updater:default",
-    "process:allow-restart"
+    "process:allow-restart",
+    "allow-stems-status",
+    "allow-stems-install",
+    "allow-stems-pick-file",
+    "allow-stems-start",
+    "allow-stems-cancel",
+    "allow-stems-open",
+    "allow-stems-history",
+    "allow-stems-reveal",
+    "allow-stems-export",
+    "allow-stems-delete",
+    "allow-start-stem-drag",
+    "allow-stem-player-load",
+    "allow-stem-player-control",
+    "allow-stem-player-track",
+    "allow-stem-player-status"
   ]
 }
