@@ -73,6 +73,9 @@ pub struct SearchQuery {
     pub key_root: Option<String>,
     pub key_mode: Option<String>,
     pub tag: Option<String>,
+    /// Sound types that must match (Splice "+") and must not match ("−").
+    pub types: Vec<String>,
+    pub exclude_types: Vec<String>,
     pub folder_path: Option<String>,
     pub downloaded: bool,
     pub bpm_max: Option<f64>,

@@ -1,3 +1,4 @@
+pub mod sound_types;
 pub mod progressive;
 pub mod fingerprint;
 pub mod derive;

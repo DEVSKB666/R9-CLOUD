@@ -6,9 +6,108 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    collections::HashMap,
+    sync::Mutex,
     time::UNIX_EPOCH,
 };
 use walkdir::WalkDir;
+
+/// Which filter dimension a facet query leaves out.
+#[derive(Clone, Copy, Default)]
+struct Skip {
+    instrument: bool,
+    types: bool,
+    genre: bool,
+}
+
+/// Classification of every sample, held in memory for instant facet counts.
+struct FacetIndex {
+    ids: Vec<String>,
+    visible: Vec<bool>,
+    instrument: Vec<Option<u16>>,
+    genres: Vec<Vec<u16>>,
+    types: Vec<Vec<u16>>,
+    /// Interned values; lookups are case-insensitive.
+    values: Vec<String>,
+    lookup: HashMap<String, u16>,
+}
+
+impl FacetIndex {
+    fn load(db: &Connection) -> Result<Self> {
+        let mut index = FacetIndex { ids: vec![], visible: vec![], instrument: vec![], genres: vec![], types: vec![], values: vec![], lookup: HashMap::new() };
+        let mut position: HashMap<String, usize> = HashMap::new();
+        let mut done = db.prepare("SELECT sample_id, visible FROM sample_facets_done")?;
+        let mut rows = done.query([])?;
+        while let Some(r) = rows.next()? {
+            position.insert(r.get(0)?, index.ids.len());
+            index.ids.push(r.get(0)?);
+            index.visible.push(r.get(1)?);
+            index.instrument.push(None);
+            index.genres.push(vec![]);
+            index.types.push(vec![]);
+        }
+        let mut facets = db.prepare("SELECT sample_id, facet, value FROM sample_facets")?;
+        let mut rows = facets.query([])?;
+        while let Some(r) = rows.next()? {
+            let Some(&i) = position.get(&r.get::<_, String>(0)?) else { continue };
+            let facet: String = r.get(1)?;
+            let value = index.intern(&facet, &r.get::<_, String>(2)?);
+            match facet.as_str() {
+                "instrument" => index.instrument[i] = Some(value),
+                "genre" => index.genres[i].push(value),
+                "type" => index.types[i].push(value),
+                _ => {}
+            }
+        }
+        Ok(index)
+    }
+
+    /// Values are interned per facet: the instrument "Guitar" and the sound type
+    /// "guitar" stay separate (and keep their own spelling).
+    fn intern(&mut self, facet: &str, value: &str) -> u16 {
+        let key = format!("{facet}:{}", value.to_lowercase());
+        if let Some(&id) = self.lookup.get(&key) {
+            return id;
+        }
+        let id = self.values.len() as u16;
+        self.values.push(value.to_owned());
+        self.lookup.insert(key, id);
+        id
+    }
+
+    fn value_id(&self, facet: &str, value: &str) -> Option<u16> {
+        self.lookup.get(&format!("{facet}:{}", value.to_lowercase())).copied()
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FacetValue {
+    pub value: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct InstrumentFacet {
+    pub value: String,
+    pub count: u64,
+    pub types: Vec<FacetValue>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Chip {
+    pub value: String,
+    pub count: u64,
+    /// "", "include" or "exclude".
+    pub state: &'static str,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SmartFacets {
+    pub total: u64,
+    pub instruments: Vec<InstrumentFacet>,
+    pub genres: Vec<FacetValue>,
+    pub chips: Vec<Chip>,
+}
 
 #[derive(Clone)]
 pub struct LibraryConfig {
@@ -68,6 +167,25 @@ impl Library {
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,sample_id TEXT,payload TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',attempts INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,error TEXT,next_retry INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS cloud_files(sample_id TEXT PRIMARY KEY,drive_id TEXT NOT NULL);")?;
+        if db.prepare("SELECT visible FROM sample_facets_done LIMIT 0").is_err() {
+            db.execute_batch("DROP TABLE IF EXISTS sample_facets_done; DROP TRIGGER IF EXISTS sample_facets_update; DROP TRIGGER IF EXISTS sample_facets_update2;")?;
+        }
+        // Smart categories (sound_types): classified incrementally. Any change to a
+        // sample drops its classification; the next query reclassifies only those.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS sample_facets(sample_id TEXT NOT NULL, facet TEXT NOT NULL, value TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(facet,value,sample_id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS sample_facets_sample ON sample_facets(sample_id);
+        CREATE TABLE IF NOT EXISTS sample_facets_done(sample_id TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS sample_facets_dirty(sample_id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS sample_facets_insert3 AFTER INSERT ON samples BEGIN
+            DELETE FROM sample_facets_done WHERE sample_id=new.id; DELETE FROM sample_facets WHERE sample_id=new.id;
+            DELETE FROM sample_facets_dirty WHERE sample_id=new.id; INSERT INTO sample_facets_dirty VALUES(new.id); END;
+        CREATE TRIGGER IF NOT EXISTS sample_facets_update3 AFTER UPDATE OF payload, vault_path ON samples BEGIN
+            DELETE FROM sample_facets_done WHERE sample_id IN (old.id,new.id); DELETE FROM sample_facets WHERE sample_id IN (old.id,new.id);
+            DELETE FROM sample_facets_dirty WHERE sample_id=new.id; INSERT INTO sample_facets_dirty VALUES(new.id); END;
+        CREATE TRIGGER IF NOT EXISTS sample_facets_delete3 AFTER DELETE ON samples BEGIN
+            DELETE FROM sample_facets_done WHERE sample_id=old.id; DELETE FROM sample_facets WHERE sample_id=old.id;
+            DELETE FROM sample_facets_dirty WHERE sample_id=old.id; END;
+        DROP TRIGGER IF EXISTS sample_facets_insert; DROP TRIGGER IF EXISTS sample_facets_update; DROP TRIGGER IF EXISTS sample_facets_delete; DROP TRIGGER IF EXISTS sample_facets_insert2; DROP TRIGGER IF EXISTS sample_facets_update2; DROP TRIGGER IF EXISTS sample_facets_delete2;")?;
         if this.get_value("search_schema")?.as_deref() != Some("2") {
             db.execute_batch("DROP TRIGGER IF EXISTS sample_insert; DROP TRIGGER IF EXISTS sample_update; DROP TRIGGER IF EXISTS sample_delete;
             DELETE FROM sample_search;
@@ -497,12 +615,55 @@ impl Library {
         Ok(false)
     }
 
-    pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
-        let db = self.connect()?;
-        let mut conditions = vec![
-            "COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)"
-                .to_string(),
-        ];
+    /// WHERE conditions for a library query (shared by search and facets). `skip`
+    /// leaves one dimension out so its facet counts show what each option returns.
+    fn filter_sql(query: &SearchQuery, skip: Skip) -> (Vec<String>, Vec<Value>) {
+        let (mut conditions, mut values) = Self::base_sql(query);
+        let (more, more_values) = Self::dimension_sql(query, skip);
+        conditions.extend(more);
+        values.extend(more_values);
+        (conditions, values)
+    }
+
+    /// Category filters (instrument, genre, sound types, tag): indexed lookups in
+    /// `sample_facets`, no JSON parsing.
+    fn dimension_sql(query: &SearchQuery, skip: Skip) -> (Vec<String>, Vec<Value>) {
+        let mut conditions: Vec<String> = vec![];
+        let mut values: Vec<Value> = vec![];
+        let mut add = |condition: &str, value: Value| {
+            conditions.push(condition.to_string());
+            values.push(value);
+        };
+        // Instrument and genre match the classified values (an "Other" kick is a
+        // Drums sound; "Uncategorized" sounds get their genre from words or pack).
+        for (facet, value, skipped) in [("instrument", &query.instrument, skip.instrument), ("genre", &query.genre, skip.genre)] {
+            if let Some(v) = value.as_ref().filter(|v| !v.is_empty() && *v != "All" && !skipped) {
+                add(&format!("s.id IN (SELECT sample_id FROM sample_facets WHERE facet='{facet}' AND value=?)"), Value::Text(v.clone()));
+            }
+        }
+        if !skip.types {
+            for t in query.types.iter().filter(|t| !t.is_empty()) {
+                add("s.id IN (SELECT sample_id FROM sample_facets WHERE facet='type' AND value=?)", Value::Text(t.to_lowercase()));
+            }
+            for t in query.exclude_types.iter().filter(|t| !t.is_empty()) {
+                add("s.id NOT IN (SELECT sample_id FROM sample_facets WHERE facet='type' AND value=?)", Value::Text(t.to_lowercase()));
+            }
+        }
+        if let Some(tag) = query.tag.as_ref().filter(|_| !skip.types) {
+            if crate::sound_types::is_type(tag) {
+                add("s.id IN (SELECT sample_id FROM sample_facets WHERE facet='type' AND value=?)", Value::Text(tag.to_lowercase()));
+            } else {
+                add("EXISTS(SELECT 1 FROM json_each(s.payload,'$.tags') t WHERE lower(t.value)=lower(?))",Value::Text(tag.clone()));
+            }
+        }
+        (conditions, values)
+    }
+
+    /// Every other filter (text, pack, kind, key, BPM, flags, folder…).
+    fn base_sql(query: &SearchQuery) -> (Vec<String>, Vec<Value>) {
+        // Visibility (owner-hidden, removed from the cloud and not downloaded) is
+        // stored at classification time, so the common case never parses JSON.
+        let mut conditions = vec!["s.id IN (SELECT sample_id FROM sample_facets_done WHERE visible=1)".to_string()];
         let mut values: Vec<Value> = vec![];
         let mut add = |condition: &str, value: Value| {
             conditions.push(condition.to_string());
@@ -522,8 +683,6 @@ impl Library {
         }
         for (field, value) in [
             ("pack", &query.pack),
-            ("instrument", &query.instrument),
-            ("genre", &query.genre),
             ("kind", &query.kind),
             ("key", &query.key),
         ] {
@@ -551,9 +710,6 @@ impl Library {
                 "json_extract(s.payload,'$.key') LIKE ?",
                 Value::Text(format!("% {mode}")),
             );
-        }
-        if let Some(tag) = &query.tag {
-            add("EXISTS(SELECT 1 FROM json_each(s.payload,'$.tags') t WHERE lower(t.value)=lower(?))",Value::Text(tag.clone()));
         }
         if let Some(v) = query.bpm_max {
             if v.is_finite() {
@@ -587,6 +743,211 @@ impl Library {
                 values.push(Value::Text(path.clone()));
             }
         }
+        (conditions, values)
+    }
+
+    /// Classify every sound that has no classification yet (new or changed since the
+    /// last call), and everything again when the vocabulary version changes.
+    fn ensure_facets(db: &Connection) -> Result<usize> {
+        use rusqlite::OptionalExtension;
+        let version = crate::sound_types::TAXONOMY_VERSION.to_string();
+        let stored: Option<String> = db.query_row("SELECT value FROM settings WHERE key='sample_facets_version'", [], |r| r.get(0)).optional()?;
+        let full = stored.as_deref() != Some(version.as_str());
+        // Steady state: nothing changed since the last call → one indexed lookup.
+        if !full && !db.query_row("SELECT EXISTS(SELECT 1 FROM sample_facets_dirty)", [], |r| r.get::<_, bool>(0))? {
+            return Ok(0);
+        }
+        let tx = db.unchecked_transaction()?;
+        if full {
+            tx.execute_batch("DELETE FROM sample_facets; DELETE FROM sample_facets_done; DELETE FROM sample_facets_dirty; INSERT INTO sample_facets_dirty SELECT id FROM samples;")?;
+            tx.execute("INSERT INTO settings VALUES('sample_facets_version',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&version])?;
+        }
+        let mut classified = 0;
+        {
+            let mut read = tx.prepare(
+                "SELECT s.id, COALESCE(json_extract(s.payload,'$.name'),''), COALESCE(json_extract(s.payload,'$.folderPath'),''),
+                        COALESCE(json_extract(s.payload,'$.tags'),'[]'), COALESCE(json_extract(s.payload,'$.pack'),''),
+                        COALESCE(json_extract(s.payload,'$.packSeriesName'),''), COALESCE(json_extract(s.payload,'$.packProduct'),''),
+                        COALESCE(json_extract(s.payload,'$.instrument'),''), COALESCE(json_extract(s.payload,'$.genre'),''),
+                        (COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL))
+                 FROM sample_facets_dirty d JOIN samples s ON s.id=d.sample_id",
+            )?;
+            let mut facet = tx.prepare("INSERT OR IGNORE INTO sample_facets(sample_id,facet,value) VALUES(?1,?2,?3)")?;
+            let mut done = tx.prepare("INSERT OR REPLACE INTO sample_facets_done(sample_id, visible) VALUES(?1, ?2)")?;
+            let mut rows = read.query([])?;
+            while let Some(r) = rows.next()? {
+                let id: String = r.get(0)?;
+                let packs = [r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?];
+                let pack_names: Vec<&str> = packs.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+                // The pack title is also a tag; it is not a folder name.
+                let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&r.get::<_, String>(3)?)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|t| !packs.iter().any(|p| p.eq_ignore_ascii_case(t)))
+                    .collect();
+                let (name, folder, instrument, genre) = (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?);
+                let c = crate::sound_types::classify(&crate::sound_types::SoundInfo {
+                    name: &name, folder_path: &folder, tags: &tags, pack_names: &pack_names, instrument: &instrument, genre: &genre, pack_genre: "",
+                });
+                if let Some(i) = &c.instrument {
+                    facet.execute(params![id, "instrument", i])?;
+                }
+                for t in &c.types {
+                    facet.execute(params![id, "type", t])?;
+                }
+                for g in &c.genres {
+                    facet.execute(params![id, "genre", g])?;
+                }
+                done.execute(params![id, r.get::<_, bool>(9)?])?;
+                classified += 1;
+            }
+        }
+        tx.execute("DELETE FROM sample_facets_dirty", [])?;
+        tx.execute("INSERT INTO settings VALUES('sample_facets_generation','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1", [])?;
+        tx.commit()?;
+        Ok(classified)
+    }
+
+    /// The in-memory category index for this library, rebuilt only after the
+    /// classification changed (counting 21k sounds then takes about a millisecond).
+    fn facet_index(&self, db: &Connection) -> Result<std::sync::Arc<FacetIndex>> {
+        use rusqlite::OptionalExtension;
+        static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, (String, std::sync::Arc<FacetIndex>)>>> = std::sync::OnceLock::new();
+        let generation: String = db
+            .query_row("SELECT value FROM settings WHERE key='sample_facets_generation'", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some((g, index)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&self.db_path) {
+            if *g == generation {
+                return Ok(index.clone());
+            }
+        }
+        let index = std::sync::Arc::new(FacetIndex::load(db)?);
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(self.db_path.clone(), (generation, index.clone()));
+        Ok(index)
+    }
+
+    /// Splice-style facets for the current query, each counted over what the other
+    /// filters return: instruments with their sound types, genres, and the tag cloud.
+    ///
+    /// Tag-cloud rules: a chip must narrow the list (at least max(3, 0.5%) of the
+    /// results and at most 80%), never repeats the active instrument, and chips are
+    /// ranked by information value `n·ln(total/n)`. Active (included or excluded)
+    /// chips always come first so they can be turned off.
+    pub fn smart_facets(&self, query: &SearchQuery) -> Result<SmartFacets> {
+        let db = self.connect()?;
+        Self::ensure_facets(&db)?;
+        let index = self.facet_index(&db)?;
+        // Non-category filters (text, pack, BPM, key…) come from SQL only when set.
+        let (base, base_values) = Self::base_sql(query);
+        let allowed: Option<std::collections::HashSet<String>> = if base.len() > 1 {
+            let mut statement = db.prepare(&format!("SELECT s.id FROM samples s WHERE {}", base.join(" AND ")))?;
+            let ids = statement.query_map(params_from_iter(base_values.iter()), |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+            Some(ids)
+        } else {
+            None
+        };
+        let candidates: Vec<usize> = (0..index.ids.len())
+            .filter(|&i| index.visible[i] && allowed.as_ref().is_none_or(|a| a.contains(&index.ids[i])))
+            .collect();
+        let want = |facet: &str, name: &Option<String>| name.as_deref().filter(|v| !v.is_empty() && *v != "All").map(|v| index.value_id(facet, v));
+        let instrument_filter = want("instrument", &query.instrument);
+        let genre_filter = want("genre", &query.genre);
+        let mut include: Vec<Option<u16>> = query.types.iter().map(|t| index.value_id("type", t)).collect();
+        include.extend(query.tag.iter().filter(|t| crate::sound_types::is_type(t)).map(|t| index.value_id("type", t)));
+        let exclude: Vec<Option<u16>> = query.exclude_types.iter().map(|t| index.value_id("type", t)).collect();
+        // A filter value nobody has (None) matches nothing.
+        let passes = |i: usize, skip: Skip| -> bool {
+            (skip.instrument || instrument_filter.is_none_or(|v| v.is_some() && index.instrument[i] == v))
+                && (skip.genre || genre_filter.is_none_or(|v| v.is_some_and(|v| index.genres[i].contains(&v))))
+                && (skip.types
+                    || (include.iter().all(|v| v.is_some_and(|v| index.types[i].contains(&v)))
+                        && exclude.iter().all(|v| v.is_none_or(|v| !index.types[i].contains(&v)))))
+        };
+        let mut instrument_counts: HashMap<u16, u64> = HashMap::new();
+        let mut parent_type_counts: HashMap<u16, u64> = HashMap::new();
+        let mut genre_counts: HashMap<u16, u64> = HashMap::new();
+        let mut chip_counts: HashMap<u16, u64> = HashMap::new();
+        let mut total = 0u64;
+        let by_parent = Skip { instrument: true, types: true, genre: false };
+        for &i in &candidates {
+            if passes(i, by_parent) {
+                if let Some(v) = index.instrument[i] {
+                    *instrument_counts.entry(v).or_default() += 1;
+                }
+                for &t in &index.types[i] {
+                    *parent_type_counts.entry(t).or_default() += 1;
+                }
+            }
+            if passes(i, Skip { genre: true, ..Skip::default() }) {
+                for &g in &index.genres[i] {
+                    *genre_counts.entry(g).or_default() += 1;
+                }
+            }
+            if passes(i, Skip { types: true, ..Skip::default() }) {
+                total += 1;
+                for &t in &index.types[i] {
+                    *chip_counts.entry(t).or_default() += 1;
+                }
+            }
+        }
+        let named = |m: HashMap<u16, u64>| -> Vec<(String, u64)> { m.into_iter().map(|(k, n)| (index.values[k as usize].clone(), n)).collect() };
+        let all_types = named(parent_type_counts);
+        let mut instruments: Vec<InstrumentFacet> = named(instrument_counts)
+            .into_iter()
+            .map(|(value, count)| {
+                let mut types: Vec<FacetValue> = all_types
+                    .iter()
+                    .filter(|(t, _)| crate::sound_types::parent_of(t).is_some_and(|p| p.eq_ignore_ascii_case(&value)))
+                    .map(|(t, n)| FacetValue { value: t.clone(), count: *n })
+                    .collect();
+                types.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+                InstrumentFacet { value, count, types }
+            })
+            .collect();
+        instruments.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+        let mut genres: Vec<FacetValue> = named(genre_counts).into_iter().map(|(value, count)| FacetValue { value, count }).collect();
+        genres.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+        let chip_counts = named(chip_counts);
+        let instrument = query.instrument.as_deref().unwrap_or("").to_lowercase();
+        let active: Vec<(String, &'static str)> = query
+            .types
+            .iter()
+            .map(|t| (t.to_lowercase(), "include"))
+            .chain(query.exclude_types.iter().map(|t| (t.to_lowercase(), "exclude")))
+            .chain(query.tag.iter().filter(|t| crate::sound_types::is_type(t)).map(|t| (t.to_lowercase(), "include")))
+            .collect();
+        let minimum = 3u64.max(total / 200);
+        let mut ranked: Vec<(f64, Chip)> = chip_counts
+            .into_iter()
+            .filter_map(|(value, count)| {
+                let state = active.iter().find(|(t, _)| *t == value).map(|(_, s)| *s);
+                let same_as_instrument = value == instrument || (instrument == "keys" && value == "piano") || instrument.trim_end_matches('s') == value;
+                let narrows = count >= minimum && count * 5 <= total * 4;
+                if state.is_none() && (!narrows || same_as_instrument) {
+                    return None;
+                }
+                let score = if state.is_some() { f64::INFINITY } else { count as f64 * (total as f64 / count as f64).ln() };
+                Some((score, Chip { value, count, state: state.unwrap_or("") }))
+            })
+            .collect();
+        // Excluded chips have no matches among the results; still show them.
+        for (value, state) in &active {
+            if !ranked.iter().any(|(_, c)| &c.value == value) {
+                ranked.push((f64::INFINITY, Chip { value: value.clone(), count: 0, state }));
+            }
+        }
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.value.cmp(&b.1.value)));
+        let chips = ranked.into_iter().take(12).map(|(_, c)| c).collect();
+        Ok(SmartFacets { total, instruments, genres, chips })
+    }
+
+    pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
+        let db = self.connect()?;
+        Self::ensure_facets(&db)?;
+        let (conditions, values) = Self::filter_sql(query, Skip::default());
+        let mut values = values;
         let where_sql = conditions.join(" AND ");
         let text_only = conditions.len() == 2 && !query.text.trim().is_empty();
         let total: u64 = if text_only {
