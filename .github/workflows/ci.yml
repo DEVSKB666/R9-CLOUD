@@ -47,7 +47,8 @@ jobs:
       - run: npm run build
       - run: cargo test -p samplevault -p samplevault-library --locked
       - name: Build Windows installer (unsigned, not published)
-        run: npx tauri build --bundles nsis
+        # CI build only: no updater signature (the signing key lives with releases).
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.ci.conf.json
         env:
           SAMPLEVAULT_API_URL: https://samplevault-api.r9clubradio.com
       - uses: actions/upload-artifact@v4
