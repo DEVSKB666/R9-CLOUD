@@ -17,6 +17,7 @@ symphonia = { version = "0.5", features = ["all"] }
 hound = "3.5"
 rustfft = "6"
 rubato = "0.16"
+libloading = "0.8"
 signalsmith-stretch = "0.1.3"
 fs2 = "0.4"
 walkdir = "2"

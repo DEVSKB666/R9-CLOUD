@@ -5,6 +5,7 @@ pub mod derive;
 pub mod stream_decode;
 pub mod audio;
 pub mod stems;
+pub mod stems_torch;
 pub mod demo;
 pub mod daw;
 pub mod library;
