@@ -74,13 +74,27 @@ pub async fn detail(State(s): State<AppState>, Path(slug): Path<String>) -> ApiR
     let mut characters = serde_json::Map::new();
     let mut kinds = serde_json::Map::new();
     let mut fallback = Vec::new();
+    // DNA comes from the linked packs; pages defined only by reference sounds use those.
+    let references: Vec<String> = serde_json::from_value(page["referenceIds"].clone()).unwrap_or_default();
+    let mut rows = Vec::new();
     for pack in packs.iter().take(50) {
-        for r in sqlx::query("SELECT x.id,x.instrument,f.kind,f.character FROM samples x
+        rows.extend(sqlx::query("SELECT x.id,x.instrument,f.kind,f.character FROM samples x
             LEFT JOIN sound_features f ON f.sample_id=x.id WHERE x.pack_id=$1 AND x.status='published' LIMIT 2000")
             .bind(pack)
             .fetch_all(&s.db)
-            .await?
-        {
+            .await?);
+    }
+    if packs.is_empty() {
+        for id in references.iter().take(12) {
+            rows.extend(sqlx::query("SELECT x.id,x.instrument,f.kind,f.character FROM samples x
+                LEFT JOIN sound_features f ON f.sample_id=x.id WHERE x.id=$1 AND x.status='published'")
+                .bind(id)
+                .fetch_all(&s.db)
+                .await?);
+        }
+    }
+    {
+        for r in rows {
             let bump = |map: &mut serde_json::Map<String, Value>, key: String| {
                 let n = map.get(&key).and_then(Value::as_i64).unwrap_or(0) + 1;
                 map.insert(key, json!(n));
@@ -384,6 +398,21 @@ mod tests {
         let page = detail(State(s.clone()), Path("x-official".into())).await.unwrap().0;
         assert_eq!(page["images"], json!(["https://preview.example/a.jpg"]));
         assert_eq!(page["referenceIds"], json!(["s1"]));
+    }
+
+    #[tokio::test]
+    async fn pages_without_packs_take_their_dna_from_the_reference_sounds() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES('p','p','published',0)").execute(&s.db).await.unwrap();
+        for (id, instrument) in [("r1", "Piano"), ("r2", "Piano"), ("r3", "Guitar")] {
+            sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,created_at,instrument) VALUES($1,'p',$1,$1,1,'published',0,$2)")
+                .bind(id).bind(instrument).execute(&s.db).await.unwrap();
+        }
+        let mut i = input("official", "", true);
+        i.reference_ids = vec!["r1".into(), "r2".into(), "r3".into()];
+        let _ = upsert(State(s.clone()), owner(), Path("ref-only".into()), Json(i)).await.unwrap();
+        let page = detail(State(s), Path("ref-only".into())).await.unwrap().0;
+        assert_eq!(page["dna"]["instruments"], json!({"Piano": 2, "Guitar": 1}));
     }
 
     #[tokio::test]
