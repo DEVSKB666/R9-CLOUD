@@ -1,0 +1,248 @@
+/* R9CLOUD intro ---------------------------------------------------------- */
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  background: #0d0426;
+  color: #fff;
+  cursor: pointer;
+  perspective: 1400px;
+  isolation: isolate;
+  user-select: none;
+}
+.intro-warp { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; }
+.intro-backdrop {
+  position: absolute;
+  inset: -8%;
+  z-index: 1;
+  background-size: cover;
+  background-position: center;
+  filter: blur(46px) saturate(1.6);
+  will-change: transform, opacity;
+}
+.intro::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 60% at 50% 50%, transparent 40%, rgba(2, 1, 8, 0.85) 100%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px);
+}
+
+/* Scene 1: logo ---------------------------------------------------------- */
+.intro-logo-scene { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 28px; }
+.intro-logo-wrap { position: relative; width: min(74vw, 980px); aspect-ratio: 1600 / 538; }
+.intro-logo, .intro-logo-ghost { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.intro-logo {
+  clip-path: polygon(0 0, 0 0, -20% 100%, -20% 100%);
+  animation:
+    intro-reveal 0.9s cubic-bezier(0.7, 0, 0.2, 1) 0.35s forwards,
+    intro-pop 1.6s ease-out 1.15s both;
+}
+@keyframes intro-reveal { to { clip-path: polygon(0 0, 120% 0, 100% 100%, -20% 100%); } }
+@keyframes intro-pop { 0% { transform: scale(1); } 18% { transform: scale(1.035); } 100% { transform: scale(1); } }
+.intro-logo-glow {
+  position: absolute; inset: -6%; width: 112%; height: 112%; object-fit: contain;
+  filter: blur(22px) brightness(1.5) saturate(1.4);
+  opacity: 0; will-change: opacity, transform;
+  animation: intro-glow 1.8s ease-out 1.1s forwards;
+}
+@keyframes intro-glow { 0% { opacity: 0; transform: scale(0.96); } 15% { opacity: 1; transform: scale(1.06); } 100% { opacity: 0.55; transform: scale(1); } }
+}
+.intro-logo-ghost { opacity: 0; will-change: transform, opacity; }
+.intro-logo-ghost.is-red { filter: sepia(1) saturate(9) hue-rotate(-40deg); animation: intro-glitch-r 0.5s steps(2, end) 1.05s both; }
+.intro-logo-ghost.is-cyan { filter: sepia(1) saturate(9) hue-rotate(150deg); animation: intro-glitch-c 0.5s steps(2, end) 1.05s both; }
+@keyframes intro-glitch-r {
+  0% { opacity: 0.9; transform: translate(-14px, 3px); clip-path: inset(10% 0 60% 0); }
+  25% { opacity: 0.9; transform: translate(10px, -4px); clip-path: inset(55% 0 12% 0); }
+  50% { opacity: 0.8; transform: translate(-6px, 2px); clip-path: inset(30% 0 35% 0); }
+  75% { opacity: 0.6; transform: translate(4px, 0); clip-path: inset(70% 0 5% 0); }
+  100% { opacity: 0; transform: none; clip-path: inset(0); }
+}
+@keyframes intro-glitch-c {
+  0% { opacity: 0.9; transform: translate(14px, -3px); clip-path: inset(62% 0 8% 0); }
+  25% { opacity: 0.9; transform: translate(-10px, 4px); clip-path: inset(8% 0 64% 0); }
+  50% { opacity: 0.8; transform: translate(7px, -2px); clip-path: inset(40% 0 30% 0); }
+  75% { opacity: 0.6; transform: translate(-3px, 0); clip-path: inset(15% 0 60% 0); }
+  100% { opacity: 0; transform: none; clip-path: inset(0); }
+}
+.intro-logo-sweep {
+  position: absolute;
+  inset: 0;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  overflow: hidden;
+}
+.intro-logo-sweep::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.75), transparent);
+  transform: translateX(-120%); will-change: transform;
+  animation: intro-sweep 1.1s ease-in-out 1.55s both;
+}
+@keyframes intro-sweep { from { transform: translateX(-120%); } to { transform: translateX(260%); } }
+.intro-shockwave {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40vmin;
+  height: 40vmin;
+  margin: -20vmin 0 0 -20vmin;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 200, 120, 0.9);
+  box-shadow: 0 0 40px rgba(255, 140, 60, 0.6), inset 0 0 40px rgba(61, 216, 255, 0.4);
+  opacity: 0;
+  animation: intro-shock 1.4s cubic-bezier(0.1, 0.7, 0.2, 1) 1.1s forwards;
+}
+.intro-shockwave.is-late { border-color: rgba(61, 216, 255, 0.8); animation-delay: 1.3s; }
+@keyframes intro-shock { 0% { opacity: 0.95; transform: scale(0.2); } 100% { opacity: 0; transform: scale(4.2); } }
+.intro-presents { margin: 0; font-size: clamp(11px, 1.3vw, 15px); font-weight: 600; text-transform: uppercase; color: rgba(255, 255, 255, 0.72); }
+
+/* Scene 2: members ------------------------------------------------------ */
+.intro-stage { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; transform-style: preserve-3d; }
+.intro-card {
+  position: absolute;
+  margin: 0;
+  width: min(46vmin, 440px);
+  aspect-ratio: 1;
+  border-radius: 28px;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  background: #0b0918;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  will-change: transform, opacity;
+}
+.intro-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.intro-card-shade { position: absolute; inset: 0; background: #07031a; pointer-events: none; }
+.intro-card.is-current {
+  box-shadow:
+    0 0 0 2px var(--card-accent),
+    0 0 60px color-mix(in srgb, var(--card-accent) 70%, transparent),
+    0 0 140px color-mix(in srgb, var(--card-glow) 35%, transparent),
+    0 40px 100px rgba(0, 0, 0, 0.7);
+}
+.intro-card.is-current::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.35) 45%, transparent 60%);
+  background-size: 250% 100%;
+  animation: intro-sheen 1.3s ease-in-out 0.2s both;
+  pointer-events: none;
+}
+@keyframes intro-sheen { from { background-position: 120% 0; } to { background-position: -30% 0; } }
+.intro-card figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 10px 8px;
+  text-align: center;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  font-size: clamp(14px, 2.4vmin, 22px);
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent);
+}
+.intro-name {
+  position: absolute;
+  bottom: clamp(48px, 9vh, 110px);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  z-index: 20;
+  text-shadow: 0 4px 30px rgba(0, 0, 0, 0.8);
+}
+.intro-name small { font-size: 12px; letter-spacing: 0.5em; color: color-mix(in srgb, var(--accent) 70%, #fff); }
+.intro-name strong { font-size: clamp(30px, 6vmin, 64px); font-weight: 900; letter-spacing: 0.06em; font-family: var(--font-display, inherit); white-space: pre; }
+.intro-name i { width: 100%; height: 3px; border-radius: 3px; transform-origin: left; background: linear-gradient(90deg, transparent, var(--accent), #fff, var(--accent), transparent); box-shadow: 0 0 18px var(--accent); }
+.intro-wipe {
+  position: absolute;
+  inset: -20% auto -20% -40%;
+  width: 22%;
+  z-index: 15;
+  transform: skewX(-18deg);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 60%, #fff), #fff, transparent);
+  opacity: 0.6;
+  animation: intro-wipe 0.6s cubic-bezier(0.6, 0, 0.3, 1) both;
+  pointer-events: none;
+}
+@keyframes intro-wipe { from { left: -40%; } to { left: 130%; } }
+.intro-logo-small { position: absolute; top: 15vh; width: min(52vw, 560px); z-index: 20; }
+.intro-flash { position: absolute; inset: 0; z-index: 30; background: radial-gradient(circle at 50% 55%, #fff, rgba(255, 255, 255, 0) 70%); animation: intro-flash 0.9s ease-out 0.45s both; pointer-events: none; }
+@keyframes intro-flash { 0% { opacity: 0; } 15% { opacity: 0.85; } 100% { opacity: 0; } }
+
+/* Controls -------------------------------------------------------------- */
+.intro-dots { position: absolute; left: 50%; bottom: 24px; translate: -50% 0; display: flex; gap: 8px; z-index: 40; }
+.intro-dots i { width: 22px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.18); transition: background-color 300ms ease, box-shadow 300ms ease; }
+.intro-dots i.is-on { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+.intro-skip {
+  position: absolute;
+  right: 24px;
+  bottom: 18px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.35);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13px;
+  background: rgba(10, 4, 24, 0.72);
+  cursor: pointer;
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+.intro-skip:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.4); }
+
+/* Calm mode: no flashes, glitch or zoom. */
+.intro.is-calm .intro-logo { clip-path: none; animation: intro-fade 0.5s ease-out both; }
+@keyframes intro-fade { from { opacity: 0; } to { opacity: 1; } }
+
+@media (max-width: 620px) {
+  .intro-card { width: 62vmin; border-radius: 20px; }
+  .intro-logo-small { top: 18vh; }
+}
+
+/* Retro beach background ------------------------------------------------- */
+.retro-beach { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+.retro-beach canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.intro-warp { z-index: 3; }
+.palm { position: absolute; bottom: 6%; height: min(78vh, 720px); width: auto; }
+.palm-left { left: -3vw; transform-origin: 55% 100%; }
+.palm-right { right: -3vw; transform: scaleX(-1); transform-origin: 45% 100%; height: min(64vh, 600px); }
+.palm-fronds { transform-box: fill-box; transform-origin: 40% 70%; animation: palm-sway 5.5s ease-in-out infinite; }
+.palm-right .palm-fronds { animation-duration: 6.4s; animation-delay: -1.2s; }
+@keyframes palm-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(4deg); } }
+.intro.is-calm .palm-fronds { animation: none; }
+/* Readability over the bright sunset. */
+.intro-name, .intro-presents { text-shadow: 0 2px 6px rgba(20, 0, 30, 0.9), 0 6px 30px rgba(20, 0, 30, 0.8); }
+.intro-logo-scene { background: radial-gradient(50% 40% at 50% 50%, rgba(10, 3, 30, 0.55), transparent 75%); }
+
+.intro-sound {
+  position: absolute;
+  right: 24px;
+  top: 18px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 12px;
+  background: rgba(10, 4, 24, 0.72);
+  cursor: pointer;
+}
+.intro-sound.is-blocked { padding-inline: 12px; border-color: rgba(255, 200, 100, 0.7); animation: sound-hint 1.6s ease-in-out infinite; }
+@keyframes sound-hint { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 178, 63, 0.5); } 50% { box-shadow: 0 0 0 8px rgba(255, 178, 63, 0); } }
+
+.retro-beach canvas { image-rendering: auto; }
+.beach-tint { position: absolute; inset: 0; opacity: 0.22; transition: background-color 900ms ease; pointer-events: none; }
+.palm-fronds { will-change: transform; }
