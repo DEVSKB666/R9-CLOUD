@@ -954,3 +954,25 @@ h1, h2, h3,
 .tag-chip.is-exclude button { color: #ff8c9b; text-decoration: line-through; }
 @media (max-width: 760px) { .tag-cloud { display: flex !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .tag-chip { flex: none; } }
 .pack-genre-missing { color: var(--warning, #ffb23f); }
+
+/* ---- New R9CLOUD logo in the sidebar ---- */
+.brand.brand-logo { display: grid; gap: 4px; justify-items: start; padding-bottom: 18px; position: relative; overflow: hidden; }
+.brand-wordmark { width: min(100%, 178px); height: auto; filter: drop-shadow(0 4px 14px #ff7a3c33); }
+.brand-r9 { display: none; width: 40px; height: auto; }
+.brand.brand-logo small { color: var(--dim); font-size: 11px; padding-left: 4px; }
+.brand.brand-logo::after {
+  content: ""; position: absolute; inset: 0 auto 14px -60%; width: 40%;
+  background: linear-gradient(105deg, transparent, #ffffff40, transparent); transform: skewX(-18deg);
+  opacity: 0; pointer-events: none;
+}
+.brand.brand-logo:hover::after { animation: brand-shine 0.9s ease-out; }
+@keyframes brand-shine { from { left: -60%; opacity: 1; } to { left: 120%; opacity: 1; } }
+.app[data-sidebar-collapsed="true"] .brand-wordmark,
+.app[data-sidebar-collapsed="true"] .brand.brand-logo small { display: none; }
+.app[data-sidebar-collapsed="true"] .brand-r9 { display: block; }
+@media (prefers-reduced-motion: reduce) { .brand.brand-logo:hover::after { animation: none; } }
+
+/* ---- New logo on the launch screen ---- */
+.launch-logo { width: min(80vw, 420px); margin: 0 auto 6px; animation: launch-logo-in 0.6s ease-out both; }
+.launch-logo img { width: 100%; height: auto; filter: drop-shadow(0 0 26px #ff7a3c55) drop-shadow(0 0 60px #3dd8ff22); }
+@keyframes launch-logo-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }

@@ -977,5 +977,11 @@
   "Exclude": "ตัดออก",
   "No genres detected for these sounds yet": "ยังตรวจไม่พบแนวเพลงของเสียงชุดนี้",
   "Strings": "เครื่องสาย",
-  "Brass": "เครื่องเป่า"
+  "Brass": "เครื่องเป่า",
+  "Skip": "ข้าม",
+  "R9CLUB presents": "R9CLUB presents",
+  "R9CLUB intro": "อินโทร R9CLUB",
+  "Turn sound on": "เปิดเสียง",
+  "Mute": "ปิดเสียง",
+  "Tap for sound": "แตะเพื่อเปิดเสียง"
 }

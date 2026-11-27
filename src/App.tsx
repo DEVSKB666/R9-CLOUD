@@ -32,7 +32,7 @@ import { controlPlayback, usePlayback } from "./hooks/playback";
 import { useEffects } from "./motion/EffectsProvider";
 const Aurora = lazy(() => import("./components/reactbits/Aurora"));
 import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "./components/reactbits";
-import { LogoMark } from "./components/art";
+import { brand } from "./components/launch/members";
 // Settings, the Owner console and sign-in load on demand so the library opens fast.
 const SettingsPage = lazy(() => import("./Pages").then((m) => ({ default: m.SettingsPage })));
 const OwnerPage = lazy(() => import("./Pages").then((m) => ({ default: m.OwnerPage })));
@@ -492,13 +492,10 @@ function Sidebar({
 }) {
   return (
     <div className="sidebar-content">
-      <div className="brand">
-        <span className="brand-mark">
-          <LogoMark size={24} />
-        </span>
-        <span>
-          R9-CLOUD<small>{t("A space for your sound")}</small>
-        </span>
+      <div className="brand brand-logo">
+        <img className="brand-wordmark" src={brand.logo} alt="R9-CLOUD" draggable={false} />
+        <img className="brand-r9" src={brand.mark} alt="R9-CLOUD" draggable={false} />
+        <small>{t("A space for your sound")}</small>
       </div>
       <div className="sidebar-section-label">{t("Library")}</div>
       <nav className="primary-nav" aria-label={t("Your library")}>
