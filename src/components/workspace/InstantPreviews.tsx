@@ -1,3 +1,4 @@
+import { readCached } from "../../remoteCache";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Zap } from "lucide-react";
 import { remote, errorMessage, isUiPreview, bytes } from "../../api";
@@ -26,7 +27,7 @@ function eta(minutes: number | null) {
 
 /** Owner view of the lossless instant-preview pipeline (conversion progress + server version). */
 export function InstantPreviews() {
-  const [status, setStatus] = useState<DeriveStatus | null>(null);
+  const [status, setStatus] = useState<DeriveStatus | null>(() => readCached<DeriveStatus>("/v1/admin/derive")?.data ?? null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {

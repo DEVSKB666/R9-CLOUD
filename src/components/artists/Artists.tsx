@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ExternalLink, Pause, Play, Sparkles } from "lucide-react";
 import { motion } from "motion/react";
 import { call, remote } from "../../api";
+import { readCached } from "../../remoteCache";
 import { t } from "../../i18n";
 import { usePlayback } from "../../hooks/playback";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -50,13 +51,14 @@ function levelsOf(sample: Sample | undefined): number[] {
 }
 
 export function ArtistsPage({ w }: { w: Workspace }) {
-  const [artists, setArtists] = useState<Artist[] | null>(null);
+  // Last known list first (instant), refreshed in the background.
+  const [artists, setArtists] = useState<Artist[] | null>(() => readCached<{ artists: Artist[] }>("/v1/artists")?.data.artists ?? null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     remote<{ artists: Artist[] }>("GET", "/v1/artists")
       .then((r) => setArtists(r.artists))
-      .catch(() => { setArtists([]); setError(true); });
+      .catch(() => { setArtists((a) => a ?? []); setError(true); });
   }, []);
   if (open) return <ArtistPage slug={open} w={w} onBack={() => setOpen(null)} />;
   return (
@@ -114,13 +116,12 @@ export function ArtistsPage({ w }: { w: Workspace }) {
 }
 
 function ArtistPage({ slug, w, onBack }: { slug: string; w: Workspace; onBack: () => void }) {
-  const [artist, setArtist] = useState<Artist | null>(null);
+  const [artist, setArtist] = useState<Artist | null>(() => readCached<Artist>(`/v1/artists/${slug}`)?.data ?? null);
   const [signature, setSignature] = useState<Sample[]>([]);
-  const [matching, setMatching] = useState<MatchedPack[]>([]);
+  const [matching, setMatching] = useState<MatchedPack[]>(() => readCached<{ packs: MatchedPack[] }>(`/v1/artists/${slug}/matching-packs`)?.data.packs ?? []);
   const playback = usePlayback();
   useEffect(() => {
     let active = true;
-    setMatching([]);
     remote<{ packs: MatchedPack[] }>("GET", `/v1/artists/${slug}/matching-packs`)
       .then((r) => active && setMatching(Array.isArray(r?.packs) ? r.packs : []))
       .catch(() => {});
@@ -135,7 +136,7 @@ function ArtistPage({ slug, w, onBack }: { slug: string; w: Workspace; onBack: (
         const sounds = await call<Sample[]>("samples_by_ids", { ids: a.signatureIds }).catch(() => []);
         if (active) setSignature(sounds);
       })
-      .catch(() => active && setArtist(null));
+      .catch(() => active && setArtist((a) => a));
     return () => { active = false; };
   }, [slug]);
   const playingSignature = signature.find((s) => s.id === playback.sampleId);

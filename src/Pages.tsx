@@ -1,3 +1,4 @@
+import { readCached } from "./remoteCache";
 import { SourceImportProgress } from "./components/workspace/SourceImportProgress";
 import { MediaDashboard } from "./components/workspace/MediaDashboard";
 import { PackManagement } from "./components/workspace/PackManagement";
@@ -629,9 +630,10 @@ export function OwnerPage({
   onSignIn: () => void;
 }) {
   const [tab, setTab] = useState("sources"),
-    [data, setData] = useState<SourceData | null>(null),
-    [customers, setCustomers] = useState<Customer[]>([]),
-    [audit, setAudit] = useState<Audit[]>([]),
+    // Last known admin data first (instant), refreshed in the background.
+    [data, setData] = useState<SourceData | null>(() => readCached<SourceData>("/v1/admin/sources")?.data ?? null),
+    [customers, setCustomers] = useState<Customer[]>(() => readCached<{ users: Customer[] }>("/v1/admin/users")?.data.users ?? []),
+    [audit, setAudit] = useState<Audit[]>(() => readCached<{ events: Audit[] }>("/v1/admin/audit")?.data.events ?? []),
     [folder, setFolder] = useState(""),
     [name, setName] = useState(""),
     [rights, setRights] = useState(false),

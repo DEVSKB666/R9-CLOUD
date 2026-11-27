@@ -1,3 +1,4 @@
+import { readCached } from "../../remoteCache";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Cloud, FileArchive, FolderSearch, ListChecks, LoaderCircle, LockKeyhole, Pause, RefreshCw, WifiOff } from "lucide-react";
 import { errorMessage, isUiPreview, remote } from "../../api";
@@ -36,7 +37,7 @@ export function ImportProgressView({snapshot,error,receivedAt=0,stale=false,refr
  </section>;
 }
 export function SourceImportProgress(){
- const [snapshot,setSnapshot]=useState<ImportSnapshot|null>(null),[error,setError]=useState(""),[receivedAt,setReceivedAt]=useState(0),[now,setNow]=useState(Date.now());
+ const [snapshot,setSnapshot]=useState<ImportSnapshot|null>(()=>readCached<ImportSnapshot>("/v1/admin/sources/progress")?.data??null),[error,setError]=useState(""),[receivedAt,setReceivedAt]=useState(0),[now,setNow]=useState(Date.now());
  const mounted=useRef(false),inFlight=useRef(false),revision=useRef(0),failures=useRef(0),hasSnapshot=useRef(false);
  const load=useCallback(async()=>{
   if(inFlight.current||document.visibilityState==="hidden")return;
@@ -55,7 +56,7 @@ export function SourceImportProgress(){
   void poll();document.addEventListener("visibilitychange",visible);
   return()=>{active=false;mounted.current=false;revision.current++;clearTimeout(timer);clearInterval(freshness);document.removeEventListener("visibilitychange",visible);};
  },[load]);
- const [worker,setWorker]=useState<WorkerStatus|null>(null);
+ const [worker,setWorker]=useState<WorkerStatus|null>(()=>readCached<WorkerStatus>("/v1/admin/import-worker")?.data??null);
  useEffect(()=>{
   let disposed=false;
   let timer:ReturnType<typeof setTimeout>;

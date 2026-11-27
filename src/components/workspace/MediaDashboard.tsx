@@ -1,3 +1,4 @@
+import { readCached } from "../../remoteCache";
 import { useCallback, useEffect, useState } from "react";
 import { Activity, RefreshCw, Radio, Cloud } from "lucide-react";
 import { remote,errorMessage,isUiPreview } from "../../api";
@@ -5,9 +6,9 @@ import { Alert } from "./Alert";
 import { InstantPreviews } from "./InstantPreviews";
 type StreamStatus={enabled?:boolean;serviceState?:string;service?:{activeRanges?:number;queuedRanges?:number;upstreamBytes?:number;cache?:{bytes?:number;limitBytes?:number;state?:string}}};
 export function MediaDashboard(){
- const [stream,setStream]=useState<StreamStatus>({});
- const [data,setData]=useState<{mode?:string;analysis?:{state:string;count:number}[];jobs?:{state:string;count:number}[]}>({}),[pending,setPending]=useState<number|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
- const [waveforms, setWaveforms] = useState<{ready:number;queued:number;running:number;retry:number;failed:number}|null>(null);
+ const [stream,setStream]=useState<StreamStatus>(()=>readCached<StreamStatus>("/v1/admin/full-stream")?.data??{});
+ const [data,setData]=useState<{mode?:string;analysis?:{state:string;count:number}[];jobs?:{state:string;count:number}[]}>(()=>readCached<{mode?:string;analysis?:{state:string;count:number}[];jobs?:{state:string;count:number}[]}>("/v1/admin/media-worker")?.data??{}),[pending,setPending]=useState<number|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const [waveforms, setWaveforms] = useState<{ready:number;queued:number;running:number;retry:number;failed:number}|null>(() => readCached<{ready:number;queued:number;running:number;retry:number;failed:number}>("/v1/admin/waveforms")?.data ?? null);
  const load=useCallback(async()=>{try{const [d,t,listen,waves]=await Promise.all([remote<typeof data>("GET","/v1/admin/media-worker"),remote<{pending:number}>("GET","/v1/admin/taxonomy"),remote<StreamStatus>("GET","/v1/admin/full-stream").catch(()=>({serviceState:"unavailable"})),remote<NonNullable<typeof waveforms>>("GET","/v1/admin/waveforms").catch(()=>null)]);setStream(listen);setWaveforms(waves);setData(d);setPending(t.pending);setError("");}catch(e){setError(errorMessage(e));}},[]);
  useEffect(()=>{void load();const timer=setInterval(()=>void load(),5000);return()=>clearInterval(timer);},[load]);
  async function run(path:string){setBusy(true);try{await remote("POST",path,{});await load();}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}

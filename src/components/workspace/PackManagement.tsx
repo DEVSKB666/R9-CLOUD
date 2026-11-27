@@ -1,3 +1,4 @@
+import { readCached } from "../../remoteCache";
 import { Sheet } from "./Primitives";
 import { PackArt } from "../../Waveform";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -31,7 +32,7 @@ function ConfirmModal({pending,phase,progress,result,onCancel,onConfirm,onDone}:
  </Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 export function PackManagement(){
- const [loading,setLoading]=useState(true),[packs,setPacks]=useState<Pack[]>([]),[text,setText]=useState(""),[filter,setFilter]=useState(""),[edit,setEdit]=useState<Pack|null>(null),[pending,setPending]=useState<Pending|null>(null),[phase,setPhase]=useState<Phase>("idle"),[progress,setProgress]=useState<Progress>({done:0,total:0,label:""}),[result,setResult]=useState<Result|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string[]>([]);
+ const [loading,setLoading]=useState(()=>!readCached("/v1/admin/pack-management")),[packs,setPacks]=useState<Pack[]>(()=>readCached<{packs:Pack[]}>("/v1/admin/pack-management")?.data.packs??[]),[text,setText]=useState(""),[filter,setFilter]=useState(""),[edit,setEdit]=useState<Pack|null>(null),[pending,setPending]=useState<Pending|null>(null),[phase,setPhase]=useState<Phase>("idle"),[progress,setProgress]=useState<Progress>({done:0,total:0,label:""}),[result,setResult]=useState<Result|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string[]>([]);
  const busyRef=useRef(false),closeTimer=useRef<number|undefined>(undefined);
  const load=useCallback(async():Promise<Pack[]|null>=>{try{const d=await remote<{packs:Pack[]}>("GET","/v1/admin/pack-management");const list=d.packs??[];setPacks(list);if(!busyRef.current)setError("");return list;}catch(e){if(!busyRef.current)setError(errorMessage(e));return null;}finally{setLoading(false);}},[]);
  useEffect(()=>{void load();const timer=setInterval(()=>{if(!busyRef.current)void load();},5000);return()=>clearInterval(timer);},[load]);

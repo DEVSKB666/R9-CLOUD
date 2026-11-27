@@ -1,3 +1,4 @@
+import { readCached } from "../../remoteCache";
 import { useCallback, useEffect, useState } from "react";
 import { ImagePlus, RefreshCw, Search, LoaderCircle } from "lucide-react";
 import { remote, errorMessage, isUiPreview } from "../../api";
@@ -25,7 +26,7 @@ function sourceLink(value: string): string | undefined {
   }
 }
 export function CoverSearch(){
- const [data,setData]=useState<{configured:boolean;states:Record<string,number>;packs:Pack[]}>({configured:false,states:{},packs:[]}),[key,setKey]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[selected,setSelected]=useState<Pack|null>(null),[candidates,setCandidates]=useState<Candidate[]>([]);
+ const [data,setData]=useState<{configured:boolean;states:Record<string,number>;packs:Pack[]}>(()=>{const c=readCached<{configured:boolean;states?:Record<string,number>;packs?:Pack[]}>("/v1/admin/cover-search")?.data;return c?{...c,packs:c.packs??[],states:c.states??{}}:{configured:false,states:{},packs:[]};}),[key,setKey]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[selected,setSelected]=useState<Pack|null>(null),[candidates,setCandidates]=useState<Candidate[]>([]);
  const load=useCallback(async()=>{try{const d=await remote<typeof data>("GET","/v1/admin/cover-search");setData({...d,packs:d.packs??[],states:d.states??{}});}catch(e){setError(errorMessage(e));}},[]);
  useEffect(()=>{void load();const t=setInterval(()=>void load(),10000);return()=>clearInterval(t);},[load]);
  async function action(action:string,pack?:Pack,url?:string){setBusy(true);setError("");try{const result=await remote<{candidates?:Candidate[];url?:string}>("POST","/v1/admin/cover-search/jobs",{action,packId:pack?.id,imageUrl:url});if(action==="candidates"){setSelected(pack!);setCandidates(result.candidates??[]);}if(action==="preview")setCandidates(c=>c.map(i=>i.url===url?{...i,preview:result.url}:i));await load();}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}
