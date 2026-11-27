@@ -971,5 +971,11 @@
   "Photo added.": "เพิ่มรูปแล้ว",
   "Research notes (owner only, with sources)": "บันทึกข้อมูลศิลปิน (เห็นเฉพาะเจ้าของ พร้อมแหล่งอ้างอิง)",
   "closest": "ใกล้สไตล์ที่สุด",
-  "Ranked by how close the pack sounds to the reference sounds (audio analysis)": "จัดอันดับจากความใกล้เคียงของเสียงในแพ็กกับเสียงอ้างอิง (วิเคราะห์จากเสียงจริง)"
+  "Ranked by how close the pack sounds to the reference sounds (audio analysis)": "จัดอันดับจากความใกล้เคียงของเสียงในแพ็กกับเสียงอ้างอิง (วิเคราะห์จากเสียงจริง)",
+  "Sound types": "ประเภทเสียง",
+  "Click to include, ⌥-click to exclude": "คลิกเพื่อเลือก, ⌥-คลิกเพื่อตัดออก",
+  "Exclude": "ตัดออก",
+  "No genres detected for these sounds yet": "ยังตรวจไม่พบแนวเพลงของเสียงชุดนี้",
+  "Strings": "เครื่องสาย",
+  "Brass": "เครื่องเป่า"
 }
