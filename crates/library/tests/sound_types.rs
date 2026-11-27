@@ -173,3 +173,52 @@ fn facets_stay_fast_on_a_catalog_the_size_of_production() {
         assert!(search.as_millis() < 60, "search {search:?}");
     }
 }
+
+#[test]
+fn unrelated_updates_do_not_reclassify() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog()[..4]);
+    lib.smart_facets(&q(None, &[], &[])).unwrap();
+    let generation = || lib.connect().unwrap().query_row("SELECT value FROM settings WHERE key='sample_facets_generation'", [], |r| r.get::<_, String>(0)).unwrap();
+    let before = generation();
+    // A favourite (or waveform/cover) update touches the payload but not the categories.
+    lib.connect().unwrap().execute("UPDATE samples SET payload=json_set(payload,'$.favorite',1) WHERE id='s0'", []).unwrap();
+    lib.smart_facets(&q(None, &[], &[])).unwrap();
+    assert_eq!(generation(), before, "no reclassification, no index rebuild");
+    let packs = lib.pack_profiles().unwrap();
+    assert_eq!(packs["HIT KIT V3"].instrument.as_ref().unwrap().0, "Drums");
+}
+
+/// Regression: a library classified by an older build (done table without the
+/// newer columns) must rebuild on open, never show a nearly empty library.
+#[test]
+fn upgrading_an_older_classification_keeps_every_sound_visible() {
+    let temp = TempDir::new().unwrap();
+    {
+        let lib = library(&temp);
+        insert(&lib, 0, &catalog());
+        lib.smart_facets(&q(None, &[], &[])).unwrap();
+        // Simulate the previous schema: version stored, done table without columns.
+        let db = lib.connect().unwrap();
+        db.execute_batch("DROP TABLE sample_facets_done; CREATE TABLE sample_facets_done(sample_id TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID;").unwrap();
+    }
+    let lib = library(&temp); // reopen: migration runs
+    let all = lib.search(&q(None, &[], &[])).unwrap();
+    assert_eq!(all.total, catalog().len() as u64, "every sound still visible after the upgrade");
+    assert_eq!(lib.search(&q(None, &["kick"], &[])).unwrap().total, 14, "and classified again");
+}
+
+/// Sounds the classifier has not reached yet are still listed.
+#[test]
+fn unclassified_sounds_are_listed() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog()[..4]);
+    lib.search(&q(None, &[], &[])).unwrap();
+    // Remove the classification rows as if the classifier lagged behind.
+    lib.connect().unwrap().execute_batch("DELETE FROM sample_facets_done WHERE sample_id='s1';").unwrap();
+    let db_rows: u64 = lib.connect().unwrap().query_row("SELECT count(*) FROM samples", [], |r| r.get(0)).unwrap();
+    let listed = lib.search(&q(None, &[], &[])).unwrap().total;
+    assert_eq!(listed, db_rows);
+}
