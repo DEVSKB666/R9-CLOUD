@@ -1,0 +1,175 @@
+use rusqlite::params;
+use samplevault_library::{library::SmartFacets, *};
+use serde_json::json;
+use std::time::Instant;
+use tempfile::TempDir;
+
+fn library(temp: &TempDir) -> Library {
+    Library::open(LibraryConfig { data_dir: temp.path().join("data"), music_dir: temp.path().join("music"), min_free_bytes: 0 }).unwrap()
+}
+
+type Row = (&'static str, &'static str, &'static str, &'static str, &'static str);
+
+/// Insert catalog rows the way cloud sync does: tags = [instrument, pack, folders…].
+fn insert(lib: &Library, start: usize, rows: &[Row]) {
+    let db = lib.connect().unwrap();
+    let tx = db.unchecked_transaction().unwrap();
+    for (n, (name, instrument, pack, folder, kind)) in rows.iter().enumerate() {
+        let i = start + n;
+        let id = format!("s{i}");
+        let mut tags = vec![instrument.to_string(), pack.to_string()];
+        tags.extend(folder.split('/').filter(|f| !f.is_empty()).map(String::from));
+        let payload = json!({
+            "id": id, "name": name, "filename": format!("{name}.wav"), "pack": pack, "folderPath": folder,
+            "instrument": instrument, "genre": "Uncategorized", "kind": kind, "bpm": null, "key": null,
+            "duration": 1.0, "sampleRate": 44100, "channels": 2, "bytes": 1, "tags": tags, "waveform": [],
+            "features": [], "favorite": false, "source": "cloud", "localAvailable": false, "ready": false,
+            "color": "mint", "cloudState": "remote", "createdAt": i as i64,
+        });
+        tx.execute("INSERT INTO samples VALUES(?1,?2,?3,'','cloud',NULL,1,0)", params![id, format!("hash{i}"), payload.to_string()]).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+fn q(instrument: Option<&str>, types: &[&str], exclude: &[&str]) -> SearchQuery {
+    SearchQuery {
+        instrument: instrument.map(Into::into),
+        types: types.iter().map(|t| t.to_string()).collect(),
+        exclude_types: exclude.iter().map(|t| t.to_string()).collect(),
+        limit: Some(200),
+        ..Default::default()
+    }
+}
+
+fn catalog() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for i in 0..40 {
+        rows.push((["Kick 01", "Snare 02", "Open Hat 3", "Clap 4"][i % 4], "Drums", "HIT KIT V3", "HK Drums/One_Shots", "One-shot"));
+    }
+    for i in 0..20 {
+        rows.push((["Riser Long", "Impact Boom", "Sweep Up", "Foley Coin"][i % 4], "FX", "HIT KIT V3", "HK SFX", "One-shot"));
+    }
+    for i in 0..20 {
+        rows.push((["Lead Saw", "Pad Warm", "Arp Bright", "Pluck Short"][i % 4], "Synth", "Lonely Studios Horizons Melodic Dubstep Sample Pack", "Synth Loops", "Loop"));
+    }
+    // Filed under "Other" by the catalog.
+    for i in 0..8 {
+        rows.push((["KSHMR Kick 9", "KSHMR 808 Long"][i % 2], "Other", "Sounds of KSHMR", "", "One-shot"));
+    }
+    rows
+}
+
+fn chip_names(f: &SmartFacets) -> Vec<&str> {
+    f.chips.iter().map(|c| c.value.as_str()).collect()
+}
+
+#[test]
+fn chips_follow_the_current_filter_and_never_show_pack_or_folder_noise() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog());
+    let all = lib.smart_facets(&q(None, &[], &[])).unwrap();
+    assert!(!chip_names(&all).contains(&"guitar"), "{:?}", chip_names(&all));
+    let drums = lib.smart_facets(&q(Some("Drums"), &[], &[])).unwrap();
+    let names = chip_names(&drums);
+    for t in ["kick", "snare", "hi-hat", "clap"] {
+        assert!(names.contains(&t), "{t} in {names:?}");
+    }
+    assert!(!names.contains(&"riser"), "only what the Drums results contain");
+    // "HIT" in "HIT KIT V3" never counts as an impact: only the 5 "Impact Boom" sounds.
+    let fx = lib.smart_facets(&q(Some("FX"), &[], &[])).unwrap();
+    assert_eq!(fx.chips.iter().find(|c| c.value == "impact").unwrap().count, 5);
+}
+
+#[test]
+fn instruments_come_with_their_sound_types_and_other_sounds_are_recovered() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog());
+    let f = lib.smart_facets(&q(None, &[], &[])).unwrap();
+    let drums = f.instruments.iter().find(|i| i.value == "Drums").unwrap();
+    assert_eq!(drums.count, 44, "40 drums + 4 'Other' kicks recovered");
+    assert_eq!(drums.types.iter().find(|t| t.value == "kick").unwrap().count, 14);
+    let bass = f.instruments.iter().find(|i| i.value == "Bass").unwrap();
+    assert_eq!((bass.count, bass.types[0].value.as_str()), (4, "808"));
+    assert!(!f.instruments.iter().any(|i| i.value == "Other"));
+    // Picking Drums now finds the recovered KSHMR kicks too.
+    let kicks = lib.search(&q(Some("Drums"), &["kick"], &[])).unwrap();
+    assert_eq!(kicks.total, 14);
+    // Genre comes from the pack title when the catalog says Uncategorized.
+    assert_eq!(f.genres.iter().find(|g| g.value == "Melodic Dubstep").unwrap().count, 20);
+}
+
+#[test]
+fn include_exclude_and_legacy_tags() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog());
+    let kicks = lib.search(&q(None, &["kick"], &[])).unwrap();
+    assert_eq!(kicks.total, 14);
+    assert!(kicks.samples.iter().all(|s| s.name.contains("Kick")));
+    let no_kicks = lib.search(&q(Some("Drums"), &[], &["kick"])).unwrap();
+    assert_eq!(no_kicks.total, 30, "44 drums minus 14 kicks");
+    let f = lib.smart_facets(&q(Some("Drums"), &[], &["kick"])).unwrap();
+    assert_eq!((f.chips[0].value.as_str(), f.chips[0].state), ("kick", "exclude"), "active chips first");
+    // Saved filters from before: raw folder tag and the old single-type tag.
+    let raw = SearchQuery { tag: Some("HK SFX".into()), limit: Some(200), ..Default::default() };
+    assert_eq!(lib.search(&raw).unwrap().total, 20);
+    let legacy = SearchQuery { tag: Some("snare".into()), limit: Some(200), ..Default::default() };
+    assert_eq!(lib.search(&legacy).unwrap().total, 10);
+}
+
+#[test]
+fn chips_that_do_not_narrow_or_repeat_the_instrument_are_dropped() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    // 13 chords + 3 leads: "chord" is 13/16 = 81% of the results.
+    let mut rows: Vec<Row> = vec![("Guitar Chord 1", "Guitar", "Pack", "Guitar_Loops", "Loop"); 13];
+    rows.extend(vec![("Guitar Lead 2", "Guitar", "Pack", "Guitar_Loops", "Loop"); 3]);
+    insert(&lib, 0, &rows);
+    let f = lib.smart_facets(&q(Some("Guitar"), &[], &[])).unwrap();
+    assert_eq!(chip_names(&f), ["lead"]);
+}
+
+#[test]
+fn new_and_changed_sounds_are_classified_automatically() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &catalog()[..4]);
+    assert_eq!(lib.search(&q(None, &["snare"], &[])).unwrap().total, 1);
+    insert(&lib, 100, &[("Snare Late", "Drums", "P", "", "One-shot"), ("Riser New", "Other", "P", "", "One-shot")]);
+    assert_eq!(lib.search(&q(None, &["snare"], &[])).unwrap().total, 2, "new sound classified");
+    assert_eq!(lib.search(&q(Some("FX"), &["riser"], &[])).unwrap().total, 1, "new 'Other' riser filed under FX");
+    // A renamed sound is reclassified.
+    let db = lib.connect().unwrap();
+    db.execute("UPDATE samples SET payload=json_set(payload,'$.name','Clap Renamed') WHERE id='s100'", []).unwrap();
+    assert_eq!(lib.search(&q(None, &["snare"], &[])).unwrap().total, 1);
+    assert_eq!(lib.search(&q(None, &["clap"], &[])).unwrap().total, 2);
+}
+
+/// Speed on a catalog the size of production. Targets are for release builds;
+/// run `cargo test --release -p samplevault-library --test sound_types -- --nocapture`.
+#[test]
+fn facets_stay_fast_on_a_catalog_the_size_of_production() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    let base = catalog();
+    let rows: Vec<Row> = (0..21_000).map(|i| base[i % base.len()]).collect();
+    insert(&lib, 0, &rows);
+    let started = Instant::now();
+    lib.smart_facets(&q(None, &[], &[])).unwrap();
+    let first = started.elapsed();
+    let started = Instant::now();
+    let f = lib.smart_facets(&q(Some("Drums"), &[], &[])).unwrap();
+    let facets = started.elapsed();
+    let started = Instant::now();
+    let r = lib.search(&q(Some("Drums"), &["kick"], &[])).unwrap();
+    let search = started.elapsed();
+    println!("21k sounds: classify all {first:?}; facets {facets:?}; search Drums+kick {search:?} ({} results)", r.total);
+    assert!(!f.chips.is_empty());
+    if !cfg!(debug_assertions) {
+        assert!(first.as_millis() < 1500, "classification {first:?}");
+        assert!(facets.as_millis() < 60, "facets {facets:?}");
+        assert!(search.as_millis() < 60, "search {search:?}");
+    }
+}
