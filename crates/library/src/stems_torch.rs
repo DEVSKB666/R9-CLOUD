@@ -47,7 +47,8 @@ fn api(runtime_dir: &Path) -> Result<&'static Api> {
     if let Some((_, api)) = loaded.iter().find(|(p, _)| p == runtime_dir) {
         return Ok(api);
     }
-    let path = runtime_dir.join(library_file_name());
+    // LoadLibraryEx with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR needs an absolute path.
+    let path = std::path::absolute(runtime_dir.join(library_file_name()))?;
     ensure!(path.is_file(), "Stem separation runtime is not installed");
     let lib = open(&path)?;
     let lib: &'static libloading::Library = Box::leak(Box::new(lib));

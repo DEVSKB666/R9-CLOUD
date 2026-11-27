@@ -1,0 +1,140 @@
+# Builds the downloadable "stem separation" optional feature:
+#   - htdemucs.ts.pt  (Meta's open-source HTDemucs weights, traced to TorchScript)
+#   - runtime-<platform>.zip (libtorch + the r9stems shim) for each platform
+# and publishes them with stems-manifest.json to the R9-CLOUD-releases repo
+# under the tag the app downloads from (stems-v1).
+#
+# The model is exported with the oldest libtorch any runtime uses (2.2.2, the
+# last Intel-Mac build) so every runtime can load the same file.
+name: Stems runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to R9-CLOUD-releases (tag stems-v1)
+        type: boolean
+        default: false
+
+env:
+  LIBTORCH_NEW: "2.5.1"
+  LIBTORCH_INTEL_MAC: "2.2.2"
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Export HTDemucs
+        run: |
+          pip install "torch==${LIBTORCH_INTEL_MAC}" "torchaudio==${LIBTORCH_INTEL_MAC}" \
+            --index-url https://download.pytorch.org/whl/cpu
+          pip install "demucs==4.0.1" soundfile "numpy<2"
+          python tools/stems/export_htdemucs.py --out dist/htdemucs.ts.pt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: dist/htdemucs.ts.pt
+
+  runtime:
+    needs: model
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-aarch64
+            os: macos-14
+            libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.5.1.zip
+          - platform: macos-x86_64
+            os: macos-13
+            libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-macos-x86_64-2.2.2.zip
+          - platform: windows-x86_64
+            os: windows-latest
+            libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.5.1%2Bcpu.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: dist
+      - name: Fetch libtorch
+        run: |
+          curl -fsSL -o libtorch.zip "${{ matrix.libtorch }}"
+          unzip -q libtorch.zip
+      - name: Build r9stems
+        run: |
+          cmake -S native/r9stems -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/libtorch"
+          cmake --build build --config Release
+      - name: Assemble runtime folder
+        run: |
+          mkdir -p runtime
+          if [[ "${{ matrix.platform }}" == windows-* ]]; then
+            cp build/Release/r9stems.dll runtime/
+            cp libtorch/lib/*.dll runtime/
+          else
+            cp build/libr9stems.dylib runtime/
+            cp libtorch/lib/*.dylib runtime/
+            # libtorch dylibs resolve each other via @rpath; make the folder self-contained.
+            for f in runtime/*.dylib; do
+              install_name_tool -add_rpath @loader_path "$f" 2>/dev/null || true
+              codesign --force --sign - "$f"
+            done
+          fi
+      - name: Smoke test (load + separate 10 s)
+        run: |
+          python -m pip install numpy soundfile
+          python - <<'EOF'
+          import numpy as np, soundfile as sf
+          t = np.arange(441000) / 44100
+          x = np.stack([0.3*np.sin(2*np.pi*110*t), 0.3*np.sin(2*np.pi*220*t)], 1)
+          sf.write("smoke.wav", x.astype("float32"), 44100)
+          EOF
+          cargo run --release -p samplevault-library --example separate -- \
+            runtime dist/htdemucs.ts.pt smoke.wav smoke-out
+          test -f smoke-out/vocals.wav
+      - name: Package
+        run: python tools/stems/package_assets.py runtime ${{ matrix.platform }} runtime out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.platform }}
+          path: out/runtime-${{ matrix.platform }}.zip
+
+  publish:
+    needs: runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect and write manifest
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.zip' -o -name '*.pt' \) -exec cp {} out/ \;
+          python tools/stems/package_assets.py manifest out \
+            https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stems-release
+          path: out/
+      - name: Publish to R9-CLOUD-releases
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          gh release view stems-v1 --repo DEVSKB666/R9-CLOUD-releases >/dev/null 2>&1 || \
+            gh release create stems-v1 --repo DEVSKB666/R9-CLOUD-releases \
+              --title "Stem separation engine" --notes "Optional feature downloaded by R9-CLOUD."
+          gh release upload stems-v1 out/* --repo DEVSKB666/R9-CLOUD-releases --clobber
