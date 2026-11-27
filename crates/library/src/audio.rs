@@ -36,6 +36,21 @@ pub fn decode(path: &Path) -> Result<Audio> {
         Box::new(file),
         path.extension().and_then(|v| v.to_str()),
         None,
+        MAX_SAMPLES,
+    )
+    .map(|v| v.0)
+}
+
+/// Full-length decoding for whole songs (stem separation). Allows up to
+/// `LONG_MAX_SAMPLES` interleaved samples (~25 min of 44.1 kHz stereo).
+pub const LONG_MAX_SAMPLES: usize = 132_300_000;
+pub fn decode_long(path: &Path) -> Result<Audio> {
+    let file = File::open(path).context("Cannot open audio file")?;
+    decode_source(
+        Box::new(file),
+        path.extension().and_then(|v| v.to_str()),
+        None,
+        LONG_MAX_SAMPLES,
     )
     .map(|v| v.0)
 }
@@ -46,20 +61,21 @@ pub fn decode_preview(
     source: Box<dyn MediaSource>,
     extension: &str,
 ) -> Result<(Audio, Option<f64>)> {
-    decode_source(source, Some(extension), Some(12.0)).map(|v| (v.0, v.1))
+    decode_source(source, Some(extension), Some(12.0), MAX_SAMPLES).map(|v| (v.0, v.1))
 }
 
 pub fn decode_preview_with_cover(
     source: Box<dyn MediaSource>,
     extension: &str,
 ) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
-    decode_source(source, Some(extension), Some(12.0))
+    decode_source(source, Some(extension), Some(12.0), MAX_SAMPLES)
 }
 
 fn decode_source(
     input: Box<dyn MediaSource>,
     extension: Option<&str>,
     seconds: Option<f64>,
+    cap: usize,
 ) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
     let source = MediaSourceStream::new(input, Default::default());
     let mut hint = Hint::new();
@@ -151,7 +167,7 @@ fn decode_source(
         audio.sample_rate = spec.rate;
         audio.channels = spec.channels.count() as u16;
         ensure!(
-            decoded.capacity().saturating_mul(spec.channels.count()) <= MAX_SAMPLES,
+            decoded.capacity().saturating_mul(spec.channels.count()) <= cap,
             "Decoded packet exceeds the memory limit"
         );
         let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
@@ -162,8 +178,12 @@ fn decode_source(
             .unwrap_or(usize::MAX);
         let count = buf.samples().len().min(remaining);
         ensure!(
-            audio.samples.len() + count <= MAX_SAMPLES,
-            "This file exceeds the 96 MB decoded-audio limit; split long stems before importing"
+            audio.samples.len() + count <= cap,
+            if cap > MAX_SAMPLES {
+                "This song is too long (about 25 minutes at most)"
+            } else {
+                "This file exceeds the 96 MB decoded-audio limit; split long stems before importing"
+            }
         );
         audio.samples.extend(buf.samples()[..count].iter().map(|v| {
             if v.is_finite() {
@@ -290,6 +310,51 @@ pub fn resample_stereo(audio: &Audio, rate: u32) -> Audio {
         sample_rate: rate,
         channels: 2,
     }
+}
+
+/// Band-limited (FFT) resampling of interleaved audio, length-preserving in
+/// time: the result has `round(frames * to / from)` frames.
+pub fn resample_hq(samples: &[f32], channels: usize, from: u32, to: u32) -> Result<Vec<f32>> {
+    use rubato::{FftFixedIn, Resampler};
+    ensure!(channels > 0, "No channels to resample");
+    let frames = samples.len() / channels;
+    if from == to || frames == 0 {
+        return Ok(samples.to_vec());
+    }
+    let target = (frames as f64 * to as f64 / from as f64).round() as usize;
+    let mut resampler = FftFixedIn::<f32>::new(from as usize, to as usize, 1024, 2, channels)
+        .context("Cannot create resampler")?;
+    let delay = resampler.output_delay();
+    let mut planar: Vec<Vec<f32>> = (0..channels)
+        .map(|c| samples.iter().skip(c).step_by(channels).copied().collect())
+        .collect();
+    let mut out: Vec<Vec<f32>> = vec![Vec::with_capacity(target + delay + 2048); channels];
+    let mut pos = 0;
+    while out[0].len() < target + delay {
+        let need = resampler.input_frames_next();
+        let chunk: Vec<&[f32]>;
+        let block = if pos + need <= frames {
+            chunk = planar.iter().map(|c| &c[pos..pos + need]).collect();
+            resampler.process(&chunk, None)?
+        } else if pos < frames {
+            chunk = planar.iter().map(|c| &c[pos..]).collect();
+            resampler.process_partial(Some(&chunk), None)?
+        } else {
+            resampler.process_partial::<&[f32]>(None, None)?
+        };
+        pos += need;
+        for (o, b) in out.iter_mut().zip(block) {
+            o.extend(b);
+        }
+    }
+    planar.clear();
+    let mut result = vec![0.0; target * channels];
+    for (c, o) in out.iter().enumerate() {
+        for i in 0..target {
+            result[i * channels + c] = o.get(delay + i).copied().unwrap_or(0.0);
+        }
+    }
+    Ok(result)
 }
 
 pub struct Analysis {
