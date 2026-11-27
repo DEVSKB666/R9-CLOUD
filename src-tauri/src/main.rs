@@ -116,9 +116,14 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
     }).await
 }
 #[tauri::command]
-async fn library_facets(state: tauri::State<'_, State>) -> Response<Value> {
+async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuery>) -> Response<Value> {
     let library = state.library.clone();
     blocking(move|| {
+        // Splice-style facets for the current filters (instrument → sound types,
+        // genres, tag cloud), classified automatically for every sound.
+        let started = std::time::Instant::now();
+        let smart = library.smart_facets(&query.unwrap_or_default())?;
+        tracing::debug!(ms = started.elapsed().as_millis() as u64, "Smart facets");
         let db=library.connect()?;
         let demo=library.settings()?.show_demo_sounds;
         let mut result=json!({});
@@ -137,6 +142,7 @@ async fn library_facets(state: tauri::State<'_, State>) -> Response<Value> {
             counts.insert(field.into(),Value::Object(map));
         }
         result["counts"]=Value::Object(counts);
+        result["smart"]=serde_json::to_value(&smart)?;
         Ok(result)
     }).await
 }

@@ -54,6 +54,9 @@ export interface Query {
   keyRoot?: string;
   keyMode?: string;
   tag?: string;
+  /** Sound types that must match ("kick") and must not ("−kick"), Splice-style. */
+  types?: string[];
+  excludeTypes?: string[];
   folderPath?: string;
   downloaded?: boolean;
   bpmMin?: number;

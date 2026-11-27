@@ -3,9 +3,9 @@ import { parseSmartQuery } from "./smartQuery";
 
 it("extracts tempo, key and type and keeps the descriptive words", () => {
   const r = parseSmartQuery("dark 808 140 bpm F minor loops");
-  expect(r.text).toBe("dark 808");
-  expect(r.filters).toEqual({ bpmMin: 137, bpmMax: 143, keyRoot: "F", keyMode: "minor", kind: "Loop" });
-  expect(r.recognised).toEqual(["140 BPM", "F minor", "Loops"]);
+  expect(r.text).toBe("dark");
+  expect(r.filters).toEqual({ bpmMin: 137, bpmMax: 143, keyRoot: "F", keyMode: "minor", kind: "Loop", types: ["808"] });
+  expect(r.recognised).toEqual(["140 BPM", "F minor", "Loops", "808"]);
 });
 
 it("understands ranges, short key names and flats", () => {
@@ -15,8 +15,17 @@ it("understands ranges, short key names and flats", () => {
 });
 
 it("does not misread ordinary words or bare numbers", () => {
-  expect(parseSmartQuery("808 kick").filters).toEqual({});
+  expect(parseSmartQuery("808 kick").filters).toEqual({ types: ["kick", "808"] });
   expect(parseSmartQuery("a capella").filters).toEqual({});
   expect(parseSmartQuery("Drum Loop 01").filters).toEqual({ kind: "Loop" });
-  expect(parseSmartQuery("C major chords 9000 bpm").filters).toEqual({ keyRoot: "C", keyMode: "major" });
+  expect(parseSmartQuery("C major chords 9000 bpm").filters).toEqual({ keyRoot: "C", keyMode: "major", types: ["chord"] });
+});
+
+it("turns sound types and genres into filters, longest phrase first", () => {
+  const r = parseSmartQuery("future bass vocal chops 150 bpm");
+  expect(r.filters).toMatchObject({ genre: "Future Bass", types: ["vocal chop"], bpmMin: 147 });
+  expect(r.text).toBe("");
+  expect(parseSmartQuery("hats").filters.types).toEqual(["hi-hat"]);
+  expect(parseSmartQuery("deep house bass drum").filters).toMatchObject({ genre: "Deep House", types: ["kick"] });
+  expect(parseSmartQuery("warm texture").text).toBe("warm");
 });

@@ -140,6 +140,8 @@ export function useWorkspace() {
         query: {
           ...smart.filters,
           ...Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined)),
+          // Typed words ("808") and chosen chips both narrow the list.
+          types: [...new Set([...(smart.filters.types ?? []), ...(query.types ?? [])])],
           text: smart.text,
           pack,
           hideDemo: preferences?.showDemoSounds === false,

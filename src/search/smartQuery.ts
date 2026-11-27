@@ -1,7 +1,8 @@
 import type { Query } from "../types";
+import { extractSoundWords } from "./soundTypes";
 
 /** Filters understood from free text; only explicit patterns are recognised. */
-export type SmartFilters = Partial<Pick<Query, "bpmMin" | "bpmMax" | "keyRoot" | "keyMode" | "kind">>;
+export type SmartFilters = Partial<Pick<Query, "bpmMin" | "bpmMax" | "keyRoot" | "keyMode" | "kind" | "types" | "genre">>;
 
 const FLATS: Record<string, string> = { DB: "C#", EB: "D#", GB: "F#", AB: "G#", BB: "A#" };
 
@@ -58,5 +59,10 @@ export function parseSmartQuery(input: string): { text: string; filters: SmartFi
   });
   take(/\s(loops?)\b/i, () => { filters.kind = "Loop"; return "Loops"; });
   if (!filters.kind) take(/\s(one[\s-]?shots?)\b/i, () => { filters.kind = "One-shot"; return "One-shots"; });
-  return { text: text.replace(/\s+/g, " ").trim(), filters, recognised };
+  // Sound types and genre ("808", "vocal chop", "future bass"), same vocabulary as the filters.
+  const words = extractSoundWords(text);
+  if (words.types.length) filters.types = words.types;
+  if (words.genre) filters.genre = words.genre;
+  recognised.push(...words.recognised);
+  return { text: words.text, filters, recognised };
 }
