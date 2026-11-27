@@ -56,3 +56,8 @@ if (!("IntersectionObserver" in globalThis)) {
   }
   (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = VisibleObserver;
 }
+
+// Backend responses are cached per page; tests must not see another test's data.
+import { afterEach as afterEachCache } from "vitest";
+import { clearRemoteCache } from "../remoteCache";
+afterEachCache(() => clearRemoteCache());
