@@ -72,7 +72,7 @@ fn preview_storage(s: &AppState) -> crate::config::Config {
     config
 }
 
-async fn upload(s: &AppState, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<()> {
+pub(crate) async fn upload(s: &AppState, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<()> {
     let config = preview_storage(s);
     // Content-addressed: an existing object is already correct.
     let head = crate::storage::presign(&config, "HEAD", key, 120).map_err(|e| anyhow::anyhow!("{}", e.2))?;

@@ -42,3 +42,17 @@ Object.defineProperty(HTMLElement.prototype, "releasePointerCapture", {
   writable: true,
   value: vi.fn(),
 });
+
+// jsdom has no IntersectionObserver (motion's whileInView): report everything visible.
+if (!("IntersectionObserver" in globalThis)) {
+  class VisibleObserver {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      this.callback([{ isIntersecting: true, target, intersectionRatio: 1 } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = VisibleObserver;
+}

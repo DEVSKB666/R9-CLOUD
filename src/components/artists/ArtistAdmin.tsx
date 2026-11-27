@@ -1,11 +1,58 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
-import { remote, errorMessage, isUiPreview } from "../../api";
+import { ImagePlus, Plus, Save, Trash2, X } from "lucide-react";
+import { call, remote, errorMessage, isUiPreview } from "../../api";
+import type { Sample } from "../../types";
 import { t } from "../../i18n";
 import type { Artist } from "./Artists";
 
 type PackRow = { id: string; title: string; sounds: number };
-type Draft = Omit<Artist, "dna"> & { published: boolean; sortOrder: number };
+type Draft = Omit<Artist, "dna"> & { published: boolean; sortOrder: number; research?: string };
+
+function toBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Search the library and pick the sounds that define a page's style. */
+function ReferencePicker({ ids, onChange }: { ids: string[]; onChange: (ids: string[]) => void }) {
+  const [text, setText] = useState("");
+  const [results, setResults] = useState<Sample[]>([]);
+  const [picked, setPicked] = useState<Sample[]>([]);
+  useEffect(() => {
+    call<Sample[]>("samples_by_ids", { ids }).then(setPicked).catch(() => setPicked([]));
+  }, [ids]);
+  useEffect(() => {
+    if (text.trim().length < 2) { setResults([]); return; }
+    const timer = window.setTimeout(() => {
+      call<{ samples: Sample[] }>("library_search", { query: { text, offset: 0, limit: 8 } })
+        .then((r) => setResults(r.samples.filter((s) => s.source === "cloud")))
+        .catch(() => setResults([]));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+  return (
+    <div className="form-field artist-research">
+      {t("Reference sounds (define the style; used to find matching packs)")}
+      <span className="artist-dna-tags">
+        {picked.map((s) => (
+          <em key={s.id}>{s.name} <button type="button" className="icon-button" aria-label={`${t("Remove")} ${s.name}`} onClick={() => onChange(ids.filter((id) => id !== s.id))}><X size={12} /></button></em>
+        ))}
+      </span>
+      <input value={text} placeholder={t("Search sounds…")} onChange={(e) => setText(e.target.value)} disabled={ids.length >= 12} />
+      {results.length > 0 && (
+        <ul className="artist-admin-list">
+          {results.filter((s) => !ids.includes(s.id)).map((s) => (
+            <li key={s.id}><button type="button" onClick={() => { onChange([...ids, s.id]); setText(""); }}><strong>{s.name}</strong><small>{s.pack}</small></button></li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 const empty = (): Draft => ({
   slug: "",
@@ -19,6 +66,9 @@ const empty = (): Draft => ({
   signatureIds: [],
   bio: "",
   links: [],
+  images: [],
+  referenceIds: [],
+  research: "",
   published: false,
   sortOrder: 0,
 });
@@ -63,6 +113,9 @@ export function ArtistAdmin({ notify }: { notify: (message: string, error?: bool
         links: draft.kind === "official" ? draft.links : [],
         packIds: draft.packIds,
         signatureIds: draft.signatureIds,
+        images: draft.kind === "official" ? draft.images ?? [] : [],
+        referenceIds: draft.referenceIds ?? [],
+        research: draft.research ?? "",
         published: draft.published,
         sortOrder: draft.sortOrder,
       });
@@ -77,6 +130,22 @@ export function ArtistAdmin({ notify }: { notify: (message: string, error?: bool
   };
 
   const set = (patch: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...patch } : d));
+  const saved = !!draft && artists.some((a) => a.slug === (draft.slug || slugify(draft.name)) && a.kind === "official");
+  const addPhoto = async (file: File) => {
+    if (!draft) return;
+    if (file.size > 12 * 1024 * 1024) { notify(t("Photo exceeds 12 MB"), true); return; }
+    setBusy(true);
+    try {
+      const slug = draft.slug || slugify(draft.name);
+      const r = await remote<{ images: string[] }>("POST", `/v1/admin/artists/${slug}/images`, { data: await toBase64(file) });
+      set({ images: r.images });
+      notify(t("Photo added."));
+    } catch (e) {
+      notify(errorMessage(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <section className="artist-admin">
       <div className="owner-section-title">
@@ -142,9 +211,25 @@ export function ArtistAdmin({ notify }: { notify: (message: string, error?: bool
           </div>
           {draft.kind === "official" && (
             <div className="form-grid">
-              <label className="form-field">{t("Approved photo URL (https)")}
-                <input type="url" value={draft.heroImage} onChange={(e) => set({ heroImage: e.target.value })} />
-              </label>
+              <div className="form-field artist-research">{t("Photos (you need the artist's permission)")}
+                <div className="artist-photos">
+                  {(draft.images ?? []).map((url) => (
+                    <figure key={url}>
+                      <img src={url.replace(/\.jpg$/, "-1200.jpg")} alt="" />
+                      <button type="button" className="icon-button" aria-label={t("Remove photo")} onClick={() => set({ images: (draft.images ?? []).filter((u) => u !== url) })}><X size={12} /></button>
+                    </figure>
+                  ))}
+                  {saved ? (
+                    <label className="button secondary">
+                      <ImagePlus size={16} />{t("Add photo")}
+                      <input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={busy || (draft.images?.length ?? 0) >= 8}
+                        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void addPhoto(f); }} />
+                    </label>
+                  ) : (
+                    <small className="similar-note">{t("Save the page as official first, then add photos.")}</small>
+                  )}
+                </div>
+              </div>
               <label className="form-field">{t("Links (one per line, https)")}
                 <textarea rows={2} value={(draft.links ?? []).join("\n")} onChange={(e) => set({ links: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) })} />
               </label>
@@ -153,6 +238,10 @@ export function ArtistAdmin({ notify }: { notify: (message: string, error?: bool
               </label>
             </div>
           )}
+          <ReferencePicker ids={draft.referenceIds ?? []} onChange={(ids) => set({ referenceIds: ids })} />
+          <label className="form-field artist-research">{t("Research notes (owner only, with sources)")}
+            <textarea rows={5} maxLength={8000} value={draft.research ?? ""} onChange={(e) => set({ research: e.target.value })} />
+          </label>
           <fieldset className="artist-packs">
             <legend>{t("Packs on this page")}</legend>
             {packs.map((p) => (

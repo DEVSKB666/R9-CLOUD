@@ -55,6 +55,7 @@ where
 #[derive(Clone)]
 struct Entry {
     id: String,
+    pack: String,
     kind: String,
     bpm: Option<f64>,
     key: Option<String>,
@@ -68,7 +69,7 @@ fn index() -> &'static RwLock<Arc<Vec<Entry>>> {
 
 /// Reload the index from the database (published samples only).
 pub async fn reload(s: &AppState) -> Result<usize> {
-    let rows = sqlx::query("SELECT f.sample_id,f.kind,f.bpm,f.audio_key,f.embedding FROM sound_features f
+    let rows = sqlx::query("SELECT f.sample_id,x.pack_id,f.kind,f.bpm,f.audio_key,f.embedding FROM sound_features f
         JOIN samples x ON x.id=f.sample_id WHERE x.status='published'")
         .fetch_all(&s.db)
         .await?;
@@ -77,6 +78,7 @@ pub async fn reload(s: &AppState) -> Result<usize> {
         .filter_map(|r| {
             Some(Entry {
                 id: r.get("sample_id"),
+                pack: r.try_get::<Option<String>, _>("pack_id").ok().flatten().unwrap_or_default(),
                 kind: r.get("kind"),
                 bpm: r.try_get::<Option<f64>, _>("bpm").ok().flatten(),
                 key: r.try_get::<Option<String>, _>("audio_key").ok().flatten(),
@@ -146,6 +148,59 @@ fn rank(entries: &[Entry], target: &Entry, q: &SimilarQuery) -> Vec<(String, f32
     scored
 }
 
+/// Unit-length mean of the given embeddings.
+fn centroid<'a>(vectors: impl Iterator<Item = &'a [f32]>) -> Option<Vec<f32>> {
+    let mut sum: Vec<f32> = Vec::new();
+    for v in vectors {
+        if sum.is_empty() {
+            sum = vec![0.0; v.len()];
+        }
+        if v.len() == sum.len() {
+            sum.iter_mut().zip(v).for_each(|(s, x)| *s += x);
+        }
+    }
+    let norm = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
+    (norm > 0.0).then(|| sum.into_iter().map(|x| x / norm).collect())
+}
+
+/// Packs whose sounds are closest to a style, given as reference sounds (or, when
+/// none are set, the sounds of reference packs). A pack scores the mean similarity
+/// of its best quarter of sounds (at least 3), so a mixed pack with a strong
+/// matching section still ranks. Packs in `exclude` and packs with fewer than 3
+/// analysed sounds are skipped. Returns `(pack, score 0..1, analysed sounds)`.
+fn packs_like_in(entries: &[Entry], references: &[String], reference_packs: &[String], exclude: &[String], limit: usize) -> Vec<(String, f32, usize)> {
+    let style = if references.is_empty() {
+        centroid(entries.iter().filter(|e| reference_packs.contains(&e.pack)).map(|e| e.embedding.as_slice()))
+    } else {
+        centroid(entries.iter().filter(|e| references.contains(&e.id)).map(|e| e.embedding.as_slice()))
+    };
+    let Some(style) = style else { return Vec::new() };
+    let mut by_pack: std::collections::HashMap<&str, Vec<f32>> = std::collections::HashMap::new();
+    for e in entries {
+        if !e.pack.is_empty() && !exclude.contains(&e.pack) {
+            by_pack.entry(e.pack.as_str()).or_default().push(similarity(&style, &e.embedding));
+        }
+    }
+    let mut ranked: Vec<(String, f32, usize)> = by_pack
+        .into_iter()
+        .filter(|(_, scores)| scores.len() >= 3)
+        .map(|(pack, mut scores)| {
+            scores.sort_by(|a, b| b.total_cmp(a));
+            let top = (scores.len() / 4).max(3);
+            let score = scores[..top].iter().sum::<f32>() / top as f32;
+            (pack.to_owned(), score, scores.len())
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(limit);
+    ranked
+}
+
+pub fn packs_like(references: &[String], reference_packs: &[String], exclude: &[String], limit: usize) -> Vec<(String, f32, usize)> {
+    let entries = index().read().unwrap_or_else(|e| e.into_inner()).clone();
+    packs_like_in(&entries, references, reference_packs, exclude, limit)
+}
+
 /// `GET /v1/sounds/{id}/similar`: most similar published sounds with match %.
 pub async fn similar(
     State(_s): State<AppState>,
@@ -171,9 +226,36 @@ pub async fn similar(
 mod tests {
     use super::*;
 
+    #[test]
+    fn packs_are_ranked_by_their_best_matching_sounds() {
+        let e = |id: &str, pack: &str, v: [f32; 2]| {
+            let mut x = entry(id, "loop", None, None, v);
+            x.pack = pack.into();
+            x
+        };
+        let entries = vec![
+            e("ref", "own", [1.0, 0.0]),
+            // "close": every sound near the style.
+            e("c1", "close", [0.95, 0.1]), e("c2", "close", [0.9, 0.2]), e("c3", "close", [0.97, 0.05]),
+            // "mixed": a strong matching section among unrelated sounds.
+            e("m1", "mixed", [1.0, 0.01]), e("m2", "mixed", [0.99, 0.02]), e("m3", "mixed", [0.98, 0.03]),
+            e("m4", "mixed", [0.0, 1.0]), e("m5", "mixed", [0.0, 1.0]), e("m6", "mixed", [0.0, 1.0]),
+            e("m7", "mixed", [0.0, 1.0]), e("m8", "mixed", [0.0, 1.0]), e("m9", "mixed", [0.0, 1.0]),
+            e("m10", "mixed", [0.0, 1.0]), e("m11", "mixed", [0.0, 1.0]), e("m12", "mixed", [0.0, 1.0]),
+            e("f1", "far", [0.0, 1.0]), e("f2", "far", [0.1, 1.0]), e("f3", "far", [0.05, 1.0]),
+            e("t1", "tiny", [1.0, 0.0]), e("t2", "tiny", [1.0, 0.0]),
+        ];
+        let ranked = packs_like_in(&entries, &["ref".into()], &[], &["own".into()], 10);
+        let order: Vec<&str> = ranked.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(order, ["mixed", "close", "far"], "tiny packs and excluded packs skipped");
+        let by_packs = packs_like_in(&entries, &[], &["own".into()], &["own".into()], 1);
+        assert_eq!(by_packs[0].0, "mixed", "reference packs work when no sounds are picked");
+        assert!(packs_like_in(&entries, &["missing".into()], &[], &[], 5).is_empty());
+    }
+
     fn entry(id: &str, kind: &str, key: Option<&str>, bpm: Option<f64>, v: [f32; 2]) -> Entry {
         let n = (v[0] * v[0] + v[1] * v[1]).sqrt();
-        Entry { id: id.into(), kind: kind.into(), key: key.map(Into::into), bpm, embedding: vec![v[0] / n, v[1] / n] }
+        Entry { id: id.into(), pack: String::new(), kind: kind.into(), key: key.map(Into::into), bpm, embedding: vec![v[0] / n, v[1] / n] }
     }
 
     #[test]

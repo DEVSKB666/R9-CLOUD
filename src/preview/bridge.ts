@@ -312,8 +312,17 @@ export async function previewCall(
     };
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};
     // UI preview only: sample "inspired" collections to showcase the artist pages.
+    if (path.endsWith("/matching-packs")) {
+      return { basis: "sounds", packs: packs.slice(0, 8).map((p, i) => ({ id: p.id, title: p.name, match: 94 - i * 4, sounds: p.count })) };
+    }
     if (path === "/v1/artists" || path.startsWith("/v1/artists/")) {
+      // Abstract generated "photos" (no real artist imagery in the UI preview).
+      const photo = (a: string, b: string, c: string) =>
+        "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1350" viewBox="0 0 2400 1350"><defs><radialGradient id="g" cx="70%" cy="35%" r="80%"><stop offset="0" stop-color="${a}"/><stop offset=".5" stop-color="${b}"/><stop offset="1" stop-color="#07061a"/></radialGradient></defs><rect width="2400" height="1350" fill="url(#g)"/><circle cx="1700" cy="520" r="360" fill="${c}" opacity=".35"/><circle cx="900" cy="980" r="520" fill="${a}" opacity=".18"/></svg>`);
       const all = [
+        { slug: "preview-artist", name: "Aurora Lane", kind: "official", tagline: "Preview of an official page: owner-uploaded photos slide behind the name.", genres: ["Melodic Dubstep", "Future Bass"], palette: ["#FF7AB6", "#8B7BFF", "#7CF0D6"], heroImage: "",
+          images: [photo("#ff7ab6", "#5a2a8a", "#ffd27a"), photo("#7cf0d6", "#1d4f7a", "#8b7bff"), photo("#ffb23f", "#7a2a3a", "#ff7ab6")],
+          packIds: packs.slice(0, 2).map((p) => p.id), signatureIds: sounds.slice(18, 24).map((s) => s.id), bio: "Preview bio text written by the owner.", links: [] },
         { slug: "melodic-bass", name: "Melodic Bass", kind: "inspired", tagline: "Soaring leads, emotional chords, huge drops.", genres: ["Melodic Bass", "Future Bass"], palette: ["#8B7BFF", "#7CF0D6", "#FFB23F"], heroImage: "", packIds: packs.slice(0, 3).map((p) => p.id), signatureIds: sounds.slice(0, 6).map((s) => s.id) },
         { slug: "cinematic-edm", name: "Cinematic EDM", kind: "inspired", tagline: "Epic risers and widescreen pads.", genres: ["Cinematic", "Progressive"], palette: ["#FF7A5A", "#FFB23F", "#8B7BFF"], heroImage: "", packIds: packs.slice(3, 5).map((p) => p.id), signatureIds: sounds.slice(6, 12).map((s) => s.id) },
         { slug: "dreamy-pop", name: "Dreamy Pop", kind: "inspired", tagline: "Airy vocals and glassy plucks.", genres: ["Pop", "Chill"], palette: ["#7CF0D6", "#FF9ECF", "#8B7BFF"], heroImage: "", packIds: packs.slice(5, 7).map((p) => p.id), signatureIds: sounds.slice(12, 18).map((s) => s.id) },

@@ -246,6 +246,16 @@ impl AppState {
                 .await?;
             }
         }
+        // Artist media (migration 016 for databases managed outside the server).
+        for (column, definition) in [
+            ("images", "TEXT NOT NULL DEFAULT '[]'"),
+            ("reference_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("research", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if missing_column(sqlx::query(&format!("SELECT {column} FROM artists LIMIT 0")).execute(&db).await)? {
+                sqlx::query(&format!("ALTER TABLE artists ADD COLUMN {column} {definition}")).execute(&db).await?;
+            }
+        }
         for column in ["attempts", "next_attempt"] {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM cover_candidates LIMIT 0")).execute(&db).await)?
             {
@@ -354,6 +364,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/artists/{slug}", get(artists::detail))
         .route("/v1/admin/artists", get(artists::admin_list))
         .route("/v1/admin/artists/{slug}", put(artists::upsert).delete(artists::remove))
+        .route("/v1/artists/{slug}/matching-packs", get(artists::matching_packs))
+        .route(
+            "/v1/admin/artists/{slug}/images",
+            post(artists::upload_image).layer(DefaultBodyLimit::max(17 * 1024 * 1024)),
+        )
         .route("/v1/admin/derive/retry", post(derive::retry))
         .route("/v1/admin/taxonomy",get(taxonomy_admin::status).post(taxonomy_admin::reconcile))
         .route("/v1/admin/pack-management", get(management::packs))

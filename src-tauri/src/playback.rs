@@ -502,7 +502,6 @@ mod tests {
         assert!(status.error_kind.is_none());
     }
 
-    #[test]
     /// End-to-end on this machine: real CDN preview, deliberately slowed download,
     /// real output device. Run with
     /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p samplevault progressive_preview -- --ignored --nocapture`
@@ -574,6 +573,7 @@ mod tests {
         assert!(max_position >= full - 0.1, "never stopped early at the buffer edge");
     }
 
+    #[test]
     #[ignore = "requires access to the real default output device"]
     fn local_playback_reopens_the_default_device_after_a_failed_stream() {
         fn wait_for_audio(player: &Player, sample: &str) {
