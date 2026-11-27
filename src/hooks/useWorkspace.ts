@@ -291,6 +291,9 @@ export function useWorkspace() {
         tracks.current.set(sample.id, updated);
         setSamples((v) => v.map((s) => (s.id === sample.id ? updated : s)));
         setSelected((v) => (v?.id === sample.id ? updated : v));
+        // The sidebar badge updates at once; the exact count follows from the library.
+        if (favorite !== sample.favorite)
+          setStats((st) => ({ ...st, favorites: Math.max(0, (st.favorites ?? 0) + (favorite ? 1 : -1)) }));
         void refreshStats();
       } catch (e) {
         fail(e);
