@@ -457,5 +457,53 @@ export async function previewCall(
       };
   }
   if (command === "cancel_sample_drag") return null;
+  if (command.startsWith("stem")) return previewStems(command, args);
   return readonly();
+}
+
+// UI preview of the Stems page: installed engine, one finished split.
+const stemPlayer = { playing: false, position: 0, duration: 212.4, tracks: 5, looping: false };
+function previewPeaks(seed: number, bins = 900) {
+  return Array.from({ length: bins }, (_, i) => {
+    const beat = Math.abs(Math.sin((i + seed * 7) * (0.21 + seed * 0.03)));
+    const swell = 0.45 + 0.4 * Math.sin(i / (60 + seed * 9));
+    return Math.min(1, Math.max(0.04, beat * swell + 0.08 * ((i * (seed + 3)) % 7) / 7));
+  });
+}
+function previewStems(command: string, args: Record<string, unknown>) {
+  const folder = "/Users/you/Music/SampleVault/Stems/Midnight Drive";
+  const set = {
+    folder,
+    title: "Midnight Drive",
+    hq: false,
+    created: new Date().toISOString(),
+    stems: ["drums", "bass", "instruments", "vocals", "residual"].map((name, i) => ({
+      name,
+      path: `${folder}/${name}.wav`,
+      peaks: previewPeaks(i + 1),
+      duration: 212.4,
+    })),
+  };
+  if (command === "stems_status")
+    return { installed: true, runtime: true, model: true, platform: "macos-aarch64", supported: true };
+  if (command === "stems_history")
+    return [{ folder, title: "Midnight Drive", created: set.created, stems: 5 }];
+  if (command === "stems_open") return set;
+  if (command === "stems_pick_file") return "/Users/you/Music/Midnight Drive.wav";
+  if (command === "stems_start") return crypto.randomUUID();
+  if (command === "stem_player_load") return { ...stemPlayer };
+  if (command === "stem_player_status") {
+    if (stemPlayer.playing) stemPlayer.position = (stemPlayer.position + 0.08) % stemPlayer.duration;
+    return { ...stemPlayer };
+  }
+  if (command === "stem_player_control") {
+    const action = String(args.action);
+    if (action === "toggle") stemPlayer.playing = !stemPlayer.playing;
+    if (action === "play") stemPlayer.playing = true;
+    if (action === "pause") stemPlayer.playing = false;
+    if (action === "seek") stemPlayer.position = Number(args.value) || 0;
+    if (action === "loop") stemPlayer.looping = Number(args.value) !== 0;
+    return { ...stemPlayer };
+  }
+  return null;
 }

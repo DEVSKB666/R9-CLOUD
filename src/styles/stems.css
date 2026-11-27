@@ -1,0 +1,653 @@
+/* Stems page — the lane console is the one bold element; the rest stays quiet. */
+
+.stems-page {
+  --lane-h: 76px;
+  --head-w: 236px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 28px 32px 40px;
+  min-height: 100%;
+}
+
+.stems-heading h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(40px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variation-settings: "wdth" 88;
+}
+.stems-heading p {
+  margin: 8px 0 0;
+  max-width: 60ch;
+  color: var(--fog);
+  font-size: calc(14px * var(--font-scale));
+}
+
+.stems-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* ---------- Side column -------------------------------------------------- */
+.stems-side {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: sticky;
+  top: 12px;
+}
+.stems-options,
+.stems-install {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 18px;
+  border-radius: var(--r-shell);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.stems-install h2,
+.stems-history h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(17px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.stems-install p {
+  margin: 0;
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+}
+.stems-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.stems-label {
+  padding: 0;
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 500;
+}
+.stems-song {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: var(--r-control);
+  border: 1px dashed var(--glass-border);
+  background: var(--field);
+  color: var(--paper);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stems-song span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stems-song:hover:not(:disabled) {
+  border-color: var(--signal);
+}
+
+.stems-chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.stems-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fog);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+  cursor: pointer;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease), color 0.18s var(--ease);
+}
+.stems-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--stem);
+  transition: background 0.18s var(--ease);
+}
+.stems-chip[aria-pressed="true"] {
+  color: var(--paper);
+  border-color: color-mix(in srgb, var(--stem) 55%, transparent);
+  background: color-mix(in srgb, var(--stem) 12%, transparent);
+}
+.stems-chip[aria-pressed="true"] i {
+  background: var(--stem);
+}
+
+.stems-segment {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 3px;
+  gap: 3px;
+  border-radius: var(--r-control);
+  background: var(--field);
+}
+.stems-segment button {
+  min-height: 34px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fog);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale));
+  cursor: pointer;
+}
+.stems-segment button[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--paper);
+  box-shadow: inset 0 1px 0 #ffffff12;
+}
+
+.stems-hq {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stems-hq span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stems-hq strong {
+  font-weight: 500;
+}
+.stems-hq small {
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.4;
+}
+.stems-go {
+  justify-content: center;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.stems-meter {
+  position: relative;
+  height: 40px;
+  border-radius: var(--r-control);
+  background: var(--field);
+  overflow: hidden;
+}
+.stems-meter > span {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  background: linear-gradient(90deg, var(--signal-soft), color-mix(in srgb, var(--signal) 45%, transparent));
+  transition: transform 0.3s var(--ease);
+}
+.stems-meter small {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stems-history ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stems-history button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--paper);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stems-history button > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stems-history button:hover:not(:disabled),
+.stems-history button[aria-current="true"] {
+  background: var(--hover);
+}
+.stems-history small {
+  display: flex;
+  gap: 10px;
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+}
+.stems-history small em {
+  font-style: normal;
+}
+
+/* ---------- Lane console ------------------------------------------------- */
+.stems-main {
+  min-width: 0;
+}
+.stems-console {
+  position: relative;
+  border-radius: var(--r-shell);
+  background: linear-gradient(180deg, #16132a, #120f22);
+  border: 1px solid var(--line);
+  box-shadow: var(--glass-shadow);
+  overflow: hidden;
+}
+.stems-transport {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.stems-play {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--primary-ink);
+  cursor: pointer;
+}
+.stems-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.stems-title strong {
+  font-family: var(--font-display);
+  font-size: calc(18px * var(--font-scale));
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stems-title span {
+  color: var(--fog);
+  font-variant-numeric: tabular-nums;
+  font-size: calc(12px * var(--font-scale));
+}
+.stems-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fog);
+  cursor: pointer;
+}
+.stems-icon[aria-pressed="true"] {
+  color: var(--signal);
+  border-color: color-mix(in srgb, var(--signal) 50%, transparent);
+}
+
+.stems-lanes {
+  position: relative;
+}
+.stem-lane {
+  display: grid;
+  grid-template-columns: var(--head-w) minmax(0, 1fr);
+  height: var(--lane-h);
+  border-bottom: 1px solid #2e2a4d80;
+}
+.stem-lane:last-of-type {
+  border-bottom: 0;
+}
+.stem-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 6px;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--stem) 6%, transparent);
+  box-shadow: inset 3px 0 0 var(--stem);
+}
+.stem-head > i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--stem);
+}
+.stem-head > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.stem-head.is-mixer {
+  display: grid;
+  grid-template-columns: 24px auto minmax(0, 1fr);
+  grid-template-areas:
+    "grip name name"
+    "grip toggles gain";
+  align-content: center;
+  column-gap: 10px;
+  row-gap: 7px;
+}
+.stem-head.is-mixer .stem-grip {
+  grid-area: grip;
+  align-self: center;
+}
+.stem-name {
+  grid-area: name;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.stem-name i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--stem);
+}
+.stem-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.stem-head.is-mixer .stem-toggles {
+  grid-area: toggles;
+}
+.stem-head.is-mixer input[type="range"] {
+  grid-area: gain;
+  width: 100%;
+  min-width: 0;
+}
+.stem-grip {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 40px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  cursor: grab;
+  touch-action: none;
+}
+.stem-grip:hover {
+  color: var(--paper);
+}
+.stem-grip:active {
+  cursor: grabbing;
+}
+.stem-toggles {
+  display: flex;
+  gap: 3px;
+}
+.stem-toggles button {
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--dim);
+  font: 600 calc(11px * var(--font-scale)) / 1 var(--font-ui);
+  cursor: pointer;
+}
+.stem-toggles button:first-child[aria-pressed="true"] {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #2a0710;
+}
+.stem-toggles button:last-child[aria-pressed="true"] {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--primary-ink);
+}
+.stem-head input[type="range"] {
+  width: 56px;
+  accent-color: var(--stem);
+}
+.stem-track {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+}
+.stem-wave {
+  position: absolute;
+  inset: 8px 10px;
+  width: calc(100% - 20px);
+  height: calc(100% - 16px);
+}
+.stem-lane.is-muted .stem-wave {
+  opacity: 0.25;
+  filter: saturate(0.2);
+}
+
+.stems-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--head-w) + 10px + (100% - var(--head-w) - 20px) * var(--at, 0));
+  width: 2px;
+  margin-left: -1px;
+  background: var(--paper);
+  box-shadow: 0 0 12px #f4f2ff80;
+  pointer-events: none;
+}
+
+/* Ghost console: preview of the lanes, drop target and progress. */
+.stems-console.is-ghost .stem-track {
+  cursor: default;
+}
+.stems-console.is-ghost .stem-track::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 50%;
+  height: 1px;
+  background: color-mix(in srgb, var(--stem) 30%, transparent);
+}
+.stem-sweep {
+  position: absolute;
+  inset: 10px auto 10px 10px;
+  width: calc((100% - 20px) * var(--sweep, 0));
+  border-radius: 4px;
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--stem) 70%, transparent) 0 2px,
+    transparent 2px 3px
+  );
+  mask-image: linear-gradient(90deg, #0006, #000);
+  transition: width 0.6s var(--ease);
+}
+.stems-console.is-running .stem-sweep::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -6px;
+  bottom: -6px;
+  width: 2px;
+  background: var(--paper);
+  box-shadow: 0 0 14px var(--stem);
+}
+.stems-overlay {
+  position: absolute;
+  inset: 0 0 0 var(--head-w);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  text-align: center;
+  pointer-events: none;
+}
+.stems-overlay strong {
+  font-family: var(--font-display);
+  font-size: calc(20px * var(--font-scale));
+  font-weight: 650;
+}
+.stems-percent {
+  font-family: var(--font-display);
+  font-size: calc(44px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.stems-overlay small {
+  color: var(--fog);
+  font-variant-numeric: tabular-nums;
+}
+.stems-console.is-running .stems-overlay {
+  background: radial-gradient(closest-side, #120f22e0, #120f2200);
+}
+.stems-drop {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 34px;
+  border-radius: var(--r-card);
+  border: 1px dashed var(--glass-border);
+  background: #120f22d9;
+  color: var(--paper);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease), transform 0.2s var(--ease);
+}
+.stems-drop strong {
+  font-size: calc(17px * var(--font-scale));
+}
+.stems-drop span {
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+}
+.stems-drop:hover:not(.is-locked) {
+  border-color: var(--signal);
+}
+.stems-drop.is-locked {
+  cursor: default;
+}
+.stems-console.is-dropping {
+  border-color: var(--signal);
+}
+.stems-console.is-dropping .stems-drop {
+  border-color: var(--signal);
+  transform: scale(1.03);
+}
+.stems-ready {
+  margin: 12px 4px 0;
+  color: var(--fog);
+}
+.stems-ready strong {
+  color: var(--paper);
+  font-weight: 500;
+}
+
+.stems-page :is(button, input):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------- Light theme --------------------------------------------------- */
+:root[data-theme="light"] .stems-console {
+  background: linear-gradient(180deg, #ffffff, #f4f2fb);
+  border-color: #d9d4ee;
+}
+:root[data-theme="light"] .stems-overlay strong,
+:root[data-theme="light"] .stems-percent {
+  color: #1b1640;
+}
+:root[data-theme="light"] .stems-drop,
+:root[data-theme="light"] .stems-console.is-running .stems-overlay {
+  background: #ffffffe0;
+  color: #1b1640;
+}
+:root[data-theme="light"] .stems-playhead {
+  background: #1b1640;
+  box-shadow: none;
+}
+
+/* ---------- Responsive & motion ------------------------------------------ */
+@media (max-width: 980px) {
+  .stems-grid {
+    grid-template-columns: 1fr;
+  }
+  .stems-side {
+    position: static;
+  }
+}
+@media (max-width: 640px) {
+  .stems-page {
+    --head-w: 132px;
+    --lane-h: 64px;
+    padding: 18px 16px 28px;
+  }
+  .stem-head input[type="range"],
+  .stem-grip {
+    display: none;
+  }
+  .stems-transport {
+    flex-wrap: wrap;
+  }
+  .stems-title {
+    flex-basis: calc(100% - 60px);
+  }
+  .stem-head.is-mixer {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "name name"
+      "toggles toggles";
+    padding-left: 12px;
+  }
+}
+:root[data-reduce-motion="true"] .stem-sweep,
+:root[data-reduce-motion="true"] .stems-drop {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stem-sweep,
+  .stems-drop,
+  .stems-chip {
+    transition: none;
+  }
+}

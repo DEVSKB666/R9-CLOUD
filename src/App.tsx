@@ -10,6 +10,7 @@ import {
   CircleAlert,
   Heart,
   Info,
+  Layers,
   LoaderCircle,
   Maximize2,
   Menu,
@@ -37,6 +38,7 @@ import { brand } from "./components/launch/members";
 const SettingsPage = lazy(() => import("./Pages").then((m) => ({ default: m.SettingsPage })));
 const OwnerPage = lazy(() => import("./Pages").then((m) => ({ default: m.OwnerPage })));
 const SignIn = lazy(() => import("./Pages").then((m) => ({ default: m.SignIn })));
+const StemsPage = lazy(() => import("./components/stems/StemsPage"));
 import { t } from "./i18n";
 import { bytes, isUiPreview } from "./api";
 import type { Page, Sample } from "./types";
@@ -304,6 +306,10 @@ export default function App() {
             <PackGallery w={w} />
           ) : w.page === "presets" || w.page === "midi" ? (
             <MediaCatalogPage w={w} kind={w.page === "midi" ? "midi" : "preset"} />
+          ) : w.page === "stems" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <StemsPage notify={w.notify} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -410,6 +416,7 @@ export default function App() {
             { label: t("Sample packs"), icon: <Package size={20} />, onClick: () => navigate("packs"), active: w.page === "packs" },
             { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
+            { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
         />
@@ -535,6 +542,12 @@ function Sidebar({
               page: "artists",
               label: "Artists",
               Icon: Sparkles,
+              count: 0,
+            },
+            {
+              page: "stems",
+              label: "Stems",
+              Icon: Layers,
               count: 0,
             },
           ] as const
