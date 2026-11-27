@@ -80,7 +80,7 @@ export function PackCard({
         <small>
           {compact
             ? `${pack.count} ${t("sounds")}`
-            : `${pack.genre} · ${pack.count} ${t("sounds")}`}
+            : [pack.genre, `${pack.count} ${t("sounds")}`].filter(Boolean).join(" · ")}
         </small>
       </span>
       <span className="pack-open">
@@ -363,7 +363,7 @@ export function LibraryView({
             </button>
             <h2>{pack.name}</h2>
             <p>
-              {t(pack.genre)} · {pack.count.toLocaleString()} {t("sounds")}
+              {[pack.genre && t(pack.genre), `${pack.count.toLocaleString()} ${t("sounds")}`].filter(Boolean).join(" · ")}
             </p>
             <span>{t("Explore every sound in this pack")}</span><PackPrepare packId={pack.id}/>
           </div>

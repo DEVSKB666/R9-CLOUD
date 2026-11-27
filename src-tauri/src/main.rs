@@ -107,8 +107,15 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
             folders_by_pack.entry(pack).or_default().insert(path);
         }
     }
+    // Pack label inferred from its sounds (automatic for new packs): genres, else
+    // the series' genre, else the main instrument. A real catalog genre set by the
+    // owner (not a placeholder like "Electronic") wins.
+    let profiles = library.pack_profiles().unwrap_or_default();
+    let names: std::collections::HashMap<String, String> = packs.iter().map(|p| (p.0.clone(), p.1.clone())).collect();
     let mut values = Vec::with_capacity(packs.len());
     for (id, name, color, count, genre, cover) in packs {
+        let placeholder = ["", "uncategorized", "electronic", "unknown", "other"].contains(&genre.trim().to_lowercase().as_str());
+        let genre = if placeholder { samplevault_library::library::pack_label(&id, &name, &profiles, &names) } else { genre };
         let folders = folders_by_pack.remove(&id).unwrap_or_default();
         values.push(json!({"id":id,"name":name,"color":color,"count":count,"genre":genre,"coverAssetId":cover,"folders":folders.into_iter().collect::<Vec<_>>() }));
     }

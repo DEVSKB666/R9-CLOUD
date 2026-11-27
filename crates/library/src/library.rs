@@ -80,6 +80,48 @@ impl FacetIndex {
     }
 }
 
+/// What a pack is, from its sounds (see [`Library::pack_profiles`]).
+#[derive(Debug, Clone, Default)]
+pub struct PackProfile {
+    pub genres: Vec<String>,
+    /// Dominant instrument and its share of the pack (0..1).
+    pub instrument: Option<(String, f64)>,
+}
+
+/// A pack's label for the library: its genres; else the genres of a pack from
+/// the same series (same leading brand word, e.g. "DVRKCLOUD"); else an
+/// instrument named in its title; else its main instrument when it makes up at
+/// least 40% of the pack; else "Various".
+pub fn pack_label(id: &str, name: &str, profiles: &HashMap<String, PackProfile>, names: &HashMap<String, String>) -> String {
+    let profile = profiles.get(id).cloned().unwrap_or_default();
+    if !profile.genres.is_empty() {
+        return profile.genres.join(" · ");
+    }
+    const GENERIC: &[&str] = &["splice", "sounds", "sound", "samples", "sample", "the", "sonic", "music", "studio", "studios", "pack", "vol", "dharma"];
+    let brand = |n: &str| crate::sound_types::tokens(n).into_iter().find(|w| w.len() >= 4 && !GENERIC.contains(&w.as_str()));
+    if let Some(b) = brand(name) {
+        let mut sibling: Vec<&String> = names
+            .iter()
+            .filter(|(other, other_name)| other.as_str() != id && brand(other_name).as_deref() == Some(b.as_str()))
+            .filter_map(|(other, _)| profiles.get(other).filter(|p| !p.genres.is_empty()).map(|p| &p.genres[0]))
+            .collect();
+        sibling.sort();
+        if let Some(g) = sibling.first() {
+            return (*g).clone();
+        }
+    }
+    // An instrument named in the pack title ("Guitar Essentials", "Mad Zoo Drums",
+    // "Atmos") beats the catalog's per-sound instrument, which can be wrong.
+    let titled = crate::sound_types::classify(&crate::sound_types::SoundInfo { name, instrument: "Other", ..Default::default() }).instrument;
+    if let Some(instrument) = titled {
+        return instrument;
+    }
+    match profile.instrument {
+        Some((instrument, share)) if share >= 0.4 => instrument,
+        _ => "Various".into(),
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct FacetValue {
     pub value: String,
@@ -826,6 +868,47 @@ impl Library {
         let index = std::sync::Arc::new(FacetIndex::load(db)?);
         cache.lock().unwrap_or_else(|e| e.into_inner()).insert(self.db_path.clone(), (generation, index.clone()));
         Ok(index)
+    }
+
+    /// What each pack is, inferred from its classified sounds (updates itself as
+    /// sounds are classified, so new packs are categorised automatically):
+    /// every genre held by at least 20% of the pack's sounds (most common first,
+    /// at most 3) and the dominant instrument with its share.
+    pub fn pack_profiles(&self) -> Result<HashMap<String, PackProfile>> {
+        let db = self.connect()?;
+        Self::ensure_facets(&db)?;
+        let pack_key = "COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'))";
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        let mut size_q = db.prepare(&format!("SELECT {pack_key}, count(*) FROM samples s GROUP BY 1"))?;
+        for row in size_q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u64>(1)?)))? {
+            if let (Some(pack), n) = row? {
+                sizes.insert(pack, n);
+            }
+        }
+        let mut q = db.prepare(&format!(
+            "SELECT {pack_key}, f.facet, f.value, count(*) FROM sample_facets f JOIN samples s ON s.id=f.sample_id
+             WHERE f.facet IN ('genre','instrument') GROUP BY 1, 2, 3"
+        ))?;
+        let mut rows: HashMap<String, (Vec<(String, u64)>, Vec<(String, u64)>)> = HashMap::new();
+        for row in q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, u64>(3)?)))? {
+            let (pack, facet, value, n) = row?;
+            let Some(pack) = pack else { continue };
+            let entry = rows.entry(pack).or_default();
+            if facet == "genre" { entry.0.push((value, n)) } else { entry.1.push((value, n)) }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(pack, (mut genres, mut instruments))| {
+                let size = sizes.get(&pack).copied().unwrap_or(1).max(1);
+                genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                instruments.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let profile = PackProfile {
+                    genres: genres.into_iter().filter(|(_, n)| n * 5 >= size).take(3).map(|(g, _)| g).collect(),
+                    instrument: instruments.first().map(|(i, n)| (i.clone(), *n as f64 / size as f64)),
+                };
+                (pack, profile)
+            })
+            .collect())
     }
 
     /// Splice-style facets for the current query, each counted over what the other
