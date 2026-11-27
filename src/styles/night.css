@@ -934,3 +934,23 @@ h1, h2, h3,
 .artist-bio { grid-column: 1 / -1; }
 .artist-packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-card); padding: 10px; }
 .artist-packs small { color: var(--dim); margin-left: 4px; }
+
+/* ---- Smart categories: instrument tree + Splice-style tag cloud ---- */
+.instrument-tree { max-height: min(60vh, 520px); overflow-y: auto; }
+.instrument-group + .instrument-group { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.instrument-group > button { font-weight: 600; }
+.instrument-types { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 2px 6px; padding: 2px 0 6px 14px; }
+.instrument-types button { font-size: 12px; padding: 4px 8px; }
+.tag-cloud { gap: 8px; }
+.tag-chip { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; transition: border-color 160ms var(--ease), background-color 160ms var(--ease); }
+.tag-chip button { border: 0 !important; border-radius: 0 !important; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px !important; font-size: 12px !important; background: transparent; }
+.tag-chip button small { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 10.5px; }
+.tag-chip .tag-chip-exclude { padding: 5px 7px !important; color: var(--dim); opacity: 0; width: 0; padding-inline: 0 !important; transition: opacity 140ms var(--ease), width 140ms var(--ease); }
+.tag-chip:hover .tag-chip-exclude, .tag-chip:focus-within .tag-chip-exclude { opacity: 1; width: auto; padding-inline: 7px !important; }
+.tag-chip:hover { border-color: color-mix(in srgb, var(--signal) 45%, var(--border)); }
+.tag-chip.is-include { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 16%, transparent); }
+.tag-chip.is-include button { color: var(--text); }
+.tag-chip.is-exclude { border-color: color-mix(in srgb, #ff5d73 70%, transparent); background: color-mix(in srgb, #ff5d73 14%, transparent); }
+.tag-chip.is-exclude button { color: #ff8c9b; text-decoration: line-through; }
+@media (max-width: 760px) { .tag-cloud { display: flex !important; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .tag-chip { flex: none; } }
+.pack-genre-missing { color: var(--warning, #ffb23f); }

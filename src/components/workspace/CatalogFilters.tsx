@@ -1,12 +1,22 @@
 import { SavedFilters } from "./SavedFilters";
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, Minus, X } from "lucide-react";
 import { call } from "../../api";
 import { t } from "../../i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
 import type { Query } from "../../types";
 import { GlassPopover } from "./Primitives";
-type Facets = { instruments: string[]; genres: string[]; tags: string[]; counts?: Record<string, Record<string, number>> };
+import { parseSmartQuery } from "../../search/smartQuery";
+import { typeLabel } from "../../search/soundTypes";
+type Counted = { value: string; count: number };
+/** Splice-style facets from `library_facets`, counted over the current results. */
+export type SmartFacets = {
+  total: number;
+  instruments: (Counted & { types: Counted[] })[];
+  genres: Counted[];
+  chips: (Counted & { state: "" | "include" | "exclude" })[];
+};
+type Facets = { instruments: string[]; genres: string[]; tags: string[]; counts?: Record<string, Record<string, number>>; smart?: SmartFacets };
 export function CatalogFilters({ w }: { w: Workspace }) {
   const [open, setOpen] = useState("");
   const [facets, setFacets] = useState<Facets>({
@@ -14,9 +24,20 @@ export function CatalogFilters({ w }: { w: Workspace }) {
     genres: [],
     tags: [],
   });
+  // The same query the result list uses, so every count matches what a click returns.
+  const smartText = parseSmartQuery(w.search);
+  const facetQuery = JSON.stringify({
+    ...smartText.filters,
+    ...Object.fromEntries(Object.entries(w.query).filter(([k, v]) => v !== undefined && k !== "offset" && k !== "limit")),
+    types: [...new Set([...(smartText.filters.types ?? []), ...(w.query.types ?? [])])],
+    text: smartText.text,
+    pack: w.pack,
+    hideDemo: w.preferences?.showDemoSounds === false,
+    favorites: w.page === "favorites",
+  });
   useEffect(() => {
     let active = true;
-    void call<Facets>("library_facets")
+    const timer = window.setTimeout(() => void call<Facets>("library_facets", { query: JSON.parse(facetQuery) })
       .then((v) => {
         if (
           active &&
@@ -27,11 +48,23 @@ export function CatalogFilters({ w }: { w: Workspace }) {
         )
           setFacets(v);
       })
-      .catch(() => {});
+      .catch(() => {}), 150);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [w.stats.samples, w.preferences?.showDemoSounds]);
+  }, [w.stats.samples, facetQuery]);
+  const smart = facets.smart;
+  const types = w.query.types ?? [];
+  const excluded = w.query.excludeTypes ?? [];
+  const toggleType = (value: string, exclude = false) => {
+    const inc = types.filter((t) => t !== value);
+    const exc = excluded.filter((t) => t !== value);
+    const wasInc = types.includes(value);
+    const wasExc = excluded.includes(value);
+    if (exclude) patch({ types: inc, excludeTypes: wasExc ? exc : [...exc, value] });
+    else patch({ types: wasInc || wasExc ? inc : [...inc, value], excludeTypes: exc });
+  };
   const patch = (value: Partial<Query>) =>
     w.setQuery((q) => ({ ...q, ...value, offset: 0 }));
   const menu = (
@@ -122,6 +155,10 @@ export function CatalogFilters({ w }: { w: Workspace }) {
     });
   if (w.query.downloaded)
     chips.push({ label: t("Downloaded"), clear: { downloaded: false } });
+  for (const type of w.query.types ?? [])
+    chips.push({ label: typeLabel(type), clear: { types: (w.query.types ?? []).filter((x) => x !== type) } });
+  for (const type of w.query.excludeTypes ?? [])
+    chips.push({ label: `− ${typeLabel(type)}`, clear: { excludeTypes: (w.query.excludeTypes ?? []).filter((x) => x !== type) } });
   return (
     <div className="catalog-filter-area">
       <SavedFilters
@@ -142,7 +179,41 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           <CheckCircle2 size={16} />
           {t("Downloaded")}
         </button>
-        {menu(
+        {smart ? menu(
+          "instrument",
+          "Instruments",
+          !!w.query.instrument || types.length > 0,
+          <div className="filter-options instrument-tree">
+            <button aria-pressed={!w.query.instrument && !types.length} onClick={() => { patch({ instrument: undefined, types: [] }); setOpen(""); }}>
+              {t("Any")}
+            </button>
+            {smart.instruments.map((group) => (
+              <div key={group.value} className="instrument-group">
+                <button
+                  aria-pressed={w.query.instrument === group.value && !types.length}
+                  onClick={() => { patch({ instrument: group.value, types: [] }); setOpen(""); }}
+                >
+                  {t(group.value)}
+                  <small className="filter-count-badge">{group.count.toLocaleString()}</small>
+                </button>
+                {group.types.length > 0 && (
+                  <div className="instrument-types">
+                    {group.types.map((sub) => (
+                      <button
+                        key={sub.value}
+                        aria-pressed={w.query.instrument === group.value && types.includes(sub.value)}
+                        onClick={() => { patch({ instrument: group.value, types: [sub.value], excludeTypes: [] }); setOpen(""); }}
+                      >
+                        {typeLabel(sub.value)}
+                        <small className="filter-count-badge">{sub.count.toLocaleString()}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>,
+        ) : menu(
           "instrument",
           "Instruments",
           !!w.query.instrument,
@@ -163,7 +234,21 @@ export function CatalogFilters({ w }: { w: Workspace }) {
             ),
           ),
         )}
-        {menu(
+        {smart ? menu(
+          "genre",
+          "Genres",
+          !!w.query.genre,
+          <div className="filter-options">
+            <button aria-pressed={!w.query.genre} onClick={() => { patch({ genre: undefined }); setOpen(""); }}>{t("Any")}</button>
+            {smart.genres.map((g) => (
+              <button key={g.value} aria-pressed={w.query.genre === g.value} onClick={() => { patch({ genre: g.value }); setOpen(""); }}>
+                {t(g.value)}
+                <small className="filter-count-badge">{g.count.toLocaleString()}</small>
+              </button>
+            ))}
+            {smart.genres.length === 0 && <p className="similar-note">{t("No genres detected for these sounds yet")}</p>}
+          </div>,
+        ) : menu(
           "genre",
           "Genres",
           !!w.query.genre,
@@ -303,7 +388,30 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           options("kind", ["Loop", "One-shot"]),
         )}
       </div>
-      {facets.tags.length > 0 && (
+      {smart ? (
+        smart.chips.length > 0 && (
+          <div className="catalog-tags tag-cloud" aria-label={t("Sound types")}>
+            {smart.chips.map((chip) => (
+              <span key={chip.value} className={`tag-chip ${chip.state ? `is-${chip.state}` : ""}`}>
+                <button
+                  aria-pressed={chip.state === "include"}
+                  title={t("Click to include, ⌥-click to exclude")}
+                  onClick={(e) => toggleType(chip.value, e.altKey)}
+                >
+                  {chip.state === "exclude" && <Minus size={12} aria-hidden="true" />}
+                  {typeLabel(chip.value)}
+                  {chip.state !== "exclude" && <small>{chip.count.toLocaleString()}</small>}
+                </button>
+                {!chip.state && (
+                  <button className="tag-chip-exclude" aria-label={`${t("Exclude")} ${typeLabel(chip.value)}`} onClick={() => toggleType(chip.value, true)}>
+                    <Minus size={12} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )
+      ) : facets.tags.length > 0 && (
         <div className="catalog-tags" aria-label={t("Suggested tags")}>
           {facets.tags.slice(0, 12).map((tag) => (
             <button

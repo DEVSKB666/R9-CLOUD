@@ -1,5 +1,6 @@
+import { extractSoundWords } from "../search/soundTypes";
 // Development-only visual fixtures. Never imported on native Tauri or production builds.
-import type { Playback, Sample, Settings } from "../types";
+import type { Playback, Query, Sample, Settings } from "../types";
 const packs = [
   ["night", "Midnight Circuit", "rose", "Techno"],
   ["velvet", "Velvet Hours", "amber", "House"],
@@ -219,12 +220,34 @@ export async function previewCall(
       demoSamples: 0,
     };
   if (command === "warm_preview") return null;
-  if (command === "library_facets")
+  if (command === "library_facets") {
+    // UI preview: classify the fixture sounds with the same vocabulary as the app
+    // and count over the current filters (each facet leaves its own filter out).
+    const q = ((args as { query?: Query }).query ?? {}) as Partial<Query>;
+    const rows = sounds.map((s) => ({ s, types: extractSoundWords(s.name).types }));
+    const pass = (r: (typeof rows)[number], skip: "instrument" | "genre" | "types" | "") =>
+      (skip === "instrument" || !q.instrument || r.s.instrument === q.instrument) &&
+      (skip === "genre" || !q.genre || r.s.genre === q.genre) &&
+      (skip === "types" || ((q.types ?? []).every((t) => r.types.includes(t)) && !(q.excludeTypes ?? []).some((t) => r.types.includes(t))));
+    const count = (values: string[]) => Object.entries(values.reduce<Record<string, number>>((m, v) => ({ ...m, [v]: (m[v] ?? 0) + 1 }), {}))
+      .map(([value, n]) => ({ value, count: n })).sort((a, b) => b.count - a.count);
+    const byParent = rows.filter((r) => pass(r, "instrument") && (q.genre ? r.s.genre === q.genre : true));
+    const instruments = count(byParent.map((r) => r.s.instrument)).map((i) => ({
+      ...i, types: count(byParent.filter((r) => r.s.instrument === i.value).flatMap((r) => r.types)),
+    }));
+    const chipRows = rows.filter((r) => pass(r, "types"));
+    const active = [...(q.types ?? []).map((v) => [v, "include"]), ...(q.excludeTypes ?? []).map((v) => [v, "exclude"])] as [string, string][];
+    const chips = [
+      ...active.map(([value, state]) => ({ value, count: chipRows.filter((r) => r.types.includes(value)).length, state })),
+      ...count(chipRows.flatMap((r) => r.types)).filter((c) => !active.some(([v]) => v === c.value) && c.count < chipRows.length).map((c) => ({ ...c, state: "" })),
+    ].slice(0, 12);
     return {
       instruments: [...new Set(sounds.map((s) => s.instrument))],
       genres: [...new Set(sounds.map((s) => s.genre))],
-      tags: [...new Set(sounds.flatMap((s) => s.tags))].slice(0, 24),
+      tags: [],
+      smart: { total: chipRows.length, instruments, genres: count(rows.filter((r) => pass(r, "genre")).map((r) => r.s.genre)), chips },
     };
+  }
   if (command === "list_packs") return packs;
   if (command === "get_session")
     return {
