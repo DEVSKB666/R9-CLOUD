@@ -55,6 +55,22 @@ struct Shared {
     preparing: AtomicBool,
     generation: AtomicU64,
     loaded: AtomicU64,
+    /// False while a progressive preview is still downloading: at the end of the
+    /// buffered audio the output holds (silence) instead of ending.
+    complete: AtomicBool,
+    /// Seconds of audio currently in memory (progressive previews).
+    buffered: AtomicU64,
+    /// When the current play request started (ns on the monotonic clock below).
+    requested_at: AtomicU64,
+    /// Click-to-sound latency in ms (f64 bits), `NO_TIME` until measured.
+    first_audio: AtomicU64,
+}
+
+const NO_TIME: u64 = u64::MAX;
+
+fn monotonic_ns() -> u64 {
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BASE.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
 }
 #[derive(Clone)]
 pub struct Player {
@@ -150,12 +166,74 @@ impl Player {
                 preparing: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
                 loaded: AtomicU64::new(0),
+                complete: AtomicBool::new(true),
+                buffered: AtomicU64::new(0_f64.to_bits()),
+                requested_at: AtomicU64::new(0),
+                first_audio: AtomicU64::new(NO_TIME),
             }),
             streaming: Default::default(),
         }
     }
 
+    /// Open the output device ahead of the first play. A sleeping device (macOS,
+    /// Bluetooth) can take seconds to wake; paying that at launch keeps the first
+    /// click instant. Failures are ignored here and retried on play.
+    pub fn prewarm(&self) {
+        let mut slot = self.output.lock().unwrap();
+        let _ = recover_output(
+            &mut slot,
+            |output| output.health.failed.load(Ordering::Acquire),
+            || LocalOutput::open(self.shared.clone()),
+        );
+    }
+
+    /// Start timing a play request (click → first audible frame).
+    pub fn mark_requested(&self) {
+        self.shared.requested_at.store(monotonic_ns(), Ordering::Release);
+        self.shared.first_audio.store(NO_TIME, Ordering::Release);
+    }
+
     pub fn load(&self, audio: Audio, id: String) -> anyhow::Result<()> {
+        let duration = audio.duration();
+        self.load_with(audio, id, duration, true).map(|_| ())
+    }
+
+    /// Start playing the first part of a preview that is still downloading.
+    /// `total` is the full duration (from the preview metadata) so the timeline and
+    /// seeking cover the whole sound. Returns the generation for [`Self::extend`].
+    pub fn load_partial(&self, audio: Audio, id: String, total: f64) -> anyhow::Result<u64> {
+        let total = if total.is_finite() && total > audio.duration() { total } else { audio.duration() };
+        self.load_with(audio, id, total, false)
+    }
+
+    /// Replace the buffer of the current progressive preview with a longer one,
+    /// keeping the play position. Ignored once another sound was selected.
+    pub fn extend(&self, generation: u64, audio: Audio, complete: bool) {
+        if self.shared.generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        self.shared.buffered.store(audio.duration().to_bits(), Ordering::Release);
+        if complete {
+            self.shared.duration.store(audio.duration().to_bits(), Ordering::Relaxed);
+        }
+        let audio = Arc::new(audio);
+        let slot = self.output.lock().unwrap();
+        let Some(output) = slot.as_ref() else { return };
+        // The final buffer must arrive; intermediate ones may be skipped if the
+        // audio thread is behind (a newer one follows).
+        for _ in 0..if complete { 200 } else { 1 } {
+            match output.tx.try_send(Command::Load { generation, audio: audio.clone() }) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Full(_)) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(mpsc::TrySendError::Disconnected(_)) => return,
+            }
+        }
+        if complete {
+            self.shared.complete.store(true, Ordering::Release);
+        }
+    }
+
+    fn load_with(&self, audio: Audio, id: String, total: f64, complete: bool) -> anyhow::Result<u64> {
         self.streaming.stop();
         let mut slot = self.output.lock().unwrap();
         let output = recover_output(
@@ -164,9 +242,9 @@ impl Player {
             || LocalOutput::open(self.shared.clone()).map_err(|_| PlaybackIssue::Output.into()),
         )?;
         let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.shared
-            .duration
-            .store(audio.duration().to_bits(), Ordering::Relaxed);
+        self.shared.duration.store(total.to_bits(), Ordering::Relaxed);
+        self.shared.buffered.store(audio.duration().to_bits(), Ordering::Release);
+        self.shared.complete.store(complete, Ordering::Release);
         self.shared.cursor.store(0_f64.to_bits(), Ordering::Relaxed);
         *self.shared.id.lock().unwrap() = id;
         *self.shared.issue.lock().unwrap() = None;
@@ -183,7 +261,7 @@ impl Player {
             }
             .into());
         }
-        Ok(())
+        Ok(generation)
     }
 
     pub fn begin_selection(&self, id: String) {
@@ -287,9 +365,12 @@ impl Player {
         Status {
             request_id: 0,
             state: state.into(),
-            buffered_seconds: 0.,
+            buffered_seconds: f64::from_bits(self.shared.buffered.load(Ordering::Acquire)),
             underruns: 0,
-            first_audio_ms: None,
+            first_audio_ms: match self.shared.first_audio.load(Ordering::Acquire) {
+                NO_TIME => None,
+                bits => Some(f64::from_bits(bits)),
+            },
             seek_audio_ms: None,
             playing,
             looping: self.shared.looping.load(Ordering::Relaxed),
@@ -332,6 +413,8 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
             shared.loaded.store(*loaded, Ordering::Release);
             let mut position = f64::from_bits(shared.cursor.load(Ordering::Relaxed));
             let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
+            let complete = shared.complete.load(Ordering::Acquire);
+            let mut audible = false;
             for frame in output.chunks_mut(channels) {
                 for value in frame.iter_mut() {
                     *value = T::from_sample(0.0);
@@ -344,6 +427,10 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
                     continue;
                 }
                 if position >= audio.duration() {
+                    if !complete {
+                        // Still downloading: hold here until more audio arrives.
+                        continue;
+                    }
                     if shared.looping.load(Ordering::Relaxed) {
                         position = 0.0;
                     } else {
@@ -361,7 +448,15 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
                         + audio.samples[b * audio.channels as usize + channel] * fraction;
                     *value = T::from_sample((v * volume).clamp(-1.0, 1.0));
                 }
+                audible = true;
                 position += 1.0 / rate;
+            }
+            if audible && shared.first_audio.load(Ordering::Relaxed) == NO_TIME {
+                let started = shared.requested_at.load(Ordering::Acquire);
+                if started > 0 {
+                    let ms = monotonic_ns().saturating_sub(started) as f64 / 1e6;
+                    shared.first_audio.store(ms.to_bits(), Ordering::Release);
+                }
             }
             if shared.generation.load(Ordering::Acquire) == generation
                 && !health.closed.load(Ordering::Acquire)
@@ -408,6 +503,77 @@ mod tests {
     }
 
     #[test]
+    /// End-to-end on this machine: real CDN preview, deliberately slowed download,
+    /// real output device. Run with
+    /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p samplevault progressive_preview -- --ignored --nocapture`
+    #[test]
+    #[ignore = "requires the real output device and network (set R9_PREVIEW_URL)"]
+    fn progressive_preview_plays_before_download_and_through_to_the_end() {
+        use samplevault_library::progressive::{decode_progressive, Growing, Progress};
+        let url = std::env::var("R9_PREVIEW_URL").expect("R9_PREVIEW_URL");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let bytes = rt.block_on(async { crate::remote::client().get(&url).send().await.unwrap().bytes().await.unwrap() });
+        let player = Player::new();
+        player.control("volume", Some(0.0)).unwrap();
+        player.mark_requested();
+        let started = Instant::now();
+        let growing = Growing::new();
+        // ~150 KB/s: slow enough that most files are still downloading while playing.
+        let feeder = {
+            let g = growing.clone();
+            let bytes = bytes.to_vec();
+            std::thread::spawn(move || {
+                for chunk in bytes.chunks(16 * 1024) {
+                    g.push(chunk);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                g.finish();
+                Instant::now()
+            })
+        };
+        let mut generation = None;
+        let mut full = 0.0;
+        let ext = url.rsplit('.').next().unwrap().to_owned();
+        let mut ready_at = None;
+        decode_progressive(growing.reader(Duration::from_secs(10)), &ext, 0.25, 1.0, |p| match p {
+            Progress::Ready(a) => {
+                ready_at = Some(started.elapsed());
+                generation = Some(player.load_partial(a, "s".into(), f64::INFINITY).unwrap());
+            }
+            Progress::More(a) => player.extend(generation.unwrap(), a, false),
+            Progress::Complete(a) => {
+                full = a.duration();
+                player.extend(generation.unwrap(), a, true)
+            }
+        })
+        .unwrap();
+        let download_done = feeder.join().unwrap().duration_since(started);
+        let deadline = Instant::now() + Duration::from_secs_f64(full + 5.0);
+        let mut max_position: f64 = 0.0;
+        while Instant::now() < deadline {
+            let st = player.status();
+            max_position = max_position.max(st.position);
+            if st.state == "ended" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let st = player.status();
+        let first = st.first_audio_ms.expect("audio reached the device");
+        println!(
+            "bytes={} duration={full:.2}s ready={:?} first_audio={first:.0}ms download={download_done:?} ended={} max_pos={max_position:.2}",
+            bytes.len(), ready_at.unwrap(), st.state
+        );
+        let ready_ms = ready_at.unwrap().as_secs_f64() * 1000.0;
+        assert!(first - ready_ms < 400.0, "sound follows the first decoded audio promptly");
+        if bytes.len() > 200_000 {
+            assert!(first < download_done.as_secs_f64() * 1000.0, "large previews start before the download finishes");
+        }
+        assert_eq!(st.state, "ended", "played through to the end");
+        assert!((st.duration - full).abs() < 0.01);
+        assert!(max_position >= full - 0.1, "never stopped early at the buffer edge");
+    }
+
     #[ignore = "requires access to the real default output device"]
     fn local_playback_reopens_the_default_device_after_a_failed_stream() {
         fn wait_for_audio(player: &Player, sample: &str) {

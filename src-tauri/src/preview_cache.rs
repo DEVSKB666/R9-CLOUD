@@ -12,6 +12,82 @@ use std::{
 };
 
 const INDEX_PREFIX: &str = "preview-cache:";
+const ORIGIN_KEY: &str = "preview-cdn-origin";
+/// Preview descriptors looked up ahead of a click (see [`lookup`]).
+const META_PREFIX: &str = "preview-meta:";
+const META_TTL_SECS: i64 = 24 * 3600;
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn known_meta(state: &State, id: &str) -> Option<serde_json::Value> {
+    let raw = state.library.get_value(&format!("{META_PREFIX}{id}")).ok()??;
+    let stored: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    (unix_now() - stored["at"].as_i64()? < META_TTL_SECS).then(|| stored["preview"].clone()).filter(|p| p.is_object())
+}
+
+fn forget_meta(state: &State, id: &str) {
+    let _ = state.library.delete_value(&format!("{META_PREFIX}{id}"));
+}
+
+/// Fetch preview descriptors for sounds about to be shown (one API round trip for
+/// the whole page), so clicking any of them goes straight to the CDN.
+pub async fn lookup(state: &State, ids: Vec<String>) -> Result<usize> {
+    // Searches run on every keystroke: skip ids handled recently without touching disk.
+    static RECENT: OnceLock<Mutex<std::collections::HashMap<String, i64>>> = OnceLock::new();
+    let now = unix_now();
+    let fresh: Vec<String> = {
+        let mut recent = RECENT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if recent.len() > 50_000 {
+            recent.clear();
+        }
+        let mut fresh = Vec::new();
+        for id in ids {
+            if fresh.len() >= 200 {
+                break;
+            }
+            if recent.get(&id).is_none_or(|at| now - at > META_TTL_SECS / 2) {
+                recent.insert(id.clone(), now);
+                fresh.push(id);
+            }
+        }
+        fresh
+    };
+    if fresh.is_empty() {
+        return Ok(0);
+    }
+    // One query for what is already on disk or already looked up.
+    let keys: Vec<String> = fresh.iter().flat_map(|id| [format!("{INDEX_PREFIX}{id}"), format!("{META_PREFIX}{id}")]).collect();
+    let library = state.library.clone();
+    let known = tauri::async_runtime::spawn_blocking(move || library.get_values(&keys)).await??;
+    let wanted: Vec<String> = fresh
+        .into_iter()
+        .filter(|id| {
+            !known.contains_key(&format!("{INDEX_PREFIX}{id}"))
+                && known
+                    .get(&format!("{META_PREFIX}{id}"))
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .and_then(|v| v["at"].as_i64())
+                    .is_none_or(|at| now - at >= META_TTL_SECS)
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    let response = crate::remote::request(state, "POST", "/v1/previews/lookup", Some(serde_json::json!({"ids": wanted}))).await?;
+    let pairs: Vec<(String, String)> = response["previews"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, p)| p["url"].as_str().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| valid_url(&u)))
+        .map(|(id, p)| (format!("{META_PREFIX}{id}"), serde_json::json!({"at": now, "preview": p}).to_string()))
+        .collect();
+    let library = state.library.clone();
+    let stored = pairs.len();
+    tauri::async_runtime::spawn_blocking(move || library.set_values(&pairs)).await??;
+    Ok(stored)
+}
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -86,6 +162,7 @@ async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
     };
     let url = url::Url::parse(preview["url"].as_str().context("Preview URL missing")?)?;
     ensure!(valid_url(&url), "Untrusted preview host");
+    remember_origin(state, &url);
     let expected = preview["bytes"].as_u64().context("Preview size missing")?;
     ensure!(expected > 0 && expected <= MAX_PREVIEW_BYTES, "Preview size out of range");
     let name = file_name(&url)?;
@@ -102,17 +179,23 @@ async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
             .error_for_status()?;
         let bytes = response.bytes().await?;
         ensure!(bytes.len() as u64 == expected, "Preview download was incomplete");
-        let partial = directory.join(format!("{name}.part"));
-        tokio::fs::write(&partial, &bytes).await?;
-        tokio::fs::rename(&partial, &path).await?;
+        write_atomic(&directory, &name, &bytes).await?;
     }
-    let entry = Entry {
-        file: name,
-        bytes: expected,
-        lufs: preview["lufs"].as_f64(),
-        peak: preview["peak"].as_f64(),
-    };
-    state.library.set_value(&format!("{INDEX_PREFIX}{id}"), &serde_json::to_string(&entry)?)?;
+    let entry = Entry { file: name, bytes: expected, lufs: preview["lufs"].as_f64(), peak: preview["peak"].as_f64() };
+    remember(state, id, &entry)?;
+    Ok(Some((path, entry)))
+}
+
+async fn write_atomic(directory: &std::path::Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let partial = directory.join(format!("{name}.{}.part", std::process::id()));
+    tokio::fs::write(&partial, bytes).await?;
+    tokio::fs::rename(&partial, directory.join(name)).await?;
+    Ok(())
+}
+
+/// Index a cached preview and keep the cache under the size limit.
+fn remember(state: &State, id: &str, entry: &Entry) -> Result<()> {
+    state.library.set_value(&format!("{INDEX_PREFIX}{id}"), &serde_json::to_string(entry)?)?;
     let library = state.library.clone();
     // Settings → Storage "cache size" (also chosen in first-run setup) bounds the cache.
     let limit = library
@@ -120,7 +203,169 @@ async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
         .map(|s| u64::from(s.cache_limit_gb.max(1)) * 1024 * 1024 * 1024)
         .unwrap_or(DEFAULT_LIMIT);
     tauri::async_runtime::spawn_blocking(move || evict(&library.cache_dir().join("previews"), limit));
-    Ok(Some((path, entry)))
+    Ok(())
+}
+
+/// How a progressive preview hands audio to the player.
+pub trait Sink: Send + Sync + 'static {
+    /// First playable part; returns the player generation, or `None` if this
+    /// request was superseded (another sound selected) and playback must not start.
+    fn start(&self, audio: Audio, total_seconds: f64) -> Option<u64>;
+    /// A longer buffer (or the complete one).
+    fn extend(&self, generation: u64, audio: Audio, complete: bool);
+    /// False once the user moved on: the download is cancelled.
+    fn wanted(&self) -> bool;
+}
+
+/// Outcome of [`stream_and_play`].
+pub enum Streamed {
+    /// Audio is playing; the rest downloads in the background into the disk cache.
+    Playing,
+    /// The server has no preview for this sound yet.
+    NoPreview,
+    /// The request was superseded before audio started.
+    Superseded,
+}
+
+/// Play a preview while it downloads: stream it from the CDN (one warm HTTP/2
+/// connection), decode progressively, start the player as soon as the first quarter
+/// second is ready, then grow the buffer. The finished file lands in the disk cache.
+pub async fn stream_and_play(state: &State, id: &str, sink: std::sync::Arc<dyn Sink>) -> Result<Streamed> {
+    use samplevault_library::progressive::{decode_progressive, Growing, Progress};
+    let started = std::time::Instant::now();
+    // Looked up ahead of time → no API round trip on the click.
+    let known = known_meta(state, id);
+    let from_lookup = known.is_some();
+    let preview = match known {
+        Some(preview) => preview,
+        None => {
+            let grant = crate::listen_source::playback_grant(state, id).await?;
+            match grant.get("preview").filter(|p| p.is_object()) {
+                Some(preview) => preview.clone(),
+                None => return Ok(Streamed::NoPreview),
+            }
+        }
+    };
+    let grant_ms = started.elapsed().as_millis();
+    let url = url::Url::parse(preview["url"].as_str().context("Preview URL missing")?)?;
+    ensure!(valid_url(&url), "Untrusted preview host");
+    remember_origin(state, &url);
+    let expected = preview["bytes"].as_u64().context("Preview size missing")?;
+    ensure!(expected > 0 && expected <= MAX_PREVIEW_BYTES, "Preview size out of range");
+    let name = file_name(&url)?;
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_owned()).unwrap_or_default();
+    let total = match (preview["frames"].as_f64(), preview["rate"].as_f64()) {
+        (Some(frames), Some(rate)) if rate > 0. => frames / rate,
+        _ => f64::NAN,
+    };
+    let entry = Entry { file: name.clone(), bytes: expected, lufs: preview["lufs"].as_f64(), peak: preview["peak"].as_f64() };
+    let response = state.http.get(url).timeout(Duration::from_secs(120)).send().await?;
+    if from_lookup && response.status().is_client_error() {
+        // Stale descriptor (sound re-derived): forget it and use a fresh grant.
+        forget_meta(state, id);
+        return Box::pin(stream_and_play(state, id, sink)).await;
+    }
+    let mut response = response.error_for_status()?;
+    let ttfb_ms = started.elapsed().as_millis();
+    if !sink.wanted() {
+        return Ok(Streamed::Superseded);
+    }
+
+    let growing = Growing::new();
+    let reader = growing.reader(Duration::from_secs(20));
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<bool>();
+    let decoder_sink = sink.clone();
+    let decoder = tauri::async_runtime::spawn_blocking(move || {
+        let mut ready_tx = Some(ready_tx);
+        let mut generation = None;
+        decode_progressive(reader, &extension, 0.25, 1.0, |progress| match progress {
+            Progress::Ready(audio) => {
+                generation = decoder_sink.start(audio, total);
+                if let Some(tx) = ready_tx.take() {
+                    let _ = tx.send(generation.is_some());
+                }
+            }
+            Progress::More(audio) => {
+                if let Some(g) = generation {
+                    decoder_sink.extend(g, audio, false);
+                }
+            }
+            Progress::Complete(audio) => {
+                if let Some(g) = generation {
+                    decoder_sink.extend(g, audio, true);
+                }
+            }
+        })
+    });
+
+    let feeder_state = state.clone();
+    let feeder_sink = sink.clone();
+    let feeder_growing = growing.clone();
+    let id_owned = id.to_owned();
+    let feeder = tauri::async_runtime::spawn(async move {
+        let result: Result<()> = async {
+            let mut received = 0u64;
+            while let Some(chunk) = response.chunk().await? {
+                received += chunk.len() as u64;
+                ensure!(received <= expected, "Preview larger than announced");
+                feeder_growing.push(&chunk);
+                if !feeder_sink.wanted() {
+                    anyhow::bail!("superseded");
+                }
+            }
+            ensure!(received == expected, "Preview download was incomplete");
+            feeder_growing.finish();
+            let directory = dir(&feeder_state);
+            tokio::fs::create_dir_all(&directory).await?;
+            write_atomic(&directory, &name, &feeder_growing.snapshot()).await?;
+            remember(&feeder_state, &id_owned, &entry)?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = &result {
+            feeder_growing.fail(error.to_string());
+        }
+        result
+    });
+
+    let playing = ready_rx.await.unwrap_or(false);
+    tracing::info!(target: "preview", id, from_lookup, grant_ms, ttfb_ms, ready_ms = started.elapsed().as_millis() as u64, bytes = expected, playing, "Progressive preview");
+    if playing {
+        // Finish in the background: the player already has sound.
+        tauri::async_runtime::spawn(async move {
+            if let Ok(Err(error)) = decoder.await {
+                tracing::debug!(%error, "Progressive decode ended early");
+            }
+            if let Ok(Err(error)) = feeder.await {
+                tracing::debug!(%error, "Preview download ended early");
+            }
+        });
+        return Ok(Streamed::Playing);
+    }
+    // Never started: either superseded, or the decode/download failed.
+    let decoded = decoder.await.map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    if !sink.wanted() {
+        return Ok(Streamed::Superseded);
+    }
+    let _ = feeder.await;
+    decoded.map(|_| Streamed::Superseded)
+}
+
+fn remember_origin(state: &State, url: &url::Url) {
+    let origin = url.origin().ascii_serialization();
+    if state.library.get_value(ORIGIN_KEY).ok().flatten().as_deref() != Some(origin.as_str()) {
+        let _ = state.library.set_value(ORIGIN_KEY, &origin);
+    }
+}
+
+/// Open the CDN connection ahead of the first play (TLS + HTTP/2 handshake), so the
+/// first click only pays for the bytes. The pooled connection is then kept alive.
+pub async fn preconnect(state: &State) {
+    let Some(origin) = state.library.get_value(ORIGIN_KEY).ok().flatten() else { return };
+    let Ok(url) = url::Url::parse(&origin) else { return };
+    if valid_url(&url) {
+        let _ = state.http.head(url).timeout(Duration::from_secs(10)).send().await;
+    }
 }
 
 /// Least-recently-used eviction by file access/modification time.

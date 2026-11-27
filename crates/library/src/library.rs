@@ -126,6 +126,38 @@ impl Library {
         self.connect()?.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
         Ok(())
     }
+    /// Several key/value writes in one transaction (one connection, one fsync).
+    pub fn set_values(&self, pairs: &[(String, String)]) -> Result<()> {
+        let mut db = self.connect()?;
+        let tx = db.transaction()?;
+        for (key, value) in pairs {
+            tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Values for many keys in one query (missing keys are absent).
+    pub fn get_values(&self, keys: &[String]) -> Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        if keys.is_empty() {
+            return Ok(out);
+        }
+        let db = self.connect()?;
+        for chunk in keys.chunks(500) {
+            let sql = format!("SELECT key,value FROM settings WHERE key IN ({})", vec!["?"; chunk.len()].join(","));
+            let mut statement = db.prepare(&sql)?;
+            let rows = statement.query_map(rusqlite::params_from_iter(chunk), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (k, v) = row?;
+                out.insert(k, v);
+            }
+        }
+        Ok(out)
+    }
+    pub fn delete_value(&self, key: &str) -> Result<()> {
+        self.connect()?.execute("DELETE FROM settings WHERE key=?1", [key])?;
+        Ok(())
+    }
     pub fn settings(&self) -> Result<Settings> {
         Ok(self
             .get_value("app_settings")?

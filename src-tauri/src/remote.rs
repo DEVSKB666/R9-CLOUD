@@ -58,6 +58,13 @@ pub fn client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
+        // One warm HTTP/2 connection per host (CDN, API): keep it open between plays
+        // so a click never pays DNS + TLS again (~100 ms measured).
+        .pool_idle_timeout(Duration::from_secs(600))
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .tcp_keepalive(Duration::from_secs(60))
         .build()
         .expect("HTTP client")
 }

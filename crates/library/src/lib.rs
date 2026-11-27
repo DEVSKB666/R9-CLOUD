@@ -1,3 +1,4 @@
+pub mod progressive;
 pub mod fingerprint;
 pub mod derive;
 pub mod stream_decode;

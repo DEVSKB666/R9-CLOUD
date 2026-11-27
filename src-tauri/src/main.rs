@@ -54,7 +54,19 @@ async fn library_search(
     query: SearchQuery,
 ) -> Response<SearchResult> {
     let lib = state.library.clone();
-    blocking(move || lib.search(&query)).await
+    let result = blocking(move || lib.search(&query)).await?;
+    // Look up the previews of the rows on screen in the background, so a click on
+    // any of them goes straight to the CDN (no per-play API round trip).
+    let cloud: Vec<String> = result.samples.iter().filter(|s| s.source == "cloud").map(|s| s.id.clone()).collect();
+    if !cloud.is_empty() {
+        let state = state.inner().clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = preview_cache::lookup(&state, cloud).await {
+                tracing::debug!(%error, "Preview lookup skipped");
+            }
+        });
+    }
+    Ok(result)
 }
 /// Look up catalog sounds by id (e.g. "find similar" results), in the given order.
 #[tauri::command]
@@ -233,6 +245,7 @@ async fn play_sample(
         if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
         state.player.control("stop", None).map_err(err)?;
         state.player.begin_selection(id.clone());
+        state.player.mark_requested();
         PLAY_REQUEST.fetch_add(1,Ordering::SeqCst)+1
     };
     let result = async {
@@ -277,6 +290,7 @@ async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Opt
     let request = PLAY_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
     state.player.control("stop", None).map_err(err)?;
     state.player.begin_selection(id.clone());
+    state.player.mark_requested();
     tauri::async_runtime::spawn(start_cloud(state.inner().clone(), id.clone(), request));
     Ok(json!({"id":id,"requestId":client,"state":"connecting"}))
 }
@@ -285,32 +299,69 @@ async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Opt
 /// from memory so seek and scrub are instant. Falls back to streaming the original
 /// when the server has not derived a preview yet.
 async fn start_cloud(state: State, id: String, request: u64) {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let current = || PLAY_REQUEST.load(Ordering::SeqCst) == request;
-    let hit = match preview_cache::cached(&state, &id) {
-        Some(hit) => Some(hit),
-        None => tokio::time::timeout(std::time::Duration::from_millis(2500), preview_cache::fetch(&state, &id))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten(),
-    };
-    if !current() {
-        return;
-    }
-    if let Some((path, _)) = hit {
+    // 1. Disk cache: no network at all.
+    if let Some((path, _)) = preview_cache::cached(&state, &id) {
         if let Ok(Ok(audio)) = tauri::async_runtime::spawn_blocking(move || preview_cache::decode(&path)).await {
             let _guard = PLAY_COMMIT.lock().unwrap();
-            if current() && state.player.load(audio, id.clone()).is_ok() {
-                return;
-            }
-            if !current() {
+            if !current() || state.player.load(audio, id.clone()).is_ok() {
                 return;
             }
         }
+        if !current() {
+            return;
+        }
     }
+
+    // 2. CDN: play while downloading.
+    struct PlayerSink {
+        state: State,
+        id: String,
+        request: u64,
+        abandoned: AtomicBool,
+        started: AtomicBool,
+    }
+    impl preview_cache::Sink for PlayerSink {
+        fn start(&self, audio: samplevault_library::audio::Audio, total: f64) -> Option<u64> {
+            let _guard = PLAY_COMMIT.lock().unwrap();
+            if !self.wanted() {
+                return None;
+            }
+            let generation = self.state.player.load_partial(audio, self.id.clone(), total).ok()?;
+            self.started.store(true, Ordering::Release);
+            Some(generation)
+        }
+        fn extend(&self, generation: u64, audio: samplevault_library::audio::Audio, complete: bool) {
+            self.state.player.extend(generation, audio, complete);
+        }
+        fn wanted(&self) -> bool {
+            PLAY_REQUEST.load(Ordering::SeqCst) == self.request && !self.abandoned.load(Ordering::Acquire)
+        }
+    }
+    let sink = std::sync::Arc::new(PlayerSink {
+        state: state.clone(),
+        id: id.clone(),
+        request,
+        abandoned: AtomicBool::new(false),
+        started: AtomicBool::new(false),
+    });
+    let streamed = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        preview_cache::stream_and_play(&state, &id, sink.clone()),
+    )
+    .await;
+    match streamed {
+        Ok(Ok(preview_cache::Streamed::Playing | preview_cache::Streamed::Superseded)) => return,
+        Ok(Ok(preview_cache::Streamed::NoPreview)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "Preview stream failed; streaming the original"),
+        Err(_) => tracing::warn!("Preview stream too slow; streaming the original"),
+    }
+
+    // 3. No preview yet (or the CDN failed): stream the original.
     let _guard = PLAY_COMMIT.lock().unwrap();
-    if current() {
+    sink.abandoned.store(true, Ordering::Release);
+    if current() && !sink.started.load(Ordering::Acquire) {
         if let Err(error) = state.player.streaming.start(state.clone(), id.clone(), 0.) {
             tracing::warn!(%error, "Streaming fallback could not start");
         }
@@ -560,6 +611,14 @@ fn main() {
                 drag: Arc::new(Mutex::new(None)),
             };
             tauri::async_runtime::spawn(listen_source::warm_connection(state.http.clone()));
+            {
+                let player = state.player.clone();
+                std::thread::spawn(move || player.prewarm());
+            }
+            {
+                let warm = state.clone();
+                tauri::async_runtime::spawn(async move { preview_cache::preconnect(&warm).await });
+            }
             app.manage(state.clone());
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;

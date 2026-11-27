@@ -28,3 +28,7 @@ rawzip = "=0.5.2"
 
 tempfile = "3"
 ebur128 = "0.1"
+
+[dev-dependencies]
+tokio.workspace = true
+reqwest.workspace = true

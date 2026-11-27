@@ -417,31 +417,61 @@ pub async fn run(s: AppState) -> Result<()> {
     Ok(())
 }
 
+const PREVIEW_COLUMNS: &str = "m.sample_id,m.object_key,m.codec,m.extension,m.bytes,m.rate,m.channels,m.bits,m.frames,m.lufs,m.peak";
+
+fn preview_json(s: &AppState, row: &sqlx::any::AnyRow) -> Value {
+    let key: String = row.get("object_key");
+    json!({
+        "url": public_url(s, &key),
+        "codec": row.get::<String,_>("codec"),
+        "extension": row.get::<String,_>("extension"),
+        "bytes": row.get::<i64,_>("bytes"),
+        "rate": row.get::<i64,_>("rate"),
+        "channels": row.get::<i64,_>("channels"),
+        "bits": row.get::<i64,_>("bits"),
+        "frames": row.get::<i64,_>("frames"),
+        "lufs": row.try_get::<Option<f64>,_>("lufs").ok().flatten(),
+        "peak": row.get::<f64,_>("peak"),
+    })
+}
+
 /// Preview descriptor for an authorized listener, if the derivative is ready.
 pub async fn preview_for(s: &AppState, sample: &str) -> Result<Option<Value>> {
     if s.config.preview_public_url.is_empty() {
         return Ok(None);
     }
-    let row = sqlx::query("SELECT m.object_key,m.codec,m.extension,m.bytes,m.rate,m.channels,m.bits,m.frames,m.lufs,m.peak
-        FROM media_previews m JOIN asset_registry a ON a.id=m.sample_id AND a.version=m.version WHERE m.sample_id=$1")
+    let row = sqlx::query(&format!("SELECT {PREVIEW_COLUMNS}
+        FROM media_previews m JOIN asset_registry a ON a.id=m.sample_id AND a.version=m.version WHERE m.sample_id=$1"))
         .bind(sample)
         .fetch_optional(&s.db)
         .await?;
-    Ok(row.map(|row| {
-        let key: String = row.get("object_key");
-        json!({
-            "url": public_url(s, &key),
-            "codec": row.get::<String,_>("codec"),
-            "extension": row.get::<String,_>("extension"),
-            "bytes": row.get::<i64,_>("bytes"),
-            "rate": row.get::<i64,_>("rate"),
-            "channels": row.get::<i64,_>("channels"),
-            "bits": row.get::<i64,_>("bits"),
-            "frames": row.get::<i64,_>("frames"),
-            "lufs": row.try_get::<Option<f64>,_>("lufs").ok().flatten(),
-            "peak": row.get::<f64,_>("peak"),
-        })
-    }))
+    Ok(row.map(|row| preview_json(s, &row)))
+}
+
+/// Previews for many sounds at once, under the playback-grant policy: active user,
+/// published sound in a published pack. Sounds without a ready preview are omitted.
+pub async fn previews_for_user(s: &AppState, user: &str, ids: &[String]) -> Result<serde_json::Map<String, Value>> {
+    let mut out = serde_json::Map::new();
+    if s.config.preview_public_url.is_empty() || ids.is_empty() {
+        return Ok(out);
+    }
+    let placeholders: Vec<String> = (0..ids.len()).map(|i| format!("${}", i + 2)).collect();
+    let sql = format!(
+        "SELECT {PREVIEW_COLUMNS} FROM media_previews m
+         JOIN asset_registry a ON a.id=m.sample_id AND a.version=m.version
+         JOIN samples x ON x.id=m.sample_id JOIN packs p ON p.id=x.pack_id JOIN users u ON u.id=$1
+         WHERE x.status='published' AND p.status='published' AND u.status='active'
+           AND m.sample_id IN ({})",
+        placeholders.join(",")
+    );
+    let mut query = sqlx::query(&sql).bind(user);
+    for id in ids {
+        query = query.bind(id);
+    }
+    for row in query.fetch_all(&s.db).await? {
+        out.insert(row.get::<String, _>("sample_id"), preview_json(s, &row));
+    }
+    Ok(out)
 }
 
 /// `GET /v1/waveforms/{id}/v4`: multi-resolution waveform (min/max/RMS/bands).
@@ -530,6 +560,34 @@ pub async fn retry(State(s): State<AppState>, _owner: crate::auth::Owner) -> Api
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batch_preview_lookup_follows_the_playback_policy() {
+        let (_dir, mut s) = crate::security_tests::setup().await;
+        std::sync::Arc::make_mut(&mut s.config).preview_public_url = "https://preview.example".into();
+        let alice = "00000000-0000-4000-8000-000000000002";
+        for (id, pack, pack_status) in [("s-ok", "p-live", "published"), ("s-draft-pack", "p-draft", "draft"), ("s-no-preview", "p-live", "published")] {
+            sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,$1,$2,0) ON CONFLICT(id) DO NOTHING")
+                .bind(pack).bind(pack_status).execute(&s.db).await.unwrap();
+            sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,created_at) VALUES($1,$2,$1,$1,10,'published',0)")
+                .bind(id).bind(pack).execute(&s.db).await.unwrap();
+            sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,root_id,version,created_at) VALUES($1,'audio',$1,$2,'r','v1',0)")
+                .bind(id).bind(pack).execute(&s.db).await.unwrap();
+            if id != "s-no-preview" {
+                sqlx::query("INSERT INTO media_previews(sample_id,version,content_hash,object_key,codec,extension,bytes,rate,channels,bits,frames,lufs,peak,created_at)
+                    VALUES($1,'v1','h','previews/v1/ab/abc.flac','flac','flac',100,44100,2,24,44100,NULL,0.5,0)")
+                    .bind(id).execute(&s.db).await.unwrap();
+            }
+        }
+        sqlx::query("UPDATE users SET status='active' WHERE id=$1").bind(alice).execute(&s.db).await.unwrap();
+        let ids: Vec<String> = ["s-ok", "s-draft-pack", "s-no-preview", "unknown"].map(String::from).into();
+        let found = previews_for_user(&s, alice, &ids).await.unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["s-ok"], "only published sounds with a ready preview");
+        assert_eq!(found["s-ok"]["url"], "https://preview.example/previews/v1/ab/abc.flac");
+        assert_eq!(found["s-ok"]["frames"], 44100);
+        sqlx::query("UPDATE users SET status='pending' WHERE id=$1").bind(alice).execute(&s.db).await.unwrap();
+        assert!(previews_for_user(&s, alice, &ids).await.unwrap().is_empty(), "inactive users get nothing");
+    }
 
     #[tokio::test]
     async fn jobs_enqueue_once_and_complete_under_the_real_schema() {

@@ -420,6 +420,7 @@ pub fn router(state: AppState) -> Router {
             post(drive_extract::action),
         )
         .route("/v1/playback-grants", post(full_stream::grant))
+        .route("/v1/previews/lookup", post(full_stream::preview_lookup))
         .route("/v1/admin/full-stream",get(full_stream::admin_status))
         .route("/v1/catalog", get(routes::catalog))
         .route("/v1/catalog/assets", get(catalog_extras::list))

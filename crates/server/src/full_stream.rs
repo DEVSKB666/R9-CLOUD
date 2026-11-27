@@ -271,6 +271,37 @@ pub async fn grant(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct LookupInput {
+    ids: Vec<String>,
+}
+
+/// `POST /v1/previews/lookup`: preview descriptors for the sounds on screen, in one
+/// round trip, so a click goes straight to the CDN without a per-play grant
+/// (~300 ms to the API, measured). Same access policy as [`grant`]; previews are
+/// immutable content-addressed objects.
+pub async fn preview_lookup(
+    State(s): State<AppState>,
+    Listener(user): Listener,
+    Json(input): Json<LookupInput>,
+) -> ApiResult<(HeaderMap, Json<Value>)> {
+    if input.ids.len() > 200 {
+        return Err(ApiError::bad("At most 200 sounds per lookup"));
+    }
+    if input.ids.iter().any(|id| id.len() > 64
+        || !(uuid::Uuid::parse_str(id).is_ok() || samplevault_library::cloud::valid_sha(id)))
+    {
+        return Err(ApiError::bad("Invalid sample ID"));
+    }
+    // Not counted against the per-play throttle (it runs as rows scroll into view);
+    // the API's per-IP rate limiter bounds it.
+    let previews = crate::derive::previews_for_user(&s, &user.sub, &input.ids).await?;
+    Ok((
+        HeaderMap::from_iter([(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"))]),
+        Json(json!({"previews": previews})),
+    ))
+}
+
 pub(crate) fn v3() -> bool {
     std::env::var("SAMPLEVAULT_PLAYBACK_V3").as_deref() == Ok("1")
 }
