@@ -81,11 +81,76 @@ pub(crate) async fn retire_archive_twins(s: &AppState) -> Result<Vec<String>> {
 }
 
 /// Background pass, every few minutes, in the import worker.
+/// Background job kinds keyed by sample, with their terminal state.
+const SAMPLE_JOBS: &[(&str, &str)] = &[("derive-v1", "done"), ("preview", "complete"), ("waveform", "complete"), ("waveform-envelope", "complete")];
+
+/// The sample a job is for: the payload is either the sample id or `{"id": …}`.
+fn job_sample(payload: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| payload.to_owned())
+}
+
+/// Close pending jobs whose sound was deleted or retired (duplicate, unpublished):
+/// they can never run, yet they kept the admin queues "busy" forever. Returns how
+/// many were closed.
+pub async fn prune_orphan_jobs(s: &AppState) -> Result<u64> {
+    let mut closed = 0;
+    for (kind, terminal) in SAMPLE_JOBS {
+        let rows = sqlx::query("SELECT id,payload FROM source_jobs WHERE kind=$1 AND state IN ('queued','retry','running')")
+            .bind(*kind)
+            .fetch_all(&s.db)
+            .await?;
+        let jobs: Vec<(String, String)> = rows.iter().map(|r| (r.get::<String, _>("id"), job_sample(&r.get::<String, _>("payload")))).collect();
+        let mut published = std::collections::HashSet::new();
+        for chunk in jobs.chunks(500) {
+            let placeholders: Vec<String> = (1..=chunk.len()).map(|i| format!("${i}")).collect();
+            let sql = format!("SELECT id FROM samples WHERE status='published' AND id IN ({})", placeholders.join(","));
+            let mut q = sqlx::query(&sql);
+            for (_, sample) in chunk {
+                q = q.bind(sample);
+            }
+            for r in q.fetch_all(&s.db).await? {
+                published.insert(r.get::<String, _>("id"));
+            }
+        }
+        let orphans: Vec<&String> = jobs.iter().filter(|(_, sample)| !published.contains(sample)).map(|(id, _)| id).collect();
+        for chunk in orphans.chunks(500) {
+            let placeholders: Vec<String> = (3..chunk.len() + 3).map(|i| format!("${i}")).collect();
+            let sql = format!(
+                "UPDATE source_jobs SET state=$1,error=$2 WHERE state IN ('queued','retry','running') AND id IN ({})",
+                placeholders.join(",")
+            );
+            let mut q = sqlx::query(&sql).bind(*terminal).bind("Skipped: the sound was removed or merged as a duplicate");
+            for id in chunk {
+                q = q.bind(*id);
+            }
+            closed += q.execute(&s.db).await?.rows_affected();
+        }
+    }
+    // Legacy waveform kinds: no worker serves them any more (waveform-v3 and the
+    // v4 previews replaced them), so pending ones would wait forever.
+    closed += sqlx::query(
+        "UPDATE source_jobs SET state='complete',error='Superseded by waveform-v3' WHERE kind IN ('waveform','waveform-envelope') AND state IN ('queued','retry','running')",
+    )
+    .execute(&s.db)
+    .await?
+    .rows_affected();
+    if closed > 0 {
+        tracing::info!(closed, "Closed jobs for removed sounds and retired job kinds");
+    }
+    Ok(closed)
+}
+
 pub fn start(s: AppState) {
     tokio::spawn(async move {
         loop {
             if let Err(error) = retire_archive_twins(&s).await {
                 tracing::warn!(%error, "Duplicate pass deferred");
+            }
+            if let Err(error) = prune_orphan_jobs(&s).await {
+                tracing::warn!(%error, "Orphan job pass deferred");
             }
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
         }
@@ -109,6 +174,38 @@ mod tests {
             .bind(id).bind(pack).bind(filename).bind(bytes).execute(&s.db).await.unwrap();
         sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,root_id,created_at) VALUES($1,'audio',$2,$3,'root-1',0)")
             .bind(id).bind(key).bind(pack).execute(&s.db).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn jobs_for_removed_or_duplicate_sounds_are_closed() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        sample(&s, "live", "p", "k1", "Kick.wav", 10).await;
+        sample(&s, "dupe", "p", "k2", "Kick2.wav", 10).await;
+        sqlx::query("UPDATE samples SET status='duplicate' WHERE id='dupe'").execute(&s.db).await.unwrap();
+        for (id, kind, payload) in [
+            ("derive-v1:live:v", "derive-v1", "live"),
+            ("derive-v1:dupe:v", "derive-v1", "dupe"),
+            ("derive-v1:gone:v", "derive-v1", "gone"),
+            ("preview-v4:gone:v", "preview", r#"{"id":"gone"}"#),
+            ("preview-v4:live:v", "preview", r#"{"id":"live"}"#),
+            ("waveform-v2:dupe:", "waveform", "dupe"),
+            ("waveform-v2:live:", "waveform", "live"),
+        ] {
+            sqlx::query("INSERT INTO source_jobs(id,kind,payload) VALUES($1,$2,$3)").bind(id).bind(kind).bind(payload).execute(&s.db).await.unwrap();
+        }
+        assert_eq!(prune_orphan_jobs(&s).await.unwrap(), 5);
+        let state = |id: &'static str| {
+            let db = s.db.clone();
+            async move { sqlx::query_scalar::<_, String>("SELECT state FROM source_jobs WHERE id=$1").bind(id).fetch_one(&db).await.unwrap() }
+        };
+        assert_eq!(state("derive-v1:live:v").await, "queued", "live sounds keep their jobs");
+        assert_eq!(state("preview-v4:live:v").await, "queued");
+        assert_eq!(state("derive-v1:dupe:v").await, "done");
+        assert_eq!(state("derive-v1:gone:v").await, "done");
+        assert_eq!(state("preview-v4:gone:v").await, "complete");
+        assert_eq!(state("waveform-v2:dupe:").await, "complete");
+        assert_eq!(state("waveform-v2:live:").await, "complete", "retired job kind: no worker serves it");
+        assert_eq!(prune_orphan_jobs(&s).await.unwrap(), 0, "idempotent");
     }
 
     #[tokio::test]

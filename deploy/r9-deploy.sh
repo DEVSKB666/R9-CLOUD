@@ -9,7 +9,11 @@ TAG="${SSH_ORIGINAL_COMMAND:-}"
 IMAGE="ghcr.io/devskb666/r9-cloud-server:${TAG}"
 DIR=/home/ubuntu/samplevault/owner-pilot
 ENV_FILE="$DIR/pilot-runtime.env"
-SERVICES=(api media import catalog-previews derive)
+# Every long-running service, including the background workers that live in compose
+# profiles (analysis/covers/waveforms). Leaving a worker out here means it never
+# starts or keeps running an old image, and its queue never drains.
+SERVICES=(api media import catalog-previews derive worker covers waveforms)
+PROFILES=(--profile analysis --profile covers --profile waveforms)
 
 read -r TOKEN
 echo "$TOKEN" | sudo docker login ghcr.io -u devskb666 --password-stdin >/dev/null
@@ -21,7 +25,7 @@ set_image() { sudo sed -i "s#^SAMPLEVAULT_OWNER_IMAGE=.*#SAMPLEVAULT_OWNER_IMAGE
 up() {
   # The Cloudflare tunnel is part of this compose project (service "tunnel") and is
   # left running across app deploys so public traffic never drops.
-  (cd "$DIR/deploy" && sudo docker compose --env-file ../pilot-runtime.env -f owner-pilot.compose.yaml up -d "${SERVICES[@]}")
+  (cd "$DIR/deploy" && sudo docker compose --env-file ../pilot-runtime.env -f owner-pilot.compose.yaml "${PROFILES[@]}" up -d "${SERVICES[@]}")
 }
 healthy() {
   for _ in $(seq 1 36); do
