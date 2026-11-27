@@ -52,17 +52,25 @@ fn with_research(mut v: Value, r: &sqlx::any::AnyRow) -> Value {
     v
 }
 
+/// Public, identical for everyone: a CDN may serve it from the nearest edge and
+/// keep serving a slightly stale copy while it refreshes.
+const PUBLIC_CACHE: &str = "public, max-age=30, s-maxage=60, stale-while-revalidate=600";
+
+fn cached(json: Value) -> ([(axum::http::header::HeaderName, &'static str); 1], Json<Value>) {
+    ([(axum::http::header::CACHE_CONTROL, PUBLIC_CACHE)], Json(json))
+}
+
 /// `GET /v1/artists`: published artist pages and collections.
-pub async fn list(State(s): State<AppState>) -> ApiResult<Json<Value>> {
+pub async fn list(State(s): State<AppState>) -> ApiResult<([(axum::http::header::HeaderName, &'static str); 1], Json<Value>)> {
     let rows = sqlx::query("SELECT * FROM artists WHERE published=1 ORDER BY sort_order,name LIMIT 200")
         .fetch_all(&s.db)
         .await?;
-    Ok(Json(json!({"artists": rows.iter().map(|r| row_json(r, false)).collect::<Vec<_>>()})))
+    Ok(cached(json!({"artists": rows.iter().map(|r| row_json(r, false)).collect::<Vec<_>>()})))
 }
 
 /// `GET /v1/artists/{slug}`: page data plus "Sound DNA" (kind/character/instrument mix
 /// of the linked packs) and signature sounds (owner-picked, else the first of each pack).
-pub async fn detail(State(s): State<AppState>, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn detail(State(s): State<AppState>, Path(slug): Path<String>) -> ApiResult<([(axum::http::header::HeaderName, &'static str); 1], Json<Value>)> {
     let row = sqlx::query("SELECT * FROM artists WHERE slug=$1 AND published=1")
         .bind(&slug)
         .fetch_optional(&s.db)
@@ -117,7 +125,7 @@ pub async fn detail(State(s): State<AppState>, Path(slug): Path<String>) -> ApiR
         page["signatureIds"] = json!(fallback);
     }
     page["dna"] = json!({"instruments": instruments, "characters": characters, "kinds": kinds});
-    Ok(Json(page))
+    Ok(cached(page))
 }
 
 #[derive(Deserialize)]
@@ -361,9 +369,9 @@ mod tests {
         let err = upsert(State(s.clone()), owner(), Path("melodic".into()), Json(input("inspired", "https://x/y.jpg", true))).await.unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
         let _ = upsert(State(s.clone()), owner(), Path("melodic".into()), Json(input("inspired", "", false))).await.unwrap();
-        assert!(list(State(s.clone())).await.unwrap().0["artists"].as_array().unwrap().is_empty(), "drafts are not public");
+        assert!(list(State(s.clone())).await.unwrap().1.0["artists"].as_array().unwrap().is_empty(), "drafts are not public");
         let _ = upsert(State(s.clone()), owner(), Path("melodic".into()), Json(input("inspired", "", true))).await.unwrap();
-        let page = detail(State(s.clone()), Path("melodic".into())).await.unwrap().0;
+        let page = detail(State(s.clone()), Path("melodic".into())).await.unwrap().1.0;
         assert_eq!(page["palette"], json!(["#7c6bff"]), "invalid colours dropped");
         assert_eq!(page["heroImage"], "");
         assert_eq!(page["bio"], "", "inspired pages never show an artist bio");
@@ -395,7 +403,7 @@ mod tests {
         i.images = vec!["https://preview.example/a.jpg".into()];
         i.reference_ids = vec!["s1".into()];
         let _ = upsert(State(s.clone()), owner(), Path("x-official".into()), Json(i)).await.unwrap();
-        let page = detail(State(s.clone()), Path("x-official".into())).await.unwrap().0;
+        let page = detail(State(s.clone()), Path("x-official".into())).await.unwrap().1.0;
         assert_eq!(page["images"], json!(["https://preview.example/a.jpg"]));
         assert_eq!(page["referenceIds"], json!(["s1"]));
     }
@@ -411,7 +419,7 @@ mod tests {
         let mut i = input("official", "", true);
         i.reference_ids = vec!["r1".into(), "r2".into(), "r3".into()];
         let _ = upsert(State(s.clone()), owner(), Path("ref-only".into()), Json(i)).await.unwrap();
-        let page = detail(State(s), Path("ref-only".into())).await.unwrap().0;
+        let page = detail(State(s), Path("ref-only".into())).await.unwrap().1.0;
         assert_eq!(page["dna"]["instruments"], json!({"Piano": 2, "Guitar": 1}));
     }
 
@@ -419,7 +427,7 @@ mod tests {
     async fn official_pages_keep_approved_media() {
         let (_dir, s) = crate::security_tests::setup().await;
         let _ = upsert(State(s.clone()), owner(), Path("official-x".into()), Json(input("official", "https://cdn.example/x.jpg", true))).await.unwrap();
-        let page = detail(State(s.clone()), Path("official-x".into())).await.unwrap().0;
+        let page = detail(State(s.clone()), Path("official-x".into())).await.unwrap().1.0;
         assert_eq!(page["heroImage"], "https://cdn.example/x.jpg");
         assert_eq!(page["bio"], "bio");
         assert!(upsert(State(s), owner(), Path("Bad Slug".into()), Json(input("official", "", true))).await.is_err());
