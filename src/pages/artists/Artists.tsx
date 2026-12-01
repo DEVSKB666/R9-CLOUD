@@ -9,7 +9,7 @@ import type { Workspace } from "../../hooks/useWorkspace";
 import type { Sample } from "../../lib/types";
 import { PackArt } from "../../components/ui/Waveform";
 import { BlurText, SpotlightCard } from "../../components/reactbits";
-import { PackCard } from "../library/LibraryView";
+import { PackCard } from "../packs/PackCard";
 import { SoundSculpture } from "./SoundSculpture";
 import { ArtistShowcase, DnaRadar, HeroCarousel, PackRail, cardImage, type MatchedPack } from "./ArtistShow";
 

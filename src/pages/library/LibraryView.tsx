@@ -1,26 +1,11 @@
 import { PackPrepare } from "./PackPrepare";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import {
-  ArrowDownUp,
-  ArrowUpRight,
-  Check,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Cloud,
-  GripVertical,
-  Heart,
-  LoaderCircle,
-  Play,
-  Pause,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
+import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { time, remote } from "../../lib/api";
 import { useSamplePlayback, warmSample, cancelWarmSample } from "../../hooks/playback";
-import type { Pack, Workspace } from "../../hooks/useWorkspace";
+import type { Workspace } from "../../hooks/useWorkspace";
 import type { Sample } from "../../lib/types";
 import { hasWaveform, needsWaveform, prioritizeWaveforms, waveformCoverage } from "../../hooks/waveforms";
 import { PackArt, Waveform } from "../../components/ui/Waveform";
@@ -29,9 +14,10 @@ import { GlassPopover, IconButton } from "../../components/ui/Primitives";
 import { SoundActions, type Delivery } from "../../app/shell/SoundActions";
 import { CatalogFilters } from "./CatalogFilters";
 import { PackMediaTabs } from "../media/MediaCatalog";
-import { BlurText, CountUp, TiltedCard } from "../../components/reactbits";
+import { BlurText, CountUp } from "../../components/reactbits";
 import { EmptyCrate, EqBars, SearchWave, UnpluggedCable } from "../../components/art";
 import { parseSmartQuery } from "../../lib/search/smartQuery";
+import { PackCard } from "../packs/PackCard";
 
 /** Shows which filters were understood from a natural-language search. */
 function SmartSearchHint({ search }: { search: string }) {
@@ -42,51 +28,6 @@ function SmartSearchHint({ search }: { search: string }) {
       <span>{t("Understood")}</span>
       {recognised.map((label) => <em key={label}>{label}</em>)}
     </p>
-  );
-}
-export function PackCard({
-  pack,
-  onOpen,
-  compact = false,
-}: {
-  pack: Pack;
-  onOpen: () => void;
-  compact?: boolean;
-}) {
-  return (
-    <button
-      className={`pack-card ${compact ? "pack-card-compact" : ""}`}
-      onClick={onOpen}
-      title={pack.name}
-    >
-      {compact ? (
-        <PackArt
-          color={pack.color}
-          name={pack.name}
-          small
-          coverAssetId={pack.coverAssetId}
-        />
-      ) : (
-        <TiltedCard className="pack-tilt" rotateAmplitude={9}>
-          <PackArt
-            color={pack.color}
-            name={pack.name}
-            coverAssetId={pack.coverAssetId}
-          />
-        </TiltedCard>
-      )}
-      <span className="pack-caption">
-        <strong>{pack.name}</strong>
-        <small>
-          {compact
-            ? `${pack.count} ${t("sounds")}`
-            : [pack.genre, `${pack.count} ${t("sounds")}`].filter(Boolean).join(" · ")}
-        </small>
-      </span>
-      <span className="pack-open">
-        <ArrowUpRight size={16} />
-      </span>
-    </button>
   );
 }
 function Filters({ w }: { w: Workspace }) {
@@ -870,36 +811,3 @@ const SoundRow = memo(function SoundRow({
     </div>
   );
 },(a,b)=>a.sample===b.sample&&a.index===b.index&&a.checked===b.checked&&a.selected===b.selected&&a.busy===b.busy&&a.transfer===b.transfer&&a.w===b.w&&a.delivery===b.delivery&&a.onDetails===b.onDetails);
-export function PackGallery({ w }: { w: Workspace }) {
-  return (
-    <section className="page-layout">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">{t("A WORLD OF SOUND")}</div>
-          <BlurText text={t("Sample packs")} className="page-title" />
-          <p>{t("New folders become packs automatically.")}</p>
-        </div>
-        <span className="heading-count"><CountUp to={w.packs.length} /></span>
-      </div>
-      {w.packs.length ? (
-        <div className="all-packs-grid">
-          {w.packs.map((pack) => (
-            <PackCard
-              key={pack.id}
-              pack={pack}
-              onOpen={() => w.openPack(pack.id)}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="empty-state">
-          <EmptyCrate size={128} />
-          <h2>{t("Your library starts here")}</h2>
-          <p>
-            {t("Connect your workspace to discover your sound collection.")}
-          </p>
-        </div>
-      )}
-    </section>
-  );
-}

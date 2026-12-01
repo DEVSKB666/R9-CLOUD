@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { SettingsPage } from "../Pages";
+import { SettingsPage } from "./SettingsPage";
 import { call } from "../../lib/api";
 import { previewCall } from "../../preview/bridge";
 import { t } from "../../lib/i18n";

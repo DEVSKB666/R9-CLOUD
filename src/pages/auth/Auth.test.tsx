@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "../../app/App";
-import { SignIn } from "../Pages";
+import { SignIn } from "./SignIn";
 import { call, remote } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { previewCall } from "../../preview/bridge";
