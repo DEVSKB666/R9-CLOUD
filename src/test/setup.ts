@@ -61,3 +61,8 @@ if (!("IntersectionObserver" in globalThis)) {
 import { afterEach as afterEachCache } from "vitest";
 import { clearRemoteCache } from "../remoteCache";
 afterEachCache(() => clearRemoteCache());
+
+// findBy*/waitFor default to 1 s, which fails spuriously when the machine is busy
+// (e.g. a Rust build running). Allow 4 s; assertions are unchanged.
+import { configure } from "@testing-library/react";
+configure({ asyncUtilTimeout: 4000 });

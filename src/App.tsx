@@ -1,3 +1,4 @@
+import { readCached } from "./remoteCache";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -518,7 +519,7 @@ function Sidebar({
               page: "favorites",
               label: "Favorites",
               Icon: Heart,
-              count: 0,
+              count: w.stats.favorites ?? 0,
             },
             {
               page: "presets",
@@ -542,7 +543,7 @@ function Sidebar({
               page: "artists",
               label: "Artists",
               Icon: Sparkles,
-              count: 0,
+              count: readCached<{ artists: unknown[] }>("/v1/artists")?.data.artists?.length ?? 0,
             },
             {
               page: "stems",

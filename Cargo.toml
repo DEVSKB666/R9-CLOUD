@@ -32,6 +32,16 @@ incremental = false
 [profile.dev.package.signalsmith-stretch]
 opt-level = 3
 
+# `npm run desktop` uses dev builds. Unoptimized SQLite (C) and audio/classifier
+# code made the library 10-30x slower than release (search ~1 s, pack labels up
+# to 30 s on 21k sounds). Optimize dependencies and the library crate; the app
+# crate itself stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.samplevault-library]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

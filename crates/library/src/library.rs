@@ -24,6 +24,8 @@ struct Skip {
 struct FacetIndex {
     ids: Vec<String>,
     visible: Vec<bool>,
+    /// Pack key (packId, else pack title) per sample.
+    pack: Vec<String>,
     instrument: Vec<Option<u16>>,
     genres: Vec<Vec<u16>>,
     types: Vec<Vec<u16>>,
@@ -34,14 +36,15 @@ struct FacetIndex {
 
 impl FacetIndex {
     fn load(db: &Connection) -> Result<Self> {
-        let mut index = FacetIndex { ids: vec![], visible: vec![], instrument: vec![], genres: vec![], types: vec![], values: vec![], lookup: HashMap::new() };
+        let mut index = FacetIndex { ids: vec![], visible: vec![], pack: vec![], instrument: vec![], genres: vec![], types: vec![], values: vec![], lookup: HashMap::new() };
         let mut position: HashMap<String, usize> = HashMap::new();
-        let mut done = db.prepare("SELECT sample_id, visible FROM sample_facets_done")?;
+        let mut done = db.prepare("SELECT sample_id, visible, pack FROM sample_facets_done")?;
         let mut rows = done.query([])?;
         while let Some(r) = rows.next()? {
             position.insert(r.get(0)?, index.ids.len());
             index.ids.push(r.get(0)?);
             index.visible.push(r.get(1)?);
+            index.pack.push(r.get(2)?);
             index.instrument.push(None);
             index.genres.push(vec![]);
             index.types.push(vec![]);
@@ -209,24 +212,28 @@ impl Library {
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,sample_id TEXT,payload TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',attempts INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,error TEXT,next_retry INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS cloud_files(sample_id TEXT PRIMARY KEY,drive_id TEXT NOT NULL);")?;
-        if db.prepare("SELECT visible FROM sample_facets_done LIMIT 0").is_err() {
-            db.execute_batch("DROP TABLE IF EXISTS sample_facets_done; DROP TRIGGER IF EXISTS sample_facets_update; DROP TRIGGER IF EXISTS sample_facets_update2;")?;
+        if db.prepare("SELECT visible, input, pack FROM sample_facets_done LIMIT 0").is_err() {
+            // Dropping the table must also force a full rebuild: the stored version
+            // would otherwise say "classified" and almost every sound would vanish.
+            db.execute_batch("DROP TABLE IF EXISTS sample_facets_done; DROP TRIGGER IF EXISTS sample_facets_update; DROP TRIGGER IF EXISTS sample_facets_update2;
+                DELETE FROM settings WHERE key='sample_facets_version';")?;
         }
         // Smart categories (sound_types): classified incrementally. Any change to a
-        // sample drops its classification; the next query reclassifies only those.
+        // sample marks it dirty; the next query reclassifies it only if the inputs
+        // that matter (name, folder, tags, pack, instrument, genre, visibility)
+        // actually changed, so favourites, waveforms or cover updates cost nothing.
         db.execute_batch("CREATE TABLE IF NOT EXISTS sample_facets(sample_id TEXT NOT NULL, facet TEXT NOT NULL, value TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(facet,value,sample_id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS sample_facets_sample ON sample_facets(sample_id);
-        CREATE TABLE IF NOT EXISTS sample_facets_done(sample_id TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS sample_facets_done(sample_id TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 1, input TEXT NOT NULL DEFAULT '', pack TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS sample_facets_dirty(sample_id TEXT PRIMARY KEY) WITHOUT ROWID;
-        CREATE TRIGGER IF NOT EXISTS sample_facets_insert3 AFTER INSERT ON samples BEGIN
-            DELETE FROM sample_facets_done WHERE sample_id=new.id; DELETE FROM sample_facets WHERE sample_id=new.id;
+        CREATE TRIGGER IF NOT EXISTS sample_facets_insert4 AFTER INSERT ON samples BEGIN
             DELETE FROM sample_facets_dirty WHERE sample_id=new.id; INSERT INTO sample_facets_dirty VALUES(new.id); END;
-        CREATE TRIGGER IF NOT EXISTS sample_facets_update3 AFTER UPDATE OF payload, vault_path ON samples BEGIN
-            DELETE FROM sample_facets_done WHERE sample_id IN (old.id,new.id); DELETE FROM sample_facets WHERE sample_id IN (old.id,new.id);
+        CREATE TRIGGER IF NOT EXISTS sample_facets_update4 AFTER UPDATE OF payload, vault_path ON samples BEGIN
             DELETE FROM sample_facets_dirty WHERE sample_id=new.id; INSERT INTO sample_facets_dirty VALUES(new.id); END;
-        CREATE TRIGGER IF NOT EXISTS sample_facets_delete3 AFTER DELETE ON samples BEGIN
+        CREATE TRIGGER IF NOT EXISTS sample_facets_delete4 AFTER DELETE ON samples BEGIN
             DELETE FROM sample_facets_done WHERE sample_id=old.id; DELETE FROM sample_facets WHERE sample_id=old.id;
             DELETE FROM sample_facets_dirty WHERE sample_id=old.id; END;
+        DROP TRIGGER IF EXISTS sample_facets_insert3; DROP TRIGGER IF EXISTS sample_facets_update3; DROP TRIGGER IF EXISTS sample_facets_delete3;
         DROP TRIGGER IF EXISTS sample_facets_insert; DROP TRIGGER IF EXISTS sample_facets_update; DROP TRIGGER IF EXISTS sample_facets_delete; DROP TRIGGER IF EXISTS sample_facets_insert2; DROP TRIGGER IF EXISTS sample_facets_update2; DROP TRIGGER IF EXISTS sample_facets_delete2;")?;
         if this.get_value("search_schema")?.as_deref() != Some("2") {
             db.execute_batch("DROP TRIGGER IF EXISTS sample_insert; DROP TRIGGER IF EXISTS sample_update; DROP TRIGGER IF EXISTS sample_delete;
@@ -705,7 +712,9 @@ impl Library {
     fn base_sql(query: &SearchQuery) -> (Vec<String>, Vec<Value>) {
         // Visibility (owner-hidden, removed from the cloud and not downloaded) is
         // stored at classification time, so the common case never parses JSON.
-        let mut conditions = vec!["s.id IN (SELECT sample_id FROM sample_facets_done WHERE visible=1)".to_string()];
+        // Sounds not classified yet fall back to the payload check, so a lagging or
+        // rebuilding classification never hides part of the library.
+        let mut conditions = vec!["(s.id IN (SELECT sample_id FROM sample_facets_done WHERE visible=1) OR (NOT EXISTS (SELECT 1 FROM sample_facets_done d WHERE d.sample_id=s.id) AND COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)))".to_string()];
         let mut values: Vec<Value> = vec![];
         let mut add = |condition: &str, value: Value| {
             conditions.push(condition.to_string());
@@ -788,13 +797,28 @@ impl Library {
         (conditions, values)
     }
 
-    /// Classify every sound that has no classification yet (new or changed since the
-    /// last call), and everything again when the vocabulary version changes.
-    fn ensure_facets(db: &Connection) -> Result<usize> {
+    /// Classify sounds marked dirty (new or changed), everything again when the
+    /// vocabulary version changes. A sound whose classification inputs did not
+    /// change is skipped. Only one thread classifies at a time; others use the
+    /// current classification instead of waiting (no lock contention).
+    fn ensure_facets(&self, db: &Connection) -> Result<usize> {
         use rusqlite::OptionalExtension;
+        // One classifier per library file at a time; a concurrent caller uses the
+        // current classification rather than waiting on SQLite's write lock.
+        static RUNNING: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
+        let lock = RUNNING
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(self.db_path.clone())
+            .or_default()
+            .clone();
+        let Ok(_guard) = lock.try_lock() else { return Ok(0) };
         let version = crate::sound_types::TAXONOMY_VERSION.to_string();
         let stored: Option<String> = db.query_row("SELECT value FROM settings WHERE key='sample_facets_version'", [], |r| r.get(0)).optional()?;
-        let full = stored.as_deref() != Some(version.as_str());
+        let full = stored.as_deref() != Some(version.as_str())
+            || (db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sample_facets_done)", [], |r| r.get::<_, bool>(0))?
+                && db.query_row("SELECT EXISTS(SELECT 1 FROM samples)", [], |r| r.get::<_, bool>(0))?);
         // Steady state: nothing changed since the last call → one indexed lookup.
         if !full && !db.query_row("SELECT EXISTS(SELECT 1 FROM sample_facets_dirty)", [], |r| r.get::<_, bool>(0))? {
             return Ok(0);
@@ -804,33 +828,49 @@ impl Library {
             tx.execute_batch("DELETE FROM sample_facets; DELETE FROM sample_facets_done; DELETE FROM sample_facets_dirty; INSERT INTO sample_facets_dirty SELECT id FROM samples;")?;
             tx.execute("INSERT INTO settings VALUES('sample_facets_version',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&version])?;
         }
-        let mut classified = 0;
+        let mut changed = 0;
         {
             let mut read = tx.prepare(
                 "SELECT s.id, COALESCE(json_extract(s.payload,'$.name'),''), COALESCE(json_extract(s.payload,'$.folderPath'),''),
                         COALESCE(json_extract(s.payload,'$.tags'),'[]'), COALESCE(json_extract(s.payload,'$.pack'),''),
                         COALESCE(json_extract(s.payload,'$.packSeriesName'),''), COALESCE(json_extract(s.payload,'$.packProduct'),''),
                         COALESCE(json_extract(s.payload,'$.instrument'),''), COALESCE(json_extract(s.payload,'$.genre'),''),
-                        (COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL))
-                 FROM sample_facets_dirty d JOIN samples s ON s.id=d.sample_id",
+                        (COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)),
+                        COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'),''),
+                        d.input
+                 FROM sample_facets_dirty x JOIN samples s ON s.id=x.sample_id LEFT JOIN sample_facets_done d ON d.sample_id=s.id",
             )?;
+            let mut clear = tx.prepare("DELETE FROM sample_facets WHERE sample_id=?1")?;
             let mut facet = tx.prepare("INSERT OR IGNORE INTO sample_facets(sample_id,facet,value) VALUES(?1,?2,?3)")?;
-            let mut done = tx.prepare("INSERT OR REPLACE INTO sample_facets_done(sample_id, visible) VALUES(?1, ?2)")?;
+            let mut done = tx.prepare("INSERT OR REPLACE INTO sample_facets_done(sample_id, visible, input, pack) VALUES(?1, ?2, ?3, ?4)")?;
             let mut rows = read.query([])?;
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
                 let packs = [r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?];
+                let raw_tags: String = r.get(3)?;
+                let (name, folder, instrument, genre) = (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?);
+                let visible: bool = r.get(9)?;
+                let pack_key: String = r.get(10)?;
+                let input = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (&name, &folder, &raw_tags, &packs, &instrument, &genre, visible, &pack_key, crate::sound_types::TAXONOMY_VERSION).hash(&mut h);
+                    format!("{:016x}", h.finish())
+                };
+                if r.get::<_, Option<String>>(11)?.as_deref() == Some(input.as_str()) {
+                    continue; // e.g. a favourite or waveform update: categories unchanged
+                }
                 let pack_names: Vec<&str> = packs.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
                 // The pack title is also a tag; it is not a folder name.
-                let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&r.get::<_, String>(3)?)
+                let tags: Vec<String> = serde_json::from_str::<Vec<String>>(&raw_tags)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|t| !packs.iter().any(|p| p.eq_ignore_ascii_case(t)))
                     .collect();
-                let (name, folder, instrument, genre) = (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?);
                 let c = crate::sound_types::classify(&crate::sound_types::SoundInfo {
                     name: &name, folder_path: &folder, tags: &tags, pack_names: &pack_names, instrument: &instrument, genre: &genre, pack_genre: "",
                 });
+                clear.execute([&id])?;
                 if let Some(i) = &c.instrument {
                     facet.execute(params![id, "instrument", i])?;
                 }
@@ -840,14 +880,16 @@ impl Library {
                 for g in &c.genres {
                     facet.execute(params![id, "genre", g])?;
                 }
-                done.execute(params![id, r.get::<_, bool>(9)?])?;
-                classified += 1;
+                done.execute(params![id, visible, input, pack_key])?;
+                changed += 1;
             }
         }
         tx.execute("DELETE FROM sample_facets_dirty", [])?;
-        tx.execute("INSERT INTO settings VALUES('sample_facets_generation','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1", [])?;
+        if changed > 0 {
+            tx.execute("INSERT INTO settings VALUES('sample_facets_generation','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1", [])?;
+        }
         tx.commit()?;
-        Ok(classified)
+        Ok(changed)
     }
 
     /// The in-memory category index for this library, rebuilt only after the
@@ -876,37 +918,41 @@ impl Library {
     /// at most 3) and the dominant instrument with its share.
     pub fn pack_profiles(&self) -> Result<HashMap<String, PackProfile>> {
         let db = self.connect()?;
-        Self::ensure_facets(&db)?;
-        let pack_key = "COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'))";
-        let mut sizes: HashMap<String, u64> = HashMap::new();
-        let mut size_q = db.prepare(&format!("SELECT {pack_key}, count(*) FROM samples s GROUP BY 1"))?;
-        for row in size_q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u64>(1)?)))? {
-            if let (Some(pack), n) = row? {
-                sizes.insert(pack, n);
+        self.ensure_facets(&db)?;
+        let index = self.facet_index(&db)?;
+        // Counted in memory from the category index (no JSON scan of every sound).
+        let mut sizes: HashMap<&str, u64> = HashMap::new();
+        let mut genres: HashMap<&str, HashMap<u16, u64>> = HashMap::new();
+        let mut instruments: HashMap<&str, HashMap<u16, u64>> = HashMap::new();
+        for i in 0..index.ids.len() {
+            let pack = index.pack[i].as_str();
+            if pack.is_empty() || !index.visible[i] {
+                continue;
+            }
+            *sizes.entry(pack).or_default() += 1;
+            for &g in &index.genres[i] {
+                *genres.entry(pack).or_default().entry(g).or_default() += 1;
+            }
+            if let Some(v) = index.instrument[i] {
+                *instruments.entry(pack).or_default().entry(v).or_default() += 1;
             }
         }
-        let mut q = db.prepare(&format!(
-            "SELECT {pack_key}, f.facet, f.value, count(*) FROM sample_facets f JOIN samples s ON s.id=f.sample_id
-             WHERE f.facet IN ('genre','instrument') GROUP BY 1, 2, 3"
-        ))?;
-        let mut rows: HashMap<String, (Vec<(String, u64)>, Vec<(String, u64)>)> = HashMap::new();
-        for row in q.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, u64>(3)?)))? {
-            let (pack, facet, value, n) = row?;
-            let Some(pack) = pack else { continue };
-            let entry = rows.entry(pack).or_default();
-            if facet == "genre" { entry.0.push((value, n)) } else { entry.1.push((value, n)) }
-        }
-        Ok(rows
-            .into_iter()
-            .map(|(pack, (mut genres, mut instruments))| {
-                let size = sizes.get(&pack).copied().unwrap_or(1).max(1);
-                genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                instruments.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let ranked = |m: Option<&HashMap<u16, u64>>| -> Vec<(String, u64)> {
+            let mut v: Vec<(String, u64)> = m.into_iter().flatten().map(|(k, n)| (index.values[*k as usize].clone(), *n)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            v
+        };
+        Ok(sizes
+            .iter()
+            .map(|(pack, size)| {
+                let size = (*size).max(1);
+                let g = ranked(genres.get(pack));
+                let ins = ranked(instruments.get(pack));
                 let profile = PackProfile {
-                    genres: genres.into_iter().filter(|(_, n)| n * 5 >= size).take(3).map(|(g, _)| g).collect(),
-                    instrument: instruments.first().map(|(i, n)| (i.clone(), *n as f64 / size as f64)),
+                    genres: g.into_iter().filter(|(_, n)| n * 5 >= size).take(3).map(|(g, _)| g).collect(),
+                    instrument: ins.first().map(|(i, n)| (i.clone(), *n as f64 / size as f64)),
                 };
-                (pack, profile)
+                (pack.to_string(), profile)
             })
             .collect())
     }
@@ -920,7 +966,7 @@ impl Library {
     /// chips always come first so they can be turned off.
     pub fn smart_facets(&self, query: &SearchQuery) -> Result<SmartFacets> {
         let db = self.connect()?;
-        Self::ensure_facets(&db)?;
+        self.ensure_facets(&db)?;
         let index = self.facet_index(&db)?;
         // Non-category filters (text, pack, BPM, key…) come from SQL only when set.
         let (base, base_values) = Self::base_sql(query);
@@ -1028,7 +1074,7 @@ impl Library {
 
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
         let db = self.connect()?;
-        Self::ensure_facets(&db)?;
+        self.ensure_facets(&db)?;
         let (conditions, values) = Self::filter_sql(query, Skip::default());
         let mut values = values;
         let where_sql = conditions.join(" AND ");

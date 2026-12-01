@@ -27,6 +27,11 @@ fn known_meta(state: &State, id: &str) -> Option<serde_json::Value> {
     (unix_now() - stored["at"].as_i64()? < META_TTL_SECS).then(|| stored["preview"].clone()).filter(|p| p.is_object())
 }
 
+/// Whether a lossless preview is on disk or already looked up for this sound.
+pub fn has_preview(state: &State, id: &str) -> bool {
+    cached(state, id).is_some() || known_meta(state, id).is_some()
+}
+
 fn forget_meta(state: &State, id: &str) {
     let _ = state.library.delete_value(&format!("{META_PREFIX}{id}"));
 }
@@ -156,9 +161,18 @@ pub async fn fetch(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> 
 }
 
 async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
-    let grant = crate::listen_source::playback_grant(state, id).await?;
-    let Some(preview) = grant.get("preview").filter(|p| p.is_object()) else {
-        return Ok(None);
+    // Hover prefetch: use the descriptor already looked up for the rows on screen;
+    // a playback grant per hover counted against the server's per-user limit
+    // (60/min) and fast scrolling made real plays fail with 429.
+    let preview = match known_meta(state, id) {
+        Some(preview) => preview,
+        None => {
+            let grant = crate::listen_source::playback_grant(state, id).await?;
+            match grant.get("preview").filter(|p| p.is_object()) {
+                Some(preview) => preview.clone(),
+                None => return Ok(None),
+            }
+        }
     };
     let url = url::Url::parse(preview["url"].as_str().context("Preview URL missing")?)?;
     ensure!(valid_url(&url), "Untrusted preview host");
