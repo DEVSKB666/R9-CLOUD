@@ -410,7 +410,11 @@ async fn warm_preview(_app: tauri::AppHandle,state: tauri::State<'_,State>,id:St
     let sample = id.clone();
     // Hover prefetch of the lossless preview; play then starts from disk.
     tauri::async_runtime::spawn(async move { let _ = preview_cache::fetch(&prefetch, &sample).await; });
-    listen_source::warm(state.inner().clone(), id).await;
+    // Warming the original stream costs a playback grant per hovered sound (the
+    // server allows 60/min per user); only do it when there is no preview to play.
+    if !preview_cache::has_preview(state.inner(), &id) {
+        listen_source::warm(state.inner().clone(), id).await;
+    }
     Ok(())
 }
 #[tauri::command]
