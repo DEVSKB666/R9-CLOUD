@@ -4,13 +4,39 @@
 
 Library เป็นจุดเริ่มต้น มีแพ็กด้านบนและตารางเสียงด้านล่าง โทน charcoal/ขาวอมชมพู ใช้ rose accent สำหรับ selection และคำสั่งหลัก ส่วน player เป็นแคปซูลลอย ฟอนต์ระบบ macOS พร้อม Thonburi สำหรับไทย ขอบโค้งและแสงกระจกใช้ตามลำดับชั้นของพื้นผิว
 
-- `src/styles.css`: theme tokens และ responsive rules ชุดเดียว
-- `src/components/workspace/`: Library, Player, Inspector, Sheet, Popover และเมนูเสียง
+- `src/styles/app.css`: theme tokens และ responsive rules ชุดเดียว
+- `src/app/`: `App.tsx` (เลือกหน้า + sidebar) และ `shell/` คือ Player, Inspector, CommandPalette, SoundActions ที่อยู่ทุกหน้า
+- `src/pages/<หน้า>/`: โค้ดของแต่ละหน้า แยกโฟลเดอร์ตามเมนู (ดูแผนผังด้านล่าง)
+- `src/components/ui/`: Primitives (Sheet, Popover, IconButton), Waveform, PageSections ที่ใช้ร่วมหลายหน้า
 - `src/hooks/useWorkspace.ts`: query/selection/session/catalog และ track metadata cache ที่จำกัด 300 รายการ
 - `src/hooks/playback.ts`: external playback store ตรวจสถานะครั้งละหนึ่งคำขอ แถวที่ไม่เล่นไม่อัปเดตตาม playhead
 - `src/hooks/useDelivery.ts`: gesture identity/cancel และการเตรียมต้นฉบับ
 - `src/hooks/useWindowLayout.ts`: ขนาด Companion และคืนขนาดหน้าต่างเดิมให้พอดีหน้าจอ
 - `src-tauri/src/appearance.rs`: native appearance ที่ใช้ร่วมกันเมื่อเปิดแอป เปลี่ยน settings เปลี่ยน system theme และเปิดจาก Dock อีกครั้ง
+
+## โครงสร้างโฟลเดอร์ `src/`
+
+```
+src/
+  main.tsx               จุดเริ่มแอป
+  app/                   App.tsx + shell/ (Player, Inspector, CommandPalette, SoundActions, UpdateBanner)
+  launch/                Intro, หน้าโหลด, Onboarding
+  pages/
+    library/             เสียงทั้งหมด + รายการโปรด (LibraryView, CatalogFilters, SavedFilters)
+    packs/               แพ็กเสียง (PackGallery, PackCard)
+    artists/             ศิลปิน
+    media/               พรีเซ็ต + MIDI (MediaCatalog, MidiRoll)
+    stems/               แยก Stems
+    settings/            ตั้งค่า
+    admin/               ผู้ดูแลระบบ (OwnerPage และเครื่องมือ catalog/drive/pack)
+    auth/                เข้าสู่ระบบ
+  components/            ใช้ร่วมหลายหน้า: ui/, art/, glassyui/ (MIT), reactbits/
+  hooks/                 state ที่ใช้ร่วม (workspace, playback, delivery, waveforms)
+  lib/                   api, i18n, types, remoteCache, search/
+  motion/ preview/ styles/ locales/ assets/ test/
+```
+
+ไฟล์ที่ใช้เฉพาะหน้าเดียวอยู่ใต้ `pages/<หน้า>/` ส่วนไฟล์ที่ใช้ตั้งแต่สองหน้าขึ้นไปอยู่ใน `components/`, `hooks/` หรือ `lib/` และ test อยู่ข้างไฟล์ที่มันทดสอบ
 
 ## ขนาดหน้าต่าง
 
