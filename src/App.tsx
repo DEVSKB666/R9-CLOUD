@@ -41,6 +41,8 @@ const OwnerPage = lazy(() => import("./Pages").then((m) => ({ default: m.OwnerPa
 const SignIn = lazy(() => import("./Pages").then((m) => ({ default: m.SignIn })));
 const StemsPage = lazy(() => import("./components/stems/StemsPage"));
 import { t } from "./i18n";
+import { StemsJobIndicator } from "./components/stems/StemsJobIndicator";
+import { ensureStemsListener, onStemsDone } from "./components/stems/stemsJob";
 import { bytes, isUiPreview } from "./api";
 import type { Page, Sample } from "./types";
 import { PackArt } from "./Waveform";
@@ -75,6 +77,17 @@ export default function App() {
     setSidebarOpen(false);
     setInspectorOpen(false);
   };
+  // Stem separation keeps running while the user browses other pages.
+  const pageRef = useRef(w.page);
+  pageRef.current = w.page;
+  const notifyRef = useRef(w.notify);
+  notifyRef.current = w.notify;
+  useEffect(() => {
+    ensureStemsListener();
+    return onStemsDone((set) => {
+      if (pageRef.current !== "stems") notifyRef.current(`${t("Stems ready")}: ${set.title}`);
+    });
+  }, []);
   const details = (sample: Sample) => {
     w.setSelected(sample);
     setInspectorOpen(true);
@@ -213,6 +226,7 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
                 w.connection === "unavailable"

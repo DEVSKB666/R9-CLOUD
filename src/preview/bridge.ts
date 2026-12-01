@@ -470,6 +470,32 @@ function previewPeaks(seed: number, bins = 900) {
     return Math.min(1, Math.max(0.04, beat * swell + 0.08 * ((i * (seed + 3)) % 7) / 7));
   });
 }
+const STEM_NAMES = ["drums", "bass", "instruments", "vocals", "residual"];
+function previewThumbs(seed: number) {
+  return Object.fromEntries(
+    STEM_NAMES.map((name, i) => [name, previewPeaks(seed + i, 64).map((v) => (name === "residual" ? v * 0.35 : v))]),
+  );
+}
+const stemsFolder = "/Users/you/Music/SampleVault/Stems";
+let previewHistory: {
+  folder: string; title: string; created: string; stems: number;
+  names: string[]; duration: number; hq: boolean; thumbs: Record<string, number[]>;
+}[] = [
+  ["Midnight Drive", 1, 212.4, false, 5],
+  ["Sunset Boulevard (Extended Mix)", 2, 384.1, true, 5],
+  ["Lo-fi Rain Session", 3, 158.0, false, 4],
+  ["เพลงรักฤดูหนาว", 4, 241.7, true, 5],
+  ["Bangkok Nights", 5, 199.2, false, 3],
+].map(([title, day, duration, hq, count]) => ({
+  folder: `${stemsFolder}/${title}`,
+  title: String(title),
+  created: new Date(Date.now() - Number(day) * 86_400_000 * 1.7).toISOString(),
+  stems: Number(count),
+  names: STEM_NAMES.slice(0, Number(count) === 3 ? 2 : Number(count)).concat(Number(count) === 3 ? ["vocals"] : []),
+  duration: Number(duration),
+  hq: Boolean(hq),
+  thumbs: previewThumbs(Number(day) * 3),
+}));
 function previewStems(command: string, args: Record<string, unknown>) {
   const folder = "/Users/you/Music/SampleVault/Stems/Midnight Drive";
   const set = {
@@ -486,11 +512,44 @@ function previewStems(command: string, args: Record<string, unknown>) {
   };
   if (command === "stems_status")
     return { installed: true, runtime: true, model: true, platform: "macos-aarch64", supported: true };
-  if (command === "stems_history")
-    return [{ folder, title: "Midnight Drive", created: set.created, stems: 5 }];
-  if (command === "stems_open") return set;
+  if (command === "stems_history") return previewHistory.map((h) => ({ ...h }));
+  if (command === "stems_delete") {
+    previewHistory = previewHistory.filter((h) => h.folder !== args.folder);
+    return null;
+  }
+  if (command === "stems_reveal") return null;
+  if (command === "stems_job") return null;
+  if (command === "stems_open") {
+    const item = previewHistory.find((h) => h.folder === args.folder);
+    return item ? { ...set, folder: item.folder, title: item.title, hq: !!item.hq } : set;
+  }
   if (command === "stems_pick_file") return "/Users/you/Music/Midnight Drive.wav";
-  if (command === "stems_start") return crypto.randomUUID();
+  if (command === "stems_start") {
+    // Simulate a job so the top-bar indicator and progress sweep can be previewed.
+    const jobId = crypto.randomUUID();
+    const song = String(args.path ?? "").split("/").pop() ?? "Song";
+    const steps: [string, number, number][] = [
+      ["decoding", 0, 0],
+      ["loading", 0, 12],
+      ...Array.from({ length: 12 }, (_, i) => ["separating", i + 1, 12] as [string, number, number]),
+      ["writing", 12, 12],
+    ];
+    void import("../components/stems/stemsJob").then(({ applyProgress }) => {
+      steps.forEach(([stage, done, total], i) =>
+        setTimeout(() => applyProgress({ jobId, stage: stage as never, done, total, song }), 400 + i * 450),
+      );
+      setTimeout(() => {
+        const result = { ...set, title: song.replace(/\.[^.]+$/, ""), created: new Date().toISOString() };
+        previewHistory = [
+          { folder: result.folder + " (new)", title: result.title, created: result.created, stems: 5,
+            names: [...STEM_NAMES], duration: 212.4, hq: false, thumbs: previewThumbs(9) },
+          ...previewHistory,
+        ];
+        applyProgress({ jobId, stage: "done", song, result });
+      }, 400 + steps.length * 450);
+    });
+    return jobId;
+  }
   if (command === "stem_player_load") return { ...stemPlayer };
   if (command === "stem_player_status") {
     if (stemPlayer.playing) stemPlayer.position = (stemPlayer.position + 0.08) % stemPlayer.duration;

@@ -152,3 +152,81 @@ export function CategoryGlyph({ name, ...p }: P & { name?: string }) {
   const Glyph = match ? match[1] : FxGlyph;
   return <Glyph {...p} />;
 }
+
+/* Stems ------------------------------------------------------------------- */
+const STEM_GLYPHS: Record<string, (p: P) => ReactElement> = {
+  drums: DrumGlyph,
+  bass: BassGlyph,
+  instruments: KeysGlyph,
+  vocals: VocalGlyph,
+  residual: FxGlyph,
+};
+export function StemGlyph({ stem, ...p }: P & { stem: string }) {
+  const Glyph = STEM_GLYPHS[stem] ?? FxGlyph;
+  return <Glyph {...p} />;
+}
+
+/** One mixed waveform enters a glass prism and leaves as four coloured stems. */
+export function SplitPrism({ size = 320, ...p }: P) {
+  // Output lines fan from the prism's right face to the four stem lanes.
+  const lanes = [
+    { y: 26, color: "var(--stem-drums, #ffb23f)", d: "M196 62 C 222 50, 236 26, 262 26" },
+    { y: 54, color: "var(--stem-bass, #a79bff)", d: "M200 68 C 226 64, 240 54, 262 54" },
+    { y: 86, color: "var(--stem-instruments, #7cf0d6)", d: "M200 76 C 226 80, 240 86, 262 86" },
+    { y: 114, color: "var(--stem-vocals, #ff8fc7)", d: "M196 82 C 222 92, 236 114, 262 114" },
+  ];
+  const wave = (y: number, seed: number) => {
+    let d = `M266 ${y}`;
+    for (let i = 0; i < 9; i++) {
+      const x = 270 + i * 5.4;
+      const a = 3 + ((i * (seed + 3)) % 5) * 1.6;
+      d += ` L${x.toFixed(1)} ${y - a} L${(x + 2.7).toFixed(1)} ${y + a}`;
+    }
+    return d;
+  };
+  return (
+    <svg
+      viewBox="0 0 330 140"
+      width={size}
+      height={(size * 140) / 330}
+      fill="none"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="art-prism"
+      {...p}
+    >
+      <defs>
+        <linearGradient id="prism-glass" x1="150" y1="30" x2="205" y2="112" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#f4f2ff" stopOpacity=".28" />
+          <stop offset=".55" stopColor="#a79bff" stopOpacity=".12" />
+          <stop offset="1" stopColor="#7cf0d6" stopOpacity=".2" />
+        </linearGradient>
+        <linearGradient id="prism-beam" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#f4f2ff" stopOpacity="0" />
+          <stop offset=".35" stopColor="#f4f2ff" stopOpacity=".9" />
+          <stop offset="1" stopColor="#f4f2ff" />
+        </linearGradient>
+      </defs>
+      {/* Incoming mixed waveform */}
+      <path
+        className="art-prism-in"
+        d="M6 72 L18 72 L22 58 L27 88 L32 50 L37 94 L42 62 L47 84 L52 54 L57 90 L62 66 L67 80 L72 60 L77 86 L82 68 L87 76 L92 64 L97 80 L102 70 L120 72 L156 72"
+        stroke="url(#prism-beam)"
+        strokeWidth="2"
+      />
+      {/* Prism */}
+      <path d="M176 26 L210 108 L142 108 Z" fill="url(#prism-glass)" stroke="#f4f2ff" strokeOpacity=".55" strokeWidth="1.4" />
+      <path d="M176 26 L168 108" stroke="#f4f2ff" strokeOpacity=".18" strokeWidth="1" />
+      <path d="M160 74 L196 70" stroke="#f4f2ff" strokeOpacity=".35" strokeWidth="1" strokeDasharray="2 3" />
+      {/* Fan-out and stem waves */}
+      {lanes.map((lane, i) => (
+        <g key={lane.y} stroke={lane.color}>
+          <path className="art-prism-out" d={lane.d} strokeWidth="1.8" style={{ animationDelay: `${-i * 0.35}s` }} />
+          <path d={wave(lane.y, i)} strokeWidth="1.6" />
+          <circle cx="262" cy={lane.y} r="2.2" fill={lane.color} stroke="none" />
+        </g>
+      ))}
+    </svg>
+  );
+}

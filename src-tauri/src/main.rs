@@ -696,6 +696,7 @@ fn main() {
             sign_out,
             get_session,
             stems::stems_status,
+            stems::stems_job,
             stems::stems_install,
             stems::stems_pick_file,
             stems::stems_start,

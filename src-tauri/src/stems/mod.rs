@@ -132,8 +132,29 @@ fn open_set(folder: &Path) -> Result<StemSet> {
     })
 }
 
+/// Last progress of the running job, so a reloaded UI can pick it up again.
+fn last_progress() -> &'static Mutex<Option<Value>> {
+    static LAST: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(None))
+}
+
 fn emit(app: &tauri::AppHandle, payload: Value) {
+    let terminal = matches!(payload["stage"].as_str(), Some("done" | "error" | "cancelled"));
+    if let Ok(mut last) = last_progress().lock() {
+        *last = if terminal { None } else { Some(payload.clone()) };
+    }
     let _ = app.emit("stems-progress", payload);
+}
+
+const THUMB_BINS: usize = 64;
+
+/// Small per-stem peak lines for history cards.
+fn thumbs_of<'a>(stems: impl Iterator<Item = (&'a str, &'a samplevault_library::audio::Audio)>) -> Value {
+    let mut map = serde_json::Map::new();
+    for (name, audio) in stems {
+        map.insert(name.to_string(), json!(waveform(audio, THUMB_BINS)));
+    }
+    Value::Object(map)
 }
 
 fn run_job(
@@ -144,8 +165,16 @@ fn run_job(
     options: &Options,
     cancel: &AtomicBool,
 ) -> Result<StemSet> {
+    let song = source
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let progress = |stage: &str, done: usize, total: usize| {
-        emit(app, json!({"jobId": job_id, "stage": stage, "done": done, "total": total}));
+        emit(
+            app,
+            json!({"jobId": job_id, "stage": stage, "done": done, "total": total, "song": song}),
+        );
     };
     progress("decoding", 0, 0);
     let audio = decode_long(source)?;
@@ -213,6 +242,8 @@ fn run_job(
                 "created": chrono::Utc::now().to_rfc3339(),
                 "options": options,
                 "model": "htdemucs",
+                "duration": audio.duration(),
+                "thumbs": thumbs_of(stems.iter().map(|s| (s.name.as_str(), &s.audio))),
             }))?,
         )?;
         std::fs::rename(&staging, &folder)?;
@@ -333,6 +364,60 @@ pub struct HistoryItem {
     title: String,
     created: Option<String>,
     stems: usize,
+    names: Vec<String>,
+    duration: Option<f64>,
+    hq: bool,
+    thumbs: Value,
+}
+
+/// Read a split's metadata, filling in thumbnails/duration for older splits
+/// (computed once and written back).
+fn history_item(path: &Path) -> Option<HistoryItem> {
+    let names: Vec<String> = ORDER
+        .iter()
+        .filter(|n| path.join(format!("{n}.wav")).is_file())
+        .map(|n| n.to_string())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let meta_path = path.join("stems.json");
+    let mut meta: Value = std::fs::read(&meta_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
+    if !meta["thumbs"].is_object() {
+        let decoded: Vec<(String, samplevault_library::audio::Audio)> = names
+            .iter()
+            .filter_map(|n| decode_long(&path.join(format!("{n}.wav"))).ok().map(|a| (n.clone(), a)))
+            .collect();
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("thumbs".into(), thumbs_of(decoded.iter().map(|(n, a)| (n.as_str(), a))));
+            if let Some((_, a)) = decoded.first() {
+                obj.insert("duration".into(), json!(a.duration()));
+            }
+            if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+                std::fs::write(&meta_path, bytes).ok();
+            }
+        }
+    }
+    Some(HistoryItem {
+        folder: path.to_string_lossy().into_owned(),
+        title: meta["title"].as_str().map(String::from).unwrap_or_else(|| {
+            path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        }),
+        created: meta["created"].as_str().map(String::from),
+        stems: names.len(),
+        names,
+        duration: meta["duration"].as_f64(),
+        hq: meta["options"]["hq"].as_bool().unwrap_or(false),
+        thumbs: meta["thumbs"].clone(),
+    })
+}
+
+#[tauri::command]
+pub fn stems_job() -> Option<Value> {
+    last_progress().lock().ok().and_then(|v| v.clone())
 }
 
 #[tauri::command]
@@ -348,25 +433,9 @@ pub async fn stems_history(state: tauri::State<'_, State>) -> Response<Vec<Histo
             if !path.is_dir() || path.extension().is_some_and(|e| e == "partial") {
                 continue;
             }
-            let count = ORDER
-                .iter()
-                .filter(|n| path.join(format!("{n}.wav")).is_file())
-                .count();
-            if count == 0 {
-                continue;
+            if let Some(item) = history_item(&path) {
+                items.push(item);
             }
-            let meta: Value = std::fs::read(path.join("stems.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or(Value::Null);
-            items.push(HistoryItem {
-                folder: path.to_string_lossy().into_owned(),
-                title: meta["title"].as_str().map(String::from).unwrap_or_else(|| {
-                    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-                }),
-                created: meta["created"].as_str().map(String::from),
-                stems: count,
-            });
         }
         items.sort_by(|a, b| b.created.cmp(&a.created));
         Ok(items)
@@ -518,6 +587,34 @@ mod tests {
         assert_eq!(file_label("  ...  "), "Song");
         assert_eq!(file_label("เพลงไทย"), "เพลงไทย");
         assert_eq!(file_label(&"a".repeat(200)).chars().count(), 80);
+    }
+
+    #[test]
+    fn history_backfills_thumbnails_for_old_splits() {
+        let dir = tempfile::tempdir().unwrap();
+        let split = dir.path().join("Old song");
+        std::fs::create_dir(&split).unwrap();
+        let audio = samplevault_library::audio::Audio {
+            samples: (0..4410).flat_map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.5;
+                [v, v]
+            }).collect(),
+            sample_rate: 44_100,
+            channels: 2,
+        };
+        write_wav(&split.join("drums.wav"), &audio).unwrap();
+        write_wav(&split.join("vocals.wav"), &audio).unwrap();
+        std::fs::write(split.join("stems.json"), r#"{"title":"Old song","options":{"hq":true}}"#).unwrap();
+
+        let item = history_item(&split).unwrap();
+        assert_eq!(item.names, ["drums", "vocals"]);
+        assert!(item.hq);
+        assert_eq!(item.thumbs["drums"].as_array().unwrap().len(), THUMB_BINS);
+        assert!((item.duration.unwrap() - 0.1).abs() < 1e-6);
+        // Written back so the next listing does not decode again.
+        let meta: Value = serde_json::from_slice(&std::fs::read(split.join("stems.json")).unwrap()).unwrap();
+        assert!(meta["thumbs"]["vocals"].is_array());
+        assert!(history_item(&dir.path().join("missing")).is_none());
     }
 
     #[test]

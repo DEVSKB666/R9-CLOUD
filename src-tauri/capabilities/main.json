@@ -48,6 +48,7 @@
     "updater:default",
     "process:allow-restart",
     "allow-stems-status",
+    "allow-stems-job",
     "allow-stems-install",
     "allow-stems-pick-file",
     "allow-stems-start",

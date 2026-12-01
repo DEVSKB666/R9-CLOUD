@@ -10,6 +10,22 @@
   min-height: 100%;
 }
 
+.stems-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+.stems-heading-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.stems-hero {
+  flex: none;
+  margin: -10px 0 -6px;
+  filter: drop-shadow(0 10px 30px #7cf0d61f);
+}
 .stems-heading h1 {
   margin: 0;
   font-family: var(--font-display);
@@ -52,7 +68,7 @@
   border: 1px solid var(--border);
 }
 .stems-install h2,
-.stems-history h2 {
+.stems-history-empty h2 {
   margin: 0;
   font-family: var(--font-display);
   font-size: calc(17px * var(--font-scale));
@@ -123,20 +139,18 @@
   cursor: pointer;
   transition: background 0.18s var(--ease), border-color 0.18s var(--ease), color 0.18s var(--ease);
 }
-.stems-chip i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid var(--stem);
-  transition: background 0.18s var(--ease);
+.stems-chip svg {
+  flex: none;
+  color: color-mix(in srgb, var(--stem) 55%, var(--dim));
+  transition: color 0.18s var(--ease);
 }
 .stems-chip[aria-pressed="true"] {
   color: var(--paper);
   border-color: color-mix(in srgb, var(--stem) 55%, transparent);
   background: color-mix(in srgb, var(--stem) 12%, transparent);
 }
-.stems-chip[aria-pressed="true"] i {
-  background: var(--stem);
+.stems-chip[aria-pressed="true"] svg {
+  color: var(--stem);
 }
 
 .stems-segment {
@@ -210,49 +224,6 @@
   height: 100%;
   padding: 0 14px;
   font-variant-numeric: tabular-nums;
-}
-
-.stems-history ul {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.stems-history button {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--r-control);
-  background: transparent;
-  color: var(--paper);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.stems-history button > span {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.stems-history button:hover:not(:disabled),
-.stems-history button[aria-current="true"] {
-  background: var(--hover);
-}
-.stems-history small {
-  display: flex;
-  gap: 10px;
-  color: var(--dim);
-  font-size: calc(12px * var(--font-scale));
-}
-.stems-history small em {
-  font-style: normal;
 }
 
 /* ---------- Lane console ------------------------------------------------- */
@@ -588,7 +559,342 @@
   outline-offset: 2px;
 }
 
+/* ---------- Tabs ----------------------------------------------------------- */
+.stems-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 4px;
+  margin-top: 18px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--field);
+  border: 1px solid var(--border);
+}
+.stems-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fog);
+  font: 500 calc(13.5px * var(--font-scale)) / 1 var(--font-ui);
+  cursor: pointer;
+  transition: background 0.18s var(--ease), color 0.18s var(--ease);
+}
+.stems-tabs button:hover {
+  color: var(--paper);
+}
+.stems-tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--paper);
+  box-shadow: inset 0 1px 0 #ffffff14, 0 4px 14px #05030f55;
+}
+.stems-tabs em {
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font: 600 calc(11px * var(--font-scale)) / 1.2 var(--font-ui);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ---------- Stem glyphs ---------------------------------------------------- */
+.stem-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 8px;
+  color: var(--stem);
+  background: color-mix(in srgb, var(--stem) 14%, transparent);
+}
+.stem-head > .stem-glyph {
+  flex: none;
+  margin-left: 6px;
+}
+
+/* ---------- Prism artwork --------------------------------------------------- */
+.art-prism-out {
+  stroke-dasharray: 4 5;
+  animation: prism-flow 1.6s linear infinite;
+}
+@keyframes prism-flow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+:root[data-reduce-motion="true"] .art-prism-out {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .art-prism-out {
+    animation: none;
+  }
+}
+
+/* ---------- Progress steps -------------------------------------------------- */
+.stems-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.stems-steps li {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--dim);
+  font-size: calc(11.5px * var(--font-scale));
+  background: #120f22cc;
+}
+.stems-steps li.is-done {
+  color: var(--pulse);
+  border-color: color-mix(in srgb, var(--pulse) 40%, transparent);
+}
+.stems-steps li.is-now {
+  color: var(--primary-ink);
+  background: var(--signal);
+  border-color: var(--signal);
+  font-weight: 600;
+}
+.stems-progress-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 20px 28px 18px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  background: #120f22eb;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 20px 60px #05030f99;
+}
+.stems-console.is-running .stems-overlay {
+  background: none;
+}
+:root[data-theme="light"] .stems-progress-card {
+  background: #ffffffeb;
+  border-color: #d9d4ee;
+}
+.stems-leave {
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+}
+.stems-drop .art-prism {
+  margin: -6px 0 2px;
+}
+
+/* ---------- History ---------------------------------------------------------- */
+.stems-history-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.stems-history-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stems-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(360px, 100%);
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--dim);
+}
+.stems-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--paper);
+  font: inherit;
+}
+.stems-search:focus-within {
+  border-color: var(--signal);
+}
+.stems-history-count {
+  white-space: nowrap;
+}
+.stems-history-count,
+.stems-history-none {
+  color: var(--dim);
+  font-size: calc(12.5px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+.stems-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stems-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, #1a1730, #141127);
+  overflow: hidden;
+  transition: border-color 0.2s var(--ease), transform 0.2s var(--ease);
+}
+.stems-card:hover {
+  border-color: color-mix(in srgb, var(--signal) 45%, var(--line));
+}
+.stems-card.is-current {
+  border-color: var(--signal);
+}
+.stems-card-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 118px;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: #110e20;
+  cursor: pointer;
+}
+.stems-card-thumb {
+  width: 100%;
+  height: 100%;
+}
+.stems-card-play {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--primary-ink);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
+}
+.stems-card-open:hover .stems-card-play,
+.stems-card-open:focus-visible .stems-card-play {
+  opacity: 1;
+  transform: none;
+}
+.stems-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 4px;
+  min-width: 0;
+}
+.stems-card-info strong {
+  font-family: var(--font-display);
+  font-size: calc(16px * var(--font-scale));
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stems-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+.stems-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-weight: 600;
+  font-size: calc(10.5px * var(--font-scale));
+}
+.stems-card-stems {
+  display: flex;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.stems-card-stems li {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.stems-card-actions,
+.stems-card-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px 14px;
+}
+.stems-card-actions .button {
+  flex: 1;
+  justify-content: center;
+}
+.stems-icon.is-danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+}
+.stems-card-confirm {
+  flex-wrap: wrap;
+}
+.stems-card-confirm > span {
+  flex-basis: 100%;
+  color: var(--danger);
+  font-size: calc(12.5px * var(--font-scale));
+}
+.stems-card-confirm .button {
+  flex: 1;
+  justify-content: center;
+}
+.stems-history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 48px 16px;
+  text-align: center;
+  border-radius: var(--r-shell);
+  border: 1px dashed var(--glass-border);
+  background: var(--panel);
+}
+.stems-history-empty p {
+  margin: 0 0 6px;
+  max-width: 46ch;
+  color: var(--fog);
+}
+
 /* ---------- Light theme --------------------------------------------------- */
+:root[data-theme="light"] .stems-card,
+:root[data-theme="light"] .stems-card-open {
+  background: #ffffff;
+  border-color: #d9d4ee;
+}
 :root[data-theme="light"] .stems-console {
   background: linear-gradient(180deg, #ffffff, #f4f2fb);
   border-color: #d9d4ee;
@@ -608,6 +914,11 @@
 }
 
 /* ---------- Responsive & motion ------------------------------------------ */
+@media (max-width: 1100px) {
+  .stems-hero {
+    display: none;
+  }
+}
 @media (max-width: 980px) {
   .stems-grid {
     grid-template-columns: 1fr;

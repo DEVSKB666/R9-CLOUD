@@ -7,13 +7,14 @@ import {
   LoaderCircle,
   Pause,
   Play,
+  FileAudio,
   Repeat,
   Square,
-  Upload,
 } from "lucide-react";
 import { call, errorMessage } from "../../api";
 import { t } from "../../i18n";
 import { GlassSwitch } from "../glassyui/glass-switch";
+import { SplitPrism, StemGlyph } from "../art";
 import {
   STEMS,
   jobFraction,
@@ -24,29 +25,12 @@ import {
   type StemFile,
   type StemName,
 } from "./useStems";
+import { STEM_COLORS as COLORS, STEM_LABELS as LABELS, StemsHistory } from "./StemsHistory";
+import { STAGE_LABELS as STAGES } from "./StemsJobIndicator";
 import "../../styles/stems.css";
 
-const COLORS: Record<string, string> = {
-  drums: "#ffb23f",
-  bass: "#a79bff",
-  instruments: "#7cf0d6",
-  vocals: "#ff8fc7",
-  residual: "#8f89b3",
-};
-const LABELS: Record<string, string> = {
-  drums: "Drums",
-  bass: "Bass",
-  instruments: "Instruments",
-  vocals: "Vocals",
-  residual: "Everything else",
-};
-const STAGES: Record<string, string> = {
-  decoding: "Reading the song",
-  loading: "Starting the engine",
-  separating: "Separating",
-  refining: "Cleaning up drums",
-  writing: "Saving stems",
-};
+/** Ordered steps shown under the progress, so users know where the job is. */
+const STEPS = ["decoding", "loading", "separating", "writing"] as const;
 const AUDIO = /\.(wav|mp3|flac|aiff?|m4a|ogg|aac|wv)$/i;
 
 function clock(seconds: number) {
@@ -202,7 +186,7 @@ function Options({
       <div className="stems-field">
         <span className="stems-label">{t("Song")}</span>
         <button className="stems-song" onClick={() => void choose()} disabled={stems.running}>
-          <Upload size={16} />
+          <FileAudio size={16} />
           <span>{path ? fileName(path) : t("Choose a song")}</span>
         </button>
       </div>
@@ -219,7 +203,7 @@ function Options({
               onClick={() => toggle(stem)}
               disabled={stems.running}
             >
-              <i aria-hidden="true" />
+              <StemGlyph stem={stem} size={17} />
               {t(LABELS[stem])}
             </button>
           ))}
@@ -303,7 +287,9 @@ function GhostLanes({
       {names.map((name) => (
         <div key={name} className="stem-lane" style={{ "--stem": COLORS[name] } as React.CSSProperties}>
           <div className="stem-head">
-            <i aria-hidden="true" />
+            <span className="stem-glyph">
+              <StemGlyph stem={name} size={16} />
+            </span>
             <span>{t(LABELS[name])}</span>
           </div>
           <div className="stem-track">
@@ -313,15 +299,28 @@ function GhostLanes({
       ))}
       <div className="stems-overlay" aria-live="polite">
         {running ? (
-          <>
-            <strong>{t(STAGES[job!.stage] ?? "Separating")}</strong>
+          <div className="stems-progress-card">
             <span className="stems-percent">{Math.round(fraction * 100)}%</span>
+            <strong>{t(STAGES[job!.stage] ?? "Separating")}</strong>
             {job?.total && (job.stage === "separating" || job.stage === "refining") ? (
               <small>
                 {t("Section")} {job.done ?? 0} / {job.total}
               </small>
             ) : null}
-          </>
+            <ol className="stems-steps" aria-label={t("Steps")}>
+              {STEPS.map((step, i) => {
+                const at = STEPS.indexOf(
+                  (job!.stage === "refining" ? "separating" : job!.stage) as (typeof STEPS)[number],
+                );
+                return (
+                  <li key={step} className={i < at ? "is-done" : i === at ? "is-now" : ""}>
+                    {t(STAGES[step])}
+                  </li>
+                );
+              })}
+            </ol>
+            <span className="stems-leave">{t("You can keep browsing; progress stays in the top bar.")}</span>
+          </div>
         ) : !installed ? (
           <div className="stems-drop is-locked">
             <strong>{t("Add stem separation to start")}</strong>
@@ -329,7 +328,7 @@ function GhostLanes({
           </div>
         ) : (
           <button className="stems-drop" onClick={onPick}>
-            <Upload size={18} />
+            <SplitPrism size={220} />
             <strong>{dropping ? t("Release to load the song") : t("Drop a song here")}</strong>
             <span>{t("WAV, MP3, FLAC, AIFF, M4A or OGG")}</span>
           </button>
@@ -419,7 +418,9 @@ function Mixer({
                   <GripVertical size={15} />
                 </button>
                 <div className="stem-name">
-                  <i aria-hidden="true" />
+                  <span className="stem-glyph">
+                    <StemGlyph stem={file.name} size={16} />
+                  </span>
                   <span title={label}>{label}</span>
                 </div>
                 <div className="stem-toggles">
@@ -467,6 +468,7 @@ export function StemsPage({ notify }: { notify: (message: string, error?: boolea
   const [leftover, setLeftover] = useState<Leftover>("track");
   const [hq, setHq] = useState(false);
   const [dropping, setDropping] = useState(false);
+  const [tab, setTab] = useState<"split" | "history">("split");
   const installed = !!stems.status?.installed;
 
   // Native file drop (gives real paths, unlike HTML5 drop).
@@ -528,21 +530,76 @@ export function StemsPage({ notify }: { notify: (message: string, error?: boolea
     return names.length ? names : [...STEMS];
   }, [chosen, leftover]);
 
+  const openFromHistory = async (folder: string) => {
+    await stems.open(folder);
+    setTab("split");
+  };
+  const removeFromHistory = async (folder: string) => {
+    await stems.remove(folder);
+    notify(t("Stems deleted."));
+  };
+
   return (
     <div className="stems-page">
       <header className="stems-heading">
-        <h1>{t("Stems")}</h1>
-        <p>{t("Pull drums, bass, instruments and vocals out of any song. Everything runs on this computer.")}</p>
+        <div className="stems-heading-text">
+          <h1>{t("Stems")}</h1>
+          <p>{t("Pull drums, bass, instruments and vocals out of any song. Everything runs on this computer.")}</p>
+          <div className="stems-tabs" role="tablist" aria-label={t("Stems")}>
+            {(
+              [
+                ["split", t("Split a song")],
+                ["history", t("History")],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                id={`stems-tab-${id}`}
+                role="tab"
+                aria-selected={tab === id}
+                aria-controls={`stems-panel-${id}`}
+                tabIndex={tab === id ? 0 : -1}
+                onClick={() => setTab(id)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    const next = tab === "split" ? "history" : "split";
+                    setTab(next);
+                    document.getElementById(`stems-tab-${next}`)?.focus();
+                  }
+                }}
+              >
+                {label}
+                {id === "history" && stems.history.length > 0 && <em>{stems.history.length}</em>}
+              </button>
+            ))}
+          </div>
+        </div>
+        <SplitPrism size={340} className="art-prism stems-hero" />
       </header>
 
-      <div className="stems-grid">
+      {tab === "history" ? (
+        <div id="stems-panel-history" role="tabpanel" aria-labelledby="stems-tab-history">
+          <StemsHistory
+            items={stems.history}
+            current={stems.set?.folder}
+            busy={stems.running}
+            onOpen={(folder) => void openFromHistory(folder)}
+            onReveal={(folder) =>
+              void call("stems_reveal", { path: folder }).catch((e) => notify(errorMessage(e), true))
+            }
+            onDelete={removeFromHistory}
+            onStart={() => setTab("split")}
+          />
+        </div>
+      ) : (
+      <div className="stems-grid" id="stems-panel-split" role="tabpanel" aria-labelledby="stems-tab-split">
         <aside className="stems-side">
           {stems.status === null ? (
             <LoaderCircle className="spin" aria-label={t("Loading…")} />
           ) : installed ? (
             <Options
               stems={stems}
-              path={path}
+              path={stems.running ? stems.song : path}
               setPath={(p) => {
                 setPath(p);
                 stems.clear();
@@ -556,31 +613,6 @@ export function StemsPage({ notify }: { notify: (message: string, error?: boolea
             />
           ) : (
             <InstallPanel stems={stems} />
-          )}
-
-          {stems.history.length > 0 && (
-            <section className="stems-history">
-              <h2>{t("Recent splits")}</h2>
-              <ul>
-                {stems.history.slice(0, 12).map((item) => (
-                  <li key={item.folder}>
-                    <button
-                      aria-current={stems.set?.folder === item.folder ? "true" : undefined}
-                      onClick={() => void stems.open(item.folder)}
-                      disabled={stems.running}
-                    >
-                      <span>{item.title}</span>
-                      <small>
-                        <em>
-                          {item.stems} {t("stems")}
-                        </em>
-                        {item.created && <em>{new Date(item.created).toLocaleDateString()}</em>}
-                      </small>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
           )}
         </aside>
 
@@ -603,6 +635,7 @@ export function StemsPage({ notify }: { notify: (message: string, error?: boolea
           )}
         </section>
       </div>
+      )}
     </div>
   );
 }

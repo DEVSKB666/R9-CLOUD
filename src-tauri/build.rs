@@ -38,6 +38,7 @@ fn main() {
             "sign_out",
             "get_session",
             "stems_status",
+            "stems_job",
             "stems_install",
             "stems_pick_file",
             "stems_start",
