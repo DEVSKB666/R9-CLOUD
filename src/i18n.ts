@@ -22,9 +22,6 @@ export function t(value: string): string {
   if (translated) return value.replace(trimmed, translated);
   return value;
 }
-export function currentLanguage() {
-  return language;
-}
 export function applyPreferences(settings: Settings) {
   active = settings;
   language = settings.language === "en" ? "en" : "th";

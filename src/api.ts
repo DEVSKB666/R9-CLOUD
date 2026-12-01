@@ -51,21 +51,9 @@ export function time(value: number): string {
   const n = Math.max(0, Math.floor(value));
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
 }
-export function money(minor: number, currency = "usd"): string {
-  return new Intl.NumberFormat("en", {
-    style: "currency",
-    currency: currency.toUpperCase(),
-  }).format(minor / 100);
-}
 export const errorMessage = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   if (/error sending request for url|connection refused|failed to connect|dns error|tcp connect error/i.test(message))
     return t("Cannot reach the R9-CLOUD server. Check your connection and try again.");
   return message;
 };
-export const defaultSpec = () => ({
-  tempo: null,
-  semitones: 0,
-  gain: 1,
-  reverse: false,
-});

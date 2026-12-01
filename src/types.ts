@@ -72,12 +72,6 @@ export interface SearchResult {
   samples: Sample[];
   total: number;
 }
-export interface Collection {
-  id: string;
-  name: string;
-  count: number;
-  color: string;
-}
 export interface Stats {
   samples: number;
   favorites: number;
@@ -89,20 +83,6 @@ export interface Stats {
   freeBytes: number;
   vaultPath: string;
   demoSamples: number;
-}
-export interface RenderSpec {
-  tempo: number | null;
-  semitones: number;
-  gain: number;
-  reverse: boolean;
-}
-export interface Prepared {
-  sampleId: string;
-  path: string;
-  sha256: string;
-  bytes: number;
-  duration: number;
-  spec: RenderSpec;
 }
 export type PlaybackIssue = "output" | "auth" | "access" | "service" | "network" | "timeout" | "media" | "driveAuthorization" | "sourceMissing" | "archiveNeedsIndex" | "unknown";
 export interface Playback {
@@ -120,29 +100,6 @@ export interface Playback {
   sampleId: string;
   error: string | null;
   errorKind?: PlaybackIssue | null;
-}
-export interface ImportProgress {
-  running: boolean;
-  scanned: number;
-  imported: number;
-  skipped: number;
-  failed: number;
-  current: string;
-  error?: string;
-}
-export interface StackTrack {
-  sampleId: string;
-  volume: number;
-  muted: boolean;
-  solo: boolean;
-  semitones: number;
-}
-export interface Stack {
-  name: string;
-  tempo: number;
-  key: string;
-  bars: number;
-  tracks: StackTrack[];
 }
 export interface Settings {
   reduceMotion: boolean;

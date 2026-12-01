@@ -102,16 +102,6 @@ export function BassGlyph({ size = 20, ...p }: P) {
     </svg>
   );
 }
-export function SynthGlyph({ size = 20, ...p }: P) {
-  return (
-    <svg viewBox="0 0 24 24" {...base(size, p)}>
-      <rect x="3" y="6" width="18" height="12" rx="2" />
-      <path d="M7 18v-5M11 18v-5M15 18v-5M19 18v-5" />
-      <circle cx="8" cy="9.4" r="1" />
-      <circle cx="12" cy="9.4" r="1" />
-    </svg>
-  );
-}
 export function VocalGlyph({ size = 20, ...p }: P) {
   return (
     <svg viewBox="0 0 24 24" {...base(size, p)}>
@@ -136,21 +126,6 @@ export function KeysGlyph({ size = 20, ...p }: P) {
       <path d="M6.5 5v7M11 5v7M15.5 5v7" strokeWidth={2.6} />
     </svg>
   );
-}
-
-const glyphs: [RegExp, (p: P) => ReactElement][] = [
-  [/drum|kick|snare|hat|perc|clap|tom|cymbal|loop/i, DrumGlyph],
-  [/bass|808|sub/i, BassGlyph],
-  [/synth|pad|lead|arp|pluck/i, SynthGlyph],
-  [/vocal|vox|voice|chant/i, VocalGlyph],
-  [/fx|riser|impact|sweep|noise|texture|foley/i, FxGlyph],
-  [/key|piano|rhodes|organ|chord/i, KeysGlyph],
-];
-/** Pick a glyph by category/instrument name. */
-export function CategoryGlyph({ name, ...p }: P & { name?: string }) {
-  const match = glyphs.find(([re]) => name && re.test(name));
-  const Glyph = match ? match[1] : FxGlyph;
-  return <Glyph {...p} />;
 }
 
 /* Stems ------------------------------------------------------------------- */
