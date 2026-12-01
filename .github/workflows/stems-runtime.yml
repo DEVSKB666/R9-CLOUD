@@ -55,7 +55,7 @@ jobs:
       matrix:
         include:
           - platform: macos-aarch64
-            os: macos-14
+            os: macos-15
             libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.5.1.zip
           - platform: macos-x86_64
             os: macos-15-intel
