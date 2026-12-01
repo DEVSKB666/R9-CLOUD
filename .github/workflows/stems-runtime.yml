@@ -9,6 +9,15 @@
 name: Stems runtime
 
 on:
+  # Test builds while the feature is on its branch; never publishes (no inputs).
+  push:
+    branches: [worktree-stems-separator]
+    paths:
+      - native/**
+      - tools/stems/**
+      - crates/library/src/stems*
+      - crates/library/examples/separate.rs
+      - .github/workflows/stems-runtime.yml
   workflow_dispatch:
     inputs:
       publish:
@@ -49,7 +58,7 @@ jobs:
             os: macos-14
             libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.5.1.zip
           - platform: macos-x86_64
-            os: macos-13
+            os: macos-15-intel
             libtorch: https://download.pytorch.org/libtorch/cpu/libtorch-macos-x86_64-2.2.2.zip
           - platform: windows-x86_64
             os: windows-latest
@@ -101,7 +110,7 @@ jobs:
           x = np.stack([0.3*np.sin(2*np.pi*110*t), 0.3*np.sin(2*np.pi*220*t)], 1)
           sf.write("smoke.wav", x.astype("float32"), 44100)
           EOF
-          cargo run --release -p samplevault-library --example separate -- \
+          cargo run -p samplevault-library --example separate -- \
             runtime dist/htdemucs.ts.pt smoke.wav smoke-out
           test -f smoke-out/vocals.wav
       - name: Package
@@ -130,7 +139,7 @@ jobs:
           name: stems-release
           path: out/
       - name: Publish to R9-CLOUD-releases
-        if: inputs.publish
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
