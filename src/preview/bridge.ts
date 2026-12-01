@@ -1,6 +1,6 @@
-import { extractSoundWords } from "../search/soundTypes";
+import { extractSoundWords } from "../lib/search/soundTypes";
 // Development-only visual fixtures. Never imported on native Tauri or production builds.
-import type { Playback, Query, Sample, Settings } from "../types";
+import type { Playback, Query, Sample, Settings } from "../lib/types";
 const packs = [
   ["night", "Midnight Circuit", "rose", "Techno"],
   ["velvet", "Velvet Hours", "amber", "House"],
@@ -534,7 +534,7 @@ function previewStems(command: string, args: Record<string, unknown>) {
       ...Array.from({ length: 12 }, (_, i) => ["separating", i + 1, 12] as [string, number, number]),
       ["writing", 12, 12],
     ];
-    void import("../components/stems/stemsJob").then(({ applyProgress }) => {
+    void import("../pages/stems/stemsJob").then(({ applyProgress }) => {
       steps.forEach(([stage, done, total], i) =>
         setTimeout(() => applyProgress({ jobId, stage: stage as never, done, total, song }), 400 + i * 450),
       );

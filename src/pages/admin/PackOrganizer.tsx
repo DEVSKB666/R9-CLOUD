@@ -1,0 +1,9 @@
+import { useEffect, useState } from "react";
+import { remote, errorMessage, isUiPreview } from "../../lib/api";
+import { t } from "../../lib/i18n";
+export function PackOrganizer(){
+ const [packs,setPacks]=useState<{id:string;title:string}[]>([]),[source,setSource]=useState(""),[target,setTarget]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[pending,setPending]=useState(0);
+ async function load(){try{const d=await remote<{packs:typeof packs;pending:number;error?:string}>("GET","/v1/admin/pack-registry");setPacks(d.packs ?? []);setPending(d.pending ?? 0);setError(d.error ?? "");}catch(e){setError(errorMessage(e));}}
+ useEffect(()=>{void load();const timer=setInterval(()=>void load(),5000);return ()=>clearInterval(timer);},[]);
+ return <details className="panel"><summary>{t("Organize packs")}</summary><form className="form-grid" onSubmit={async e=>{e.preventDefault();setBusy(true);setError("");try{await remote("POST","/v1/admin/pack-registry",{sourceId:source,targetId:target});setSource("");await load();}catch(e){setError(errorMessage(e));}finally{setBusy(false);}}}><p>{t("Merge another pack into the destination. Original archives and DAW files are retained.")}</p>{[["Source pack",source,setSource],["Destination pack",target,setTarget]].map(([label,value,set])=><label className="form-field" key={label as string}>{t(label as string)}<select required value={value as string} disabled={busy} onChange={e=>(set as (s:string)=>void)(e.target.value)}><option value="">{t("Choose pack")}</option>{packs.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>)}{error&&<p role="alert" className="inline-error">{error}</p>}<p role="status">{t("Files awaiting organization")}: {pending}</p><button className="button secondary" disabled={busy||isUiPreview||!source||!target||source===target}>{t("Merge packs")}</button></form></details>;
+}

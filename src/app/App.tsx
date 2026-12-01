@@ -1,0 +1,678 @@
+import { readCached } from "../lib/remoteCache";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  AudioLines,
+  Bell,
+  CheckCircle2,
+  ChevronLeft,
+  Cloud,
+  CloudOff,
+  CircleAlert,
+  Heart,
+  Info,
+  Layers,
+  LoaderCircle,
+  Maximize2,
+  Menu,
+  Minimize2,
+  Music2,
+  Package,
+  PanelLeft,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
+import { useDelivery } from "../hooks/useDelivery";
+import { useWindowLayout } from "../hooks/useWindowLayout";
+import { controlPlayback, usePlayback } from "../hooks/playback";
+import { useEffects } from "../motion/EffectsProvider";
+const Aurora = lazy(() => import("../components/reactbits/Aurora"));
+import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "../components/reactbits";
+import { brand } from "../launch/members";
+// Settings, the Owner console and sign-in load on demand so the library opens fast.
+const SettingsPage = lazy(() => import("../pages/Pages").then((m) => ({ default: m.SettingsPage })));
+const OwnerPage = lazy(() => import("../pages/Pages").then((m) => ({ default: m.OwnerPage })));
+const SignIn = lazy(() => import("../pages/Pages").then((m) => ({ default: m.SignIn })));
+const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
+import { t } from "../lib/i18n";
+import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
+import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
+import { bytes, isUiPreview } from "../lib/api";
+import type { Page, Sample } from "../lib/types";
+import { PackArt } from "../components/ui/Waveform";
+import { LibraryView, PackGallery } from "../pages/library/LibraryView";
+import { Player } from "./shell/Player";
+import { Inspector } from "./shell/Inspector";
+import { MediaCatalogPage } from "../pages/media/MediaCatalog";
+import { UpdateBanner } from "./shell/UpdateBanner";
+import { CommandPalette } from "./shell/CommandPalette";
+import { ArtistsPage } from "../pages/artists/Artists";
+import {
+  GlassPopover,
+  IconButton,
+  Sheet,
+} from "../components/ui/Primitives";
+export default function App() {
+  const w = useWorkspace();
+  const delivery = useDelivery(w.notify, w.refreshAll);
+  const layout = useWindowLayout();
+  const [signIn, setSignIn] = useState(false),
+    [sidebarOpen, setSidebarOpen] = useState(false),
+    [collapsed, setCollapsed] = useState(false),
+    [inspectorOpen, setInspectorOpen] = useState(false),
+    [notificationsOpen, setNotificationsOpen] = useState(false),
+    [paletteOpen, setPaletteOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const soundsPage = w.page === "library" || w.page === "favorites";
+  const inlineInspector =
+    soundsPage && layout.mode === "wide" && inspectorOpen && !!w.selected;
+  const navigate = (page: Page) => {
+    w.navigate(page);
+    setSidebarOpen(false);
+    setInspectorOpen(false);
+  };
+  // Stem separation keeps running while the user browses other pages.
+  const pageRef = useRef(w.page);
+  pageRef.current = w.page;
+  const notifyRef = useRef(w.notify);
+  notifyRef.current = w.notify;
+  useEffect(() => {
+    ensureStemsListener();
+    return onStemsDone((set) => {
+      if (pageRef.current !== "stems") notifyRef.current(`${t("Stems ready")}: ${set.title}`);
+    });
+  }, []);
+  const details = (sample: Sample) => {
+    w.setSelected(sample);
+    setInspectorOpen(true);
+  };
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("[role=dialog],[role=menu]"))
+        return;
+      // "/" focuses the search box (⌘K opens the command palette).
+      if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea,select")) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k" &&
+        w.preferences?.keyboardShortcuts !== false
+      ) {
+        e.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (w.preferences?.keyboardShortcuts === false) return;
+      if (
+        (e.target as HTMLElement).closest(
+          "input,textarea,select,button,[role=slider],[role=dialog],[role=menu]",
+        )
+      )
+        return;
+      if (e.code === "Space" && !signIn && !sidebarOpen) {
+        e.preventDefault();
+        void controlPlayback("toggle").catch(w.fail);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [w.preferences?.keyboardShortcuts, w.fail, signIn, sidebarOpen]);
+  useEffect(() => {
+    if (layout.mode === "wide") setSidebarOpen(false);
+  }, [layout.mode]);
+  useEffect(() => {
+    if (w.page === "admin" && w.session.role !== "owner") w.navigate("library");
+  }, [w.page, w.session.role, w.navigate]);
+
+  return (
+    <ClickSpark>
+    <NightStage />
+    <div
+      className="app"
+      data-layout={layout.mode}
+      data-companion={layout.companion}
+      data-sidebar-collapsed={collapsed}
+      data-inspector={inlineInspector}
+    >
+      <span id="drag-help" className="sr-only">
+        {t(
+          "Press Enter to prepare the original. Export is available in Sound actions.",
+        )}
+      </span>
+      <a className="skip-link" href="#main-content">
+        {t("Skip to content")}
+      </a>
+      <header className="window-chrome" data-tauri-drag-region>
+        <div className="window-chrome-left">
+          <span className="traffic-light-inset" aria-hidden="true" />
+          <IconButton
+            label="Toggle sidebar"
+            onClick={() =>
+              layout.width >= 1024
+                ? setCollapsed((v) => !v)
+                : setSidebarOpen((v) => !v)
+            }
+          >
+            {layout.mode === "companion" ? (
+              <Menu size={18} />
+            ) : (
+              <PanelLeft size={18} />
+            )}
+          </IconButton>
+        </div>
+        <span className="window-label" data-tauri-drag-region>
+          <GradientText>R9-CLOUD</GradientText>
+        </span>
+        <div className="window-chrome-right">
+          {isUiPreview && <span className="preview-label">UI Preview</span>}
+          <IconButton
+            label={layout.companion ? "Exit Companion" : "Companion Mode"}
+            disabled={layout.changing}
+            onClick={() => void layout.toggleCompanion().catch(w.fail)}
+          >
+            {layout.companion ? (
+              <Maximize2 size={16} />
+            ) : (
+              <Minimize2 size={16} />
+            )}
+          </IconButton>
+        </div>
+      </header>
+      <aside className="sidebar">
+        <Sidebar
+          w={w}
+          navigate={navigate}
+          signIn={() => setSignIn(true)}
+          openPack={(id) => {
+            w.openPack(id);
+            setSidebarOpen(false);
+          }}
+        />
+      </aside>
+      <div className="main-column">
+        <div className="topbar">
+          <IconButton
+            label="Back to library"
+            className="back-button"
+            onClick={() => navigate("library")}
+          >
+            <ChevronLeft size={20} />
+          </IconButton>
+          <div className="search-box">
+            <Search size={17} />
+            <input
+              ref={searchRef}
+              type="search"
+              aria-label={t(w.page === "midi" ? "Search MIDI" : w.page === "presets" ? "Search presets" : "Search sounds")}
+              placeholder={t(w.page === "midi" ? "Search MIDI files and packs" : w.page === "presets" ? "Search presets, packs and plugins" : "Search sounds, packs and instruments")}
+              value={w.search}
+              onChange={(e) => w.searchFor(e.target.value)}
+            />
+            {w.search ? (
+              <IconButton label="Clear search" onClick={() => w.searchFor("")}>
+                <X size={14} />
+              </IconButton>
+            ) : (
+              <kbd>⌘ K</kbd>
+            )}
+          </div>
+          <div className="topbar-actions">
+            <StemsJobIndicator onOpen={() => navigate("stems")} />
+            <IconButton
+              label={
+                w.connection === "unavailable"
+                  ? "Cloud library unavailable · retry sync"
+                  : w.connection === "offline"
+                    ? "Offline · retry sync"
+                    : "Sync library"
+              }
+              disabled={w.syncing}
+              className={w.connection === "offline" || w.connection === "unavailable" ? "is-offline" : ""}
+              onClick={() => void w.sync()}
+            >
+              {w.syncing ? (
+                <LoaderCircle size={17} className="spin" />
+              ) : w.connection === "offline" ? (
+                <CloudOff size={18} />
+              ) : w.connection === "unavailable" ? (
+                <CircleAlert size={18} />
+              ) : (
+                <RefreshCw size={17} />
+              )}
+            </IconButton>
+            <GlassPopover
+              label="Notifications"
+              open={notificationsOpen}
+              onOpenChange={(open) => {
+                setNotificationsOpen(open);
+                if (open) void w.loadNotifications(true);
+              }}
+              className="notification-popover"
+              trigger={
+                <IconButton
+                  label="Notifications"
+                  className="notification-button"
+                >
+                  <Bell size={18} />
+                  {w.notifications.some((n) => !n.read) && <i />}
+                </IconButton>
+              }
+            >
+              {w.notifications.length ? (
+                <AnimatedList className="notification-list">
+                  {w.notifications.map((n) => (
+                    <article key={n.id}>
+                      <span className="notification-icon">
+                        <Package size={16} />
+                      </span>
+                      <div>
+                        <strong>{t(n.title)}</strong>
+                        <p>{notificationBody(n.body)}</p>
+                        <time>
+                          {new Date(n.createdAt).toLocaleString(
+                            w.preferences?.language === "th" ? "th-TH" : "en",
+                          )}
+                        </time>
+                      </div>
+                    </article>
+                  ))}
+                </AnimatedList>
+              ) : (
+                <div className="popover-empty">
+                  <Bell size={24} />
+                  <strong>{t("All caught up")}</strong>
+                  <p>{t("New packs will appear here automatically.")}</p>
+                </div>
+              )}
+            </GlassPopover>
+            <span className="toolbar-divider" />
+            <IconButton
+              label="Sound details"
+              data-inspector-trigger
+              aria-pressed={inspectorOpen}
+              disabled={!soundsPage || !w.selected}
+              className={inspectorOpen ? "active" : ""}
+              onClick={() => setInspectorOpen((v) => !v)}
+            >
+              <Info size={18} />
+            </IconButton>
+          </div>
+        </div>
+        <main
+          className={`content ${soundsPage ? "content-library" : ""}`}
+          id="main-content"
+          tabIndex={-1}
+        >
+          <PageTransition id={soundsPage ? "sounds" : w.page}>
+          {soundsPage ? (
+            <LibraryView w={w} delivery={delivery} onDetails={details} />
+          ) : w.page === "artists" ? (
+            <ArtistsPage w={w} />
+          ) : w.page === "packs" ? (
+            <PackGallery w={w} />
+          ) : w.page === "presets" || w.page === "midi" ? (
+            <MediaCatalogPage w={w} kind={w.page === "midi" ? "midi" : "preset"} />
+          ) : w.page === "stems" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <StemsPage notify={w.notify} />
+            </Suspense>
+          ) : (
+            <div className="page-layout">
+              <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              {w.page === "settings" ? (
+                <SettingsPage
+                  notify={w.notify}
+                  stats={w.stats}
+                  session={w.session}
+                  onSignIn={() => setSignIn(true)}
+                  refreshSession={w.refreshSession}
+                  refresh={w.refreshStats}
+                />
+              ) : (
+                <OwnerPage
+                  session={w.session}
+                  notify={w.notify}
+                  onSignIn={() => setSignIn(true)}
+                />
+              )}
+              </Suspense>
+            </div>
+          )}
+          </PageTransition>
+        </main>
+        <UpdateBanner />
+        {w.session.accessStatus === "pending" && (
+          <div className="approval-banner">
+            <ShieldCheck size={16} />
+            <span>
+              {t(
+                "Your account is awaiting Owner approval. Preview sounds while you wait.",
+              )}
+            </span>
+          </div>
+        )}
+      </div>
+      <Player w={w} delivery={delivery} />
+      {inlineInspector && w.selected && (
+        <aside className="inspector">
+          <Inspector
+            inline
+            sample={w.selected}
+            w={w}
+            delivery={delivery}
+            onClose={() => setInspectorOpen(false)}
+          />
+        </aside>
+      )}
+      <Sheet
+        open={soundsPage && inspectorOpen && !inlineInspector && !!w.selected}
+        onOpenChange={setInspectorOpen}
+        title="Sound details"
+        returnFocusFallback={() =>
+          document.querySelector<HTMLElement>("[data-inspector-trigger]")
+        }
+      >
+        {w.selected && (
+          <Inspector
+            sample={w.selected}
+            w={w}
+            delivery={delivery}
+            onClose={() => setInspectorOpen(false)}
+          />
+        )}
+      </Sheet>
+      <Sheet
+        open={sidebarOpen}
+        onOpenChange={setSidebarOpen}
+        title="Your workspace"
+        side="left"
+        className="navigation-sheet"
+      >
+        <Sidebar
+          w={w}
+          navigate={navigate}
+          signIn={() => {
+            setSidebarOpen(false);
+            setSignIn(true);
+          }}
+          openPack={(id) => {
+            w.openPack(id);
+            setSidebarOpen(false);
+          }}
+        />
+      </Sheet>
+      {w.notice && (
+        <div
+          className={`toast ${w.notice.error ? "error" : ""}`}
+          role={w.notice.error ? "alert" : "status"}
+        >
+          {w.notice.error ? <CloudOff size={18} /> : <CheckCircle2 size={18} />}
+          <span>{w.notice.message}</span>
+          <IconButton label="Dismiss" onClick={() => w.setNotice(null)}>
+            <X size={15} />
+          </IconButton>
+        </div>
+      )}
+      <CommandPalette w={w} open={paletteOpen} onClose={() => setPaletteOpen(false)} onSignIn={() => setSignIn(true)} />
+      {layout.mode === "companion" && (
+        <Dock
+          items={[
+            { label: t("All sounds"), icon: <AudioLines size={20} />, onClick: () => navigate("library"), active: w.page === "library" },
+            { label: t("Favorites"), icon: <Heart size={20} />, onClick: () => navigate("favorites"), active: w.page === "favorites" },
+            { label: t("Sample packs"), icon: <Package size={20} />, onClick: () => navigate("packs"), active: w.page === "packs" },
+            { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
+            { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
+            { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
+            { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
+          ]}
+        />
+      )}
+      {signIn && (
+        <Suspense fallback={null}>
+        <SignIn
+          notify={w.notify}
+          onClose={() => setSignIn(false)}
+          onSuccess={() => {
+            setSignIn(false);
+            void w.refreshSession();
+          }}
+        />
+        </Suspense>
+      )}
+    </div>
+    </ClickSpark>
+  );
+}
+/** Aurora backdrop that brightens and speeds up while a sound plays. */
+function NightStage() {
+  const { level, visible } = useEffects();
+  const { playing } = usePlayback();
+  return (
+    <div className="night-stage" data-playing={playing} aria-hidden="true">
+      <div className="night-stage-static" />
+      {level !== "off" && (
+        <Suspense fallback={null}>
+        <Aurora
+          colorStops={playing ? ["#3A2E8C", "#7CF0D6", "#FFB23F"] : ["#2A2170", "#3A2E8C", "#FFB23F"]}
+          amplitude={playing ? 1.35 : 0.85}
+          blend={0.55}
+          speed={playing ? 1.6 : 0.5}
+          paused={!visible || level !== "full"}
+        />
+        </Suspense>
+      )}
+    </div>
+  );
+}
+function PageTransition({ id, children }: { id: string; children: ReactNode }) {
+  const { level } = useEffects();
+  if (level === "off") return <>{children}</>;
+  const full = level === "full";
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key={id}
+        className="page-motion-box"
+        initial={{ opacity: 0, y: full ? 12 : 0, filter: full ? "blur(6px)" : "blur(0px)" }}
+        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+        exit={{ opacity: 0, y: full ? -6 : 0, filter: full ? "blur(4px)" : "blur(0px)" }}
+        transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+      >
+        {children}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+function NavLed({ active, id }: { active: boolean; id: string }) {
+  if (!active) return null;
+  return (
+    <>
+      <motion.span layoutId={`${id}-bg`} className="nav-active-bg" transition={{ type: "spring", stiffness: 420, damping: 34 }} />
+      <motion.span layoutId={`${id}-led`} className="nav-led" transition={{ type: "spring", stiffness: 420, damping: 30 }} />
+    </>
+  );
+}
+function Sidebar({
+  w,
+  navigate,
+  signIn,
+  openPack,
+}: {
+  w: Workspace;
+  navigate: (page: Page) => void;
+  signIn: () => void;
+  openPack: (id: string) => void;
+}) {
+  return (
+    <div className="sidebar-content">
+      <div className="brand brand-logo">
+        <img className="brand-wordmark" src={brand.logo} alt="R9-CLOUD" draggable={false} />
+        <img className="brand-r9" src={brand.mark} alt="R9-CLOUD" draggable={false} />
+        <small>{t("A space for your sound")}</small>
+      </div>
+      <div className="sidebar-section-label">{t("Library")}</div>
+      <nav className="primary-nav" aria-label={t("Your library")}>
+        {(
+          [
+            {
+              page: "library",
+              label: "All sounds",
+              Icon: AudioLines,
+              count: w.packs.reduce((sum, pack) => sum + pack.count, 0),
+            },
+            {
+              page: "favorites",
+              label: "Favorites",
+              Icon: Heart,
+              count: w.stats.favorites ?? 0,
+            },
+            {
+              page: "presets",
+              label: "Presets",
+              Icon: SlidersHorizontal,
+              count: 0,
+            },
+            {
+              page: "midi",
+              label: "MIDI",
+              Icon: Music2,
+              count: 0,
+            },
+            {
+              page: "packs",
+              label: "Sample packs",
+              Icon: Package,
+              count: w.packs.length,
+            },
+            {
+              page: "artists",
+              label: "Artists",
+              Icon: Sparkles,
+              count: readCached<{ artists: unknown[] }>("/v1/artists")?.data.artists?.length ?? 0,
+            },
+            {
+              page: "stems",
+              label: "Stems",
+              Icon: Layers,
+              count: 0,
+            },
+          ] as const
+        ).map(({ page, label, Icon, count }) => (
+          <button
+            key={page}
+            className={`nav-item ${w.page === page ? "selected" : ""}`}
+            onClick={() => navigate(page)}
+            aria-current={w.page === page ? "page" : undefined}
+            title={t(label)}
+          >
+            <NavLed active={w.page === page} id="nav" />
+            <Icon size={19} />
+            <span>{t(label)}</span>
+            {count > 0 && <em>{count.toLocaleString()}</em>}
+          </button>
+        ))}
+      </nav>
+      <div className="sidebar-recents">
+        <div className="sidebar-section-label">{t("RECENT PACKS")}</div>
+        <nav aria-label={t("Recent packs")}>
+          {w.packs.slice(0, 6).map((pack) => (
+            <button
+              key={pack.id}
+              className={`nav-item pack-nav-item ${w.pack === pack.id ? "selected" : ""}`}
+              onClick={() => openPack(pack.id)}
+              title={pack.name}
+            >
+              <PackArt small color={pack.color} coverAssetId={pack.coverAssetId} />
+              <span>{pack.name}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+      <div className="sidebar-footer">
+        <div className="library-connection">
+          <span className={`connection-icon ${w.connection}`}>
+            {w.connection === "unavailable" ? <CircleAlert size={16} /> : <Cloud size={16} />}
+          </span>
+          <div>
+            <strong>
+              {t(
+                w.connection === "online"
+                  ? "Library connected"
+                  : w.connection === "unavailable"
+                    ? "Cloud library unavailable"
+                    : w.connection === "offline"
+                      ? "Available offline"
+                      : "Local library",
+              )}
+            </strong>
+            <small>
+              {bytes(w.stats.vaultBytes)} {t("on this device")}
+            </small>
+          </div>
+        </div>
+        <nav aria-label={t("Workspace settings")}>
+          {w.session.role === "owner" && (
+          <button
+            className={`nav-item ${w.page === "admin" ? "selected" : ""}`}
+            title={t("Owner console")}
+            onClick={() => navigate("admin")}
+          >
+            <NavLed active={w.page === "admin"} id="nav" />
+            <ShieldCheck size={19} />
+            <span>{t("Owner console")}</span>
+          </button>
+          )}
+          <button
+            className={`nav-item ${w.page === "settings" ? "selected" : ""}`}
+            title={t("Settings")}
+            onClick={() => navigate("settings")}
+          >
+            <NavLed active={w.page === "settings"} id="nav" />
+            <Settings2 size={19} />
+            <span>{t("Settings")}</span>
+          </button>
+        </nav>
+        <button
+          className="profile"
+          onClick={() =>
+            w.session.authenticated ? navigate("settings") : signIn()
+          }
+          aria-label={t(w.session.authenticated ? "Account" : "Sign in")}
+        >
+          <span className="avatar">
+            {w.session.email?.[0]?.toUpperCase() ?? "S"}
+          </span>
+          <span>
+            <strong>
+              {w.session.email?.split("@")[0] ?? t("Your workspace")}
+            </strong>
+            <small>
+              {w.session.isOwner ? <ShinyText>{t("Owner account")}</ShinyText> : t(
+                w.session.authenticated
+                  ? w.session.isOwner
+                    ? "Owner account"
+                    : w.session.accessStatus === "pending"
+                      ? "Awaiting approval"
+                      : "Customer account"
+                  : "Sign in",
+              )}
+            </small>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+function notificationBody(body: string) {
+  const match = /^(\d+) sounds added to your library$/.exec(body);
+  return match ? `${match[1]} ${t("sounds added to your library")}` : body;
+}

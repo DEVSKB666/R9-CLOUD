@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { call, errorMessage } from "../api";
+import { call, errorMessage } from "../lib/api";
 export interface Transfer {
   id: string;
   state:

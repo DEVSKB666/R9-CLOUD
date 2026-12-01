@@ -59,7 +59,7 @@ if (!("IntersectionObserver" in globalThis)) {
 
 // Backend responses are cached per page; tests must not see another test's data.
 import { afterEach as afterEachCache } from "vitest";
-import { clearRemoteCache } from "../remoteCache";
+import { clearRemoteCache } from "../lib/remoteCache";
 afterEachCache(() => clearRemoteCache());
 
 // findBy*/waitFor default to 1 s, which fails spuriously when the machine is busy

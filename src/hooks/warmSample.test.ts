@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { call } from "../api";
+import { call } from "../lib/api";
 import { warmSample, cancelWarmSample } from "./playback";
-vi.mock("../api", () => ({ call: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../lib/api", () => ({ call: vi.fn().mockResolvedValue(undefined) }));
 afterEach(() => { cancelWarmSample(); vi.useRealTimers(); vi.clearAllMocks(); });
 it("prepares only the latest intended sample and coalesces focus with hover", async () => {
   vi.useFakeTimers();

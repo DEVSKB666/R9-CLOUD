@@ -1,8 +1,8 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useSamplePlayback } from "./playback";
-import { call } from "../api";
-vi.mock("../api", () => ({ call: vi.fn() }));
+import { call } from "../lib/api";
+vi.mock("../lib/api", () => ({ call: vi.fn() }));
 it("playhead polling rerenders the active waveform without rerendering unrelated rows", async () => {
   let position = 0;
   vi.mocked(call).mockImplementation(async () => ({

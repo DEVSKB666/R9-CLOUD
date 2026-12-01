@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { remote } from "../api";
-import type { Sample, WaveformSummary } from "../types";
+import { remote } from "../lib/api";
+import type { Sample, WaveformSummary } from "../lib/types";
 
 export function needsWaveform(sample: Sample) {
   return sample.source === "cloud" && !sample.waveformV3;

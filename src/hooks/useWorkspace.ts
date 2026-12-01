@@ -1,10 +1,10 @@
-import { parseSmartQuery } from "../search/smartQuery";
+import { parseSmartQuery } from "../lib/search/smartQuery";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { call, errorMessage, isUiPreview } from "../api";
-import { applyPreferences, t } from "../i18n";
-import { retryCovers } from "../Waveform";
+import { call, errorMessage, isUiPreview } from "../lib/api";
+import { applyPreferences, t } from "../lib/i18n";
+import { retryCovers } from "../components/ui/Waveform";
 import { controlPlayback, getPlayback, beginPlaybackSelection, failPlaybackSelection } from "./playback";
 import type {
   Sample,
@@ -15,7 +15,7 @@ import type {
   Session,
   Notice,
   Settings,
-} from "../types";
+} from "../lib/types";
 export interface Pack {
   id: string;
   name: string;

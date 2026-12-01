@@ -1,8 +1,8 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { beginPlaybackSelection, failPlaybackSelection, getPlayback, usePlayback } from "./playback";
-import { call } from "../api";
-vi.mock("../api", () => ({ call: vi.fn() }));
+import { call } from "../lib/api";
+vi.mock("../lib/api", () => ({ call: vi.fn() }));
 it("an old in-flight poll cannot replace a newer selected sample", async () => {
   let resolveOld!: (value: unknown) => void;
   vi.mocked(call).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));

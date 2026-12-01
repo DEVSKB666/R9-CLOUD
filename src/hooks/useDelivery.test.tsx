@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useDelivery, type DeliveryTransport } from "./useDelivery";
-import type { Sample } from "../types";
+import type { Sample } from "../lib/types";
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 const sample = { id: "a".repeat(64), name: "Fixture" } as Sample;
 const invoke = vi.fn<DeliveryTransport>();

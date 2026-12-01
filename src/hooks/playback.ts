@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { call } from "../api";
-import type { Playback } from "../types";
+import { call } from "../lib/api";
+import type { Playback } from "../lib/types";
 const idle: Playback = {
   playing: false,
   looping: false,
