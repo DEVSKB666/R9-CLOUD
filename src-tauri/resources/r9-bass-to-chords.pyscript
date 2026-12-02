@@ -2,7 +2,7 @@
 
 How to use (FL Studio 2024+, piano roll):
   1. Open the piano roll of your bass and select the bass notes (or nothing = whole pattern).
-  2. Tools > Scripts > R9 > R9 Bass to Chords. Turn Style / Spice / Variation; the piano
+  2. Tools > Scripts > R9 Bass to Chords (then Ctrl+Alt+Y runs it again). Turn Style / Spice / Variation; the piano
      roll previews live. Press OK.
   3. The chords are selected: Ctrl+X, open your pad/keys channel, Ctrl+V.
 
@@ -1253,9 +1253,9 @@ OUTPUT_NAMES = ["Add chords (chords selected)", "Replace bass with chords", "Add
 COLOR_NAMES = [str(i) for i in range(1, 17)]
 DEFAULT_CHORD_COLOR = 5
 DESCRIPTION = (
-    "Writes chords from your bassline. Select the bass notes (or nothing = whole pattern). "
-    "Chords land in the chosen color and are selected: Ctrl+X, open your pad/keys channel, Ctrl+V. "
-    "Notes in the chord color are treated as earlier chords and replaced. 60 = C5."
+    "Chords from your bass, previewed live. Turn Style, Spice and Variation, then OK. "
+    "The chords come out selected: Ctrl+X, open your pad or keys channel, Ctrl+V. "
+    "Next time just press Ctrl+Alt+Y in the piano roll to run it again."
 )
 
 
@@ -1269,24 +1269,26 @@ def _call(obj, names, *args):
 
 def createDialog():
     form = flp.ScriptDialog(TITLE, DESCRIPTION)
+    # Most used first: these five are all most people touch.
     form.AddInputCombo("Style", STYLE_NAMES, DEFAULT_STYLE,
-                       "Harmony rules: favourite progressions, chord colours, default rhythm and voicing")
+                       "Pop, EDM, Trap, R&B, Lo-fi or House: favourite progressions and chord colours")
+    form.AddInputKnob("Spice", 0.25, 0.0, 1.0, "Left: safe in-key chords. Right: borrowed, secondary and jazz chords")
+    form.AddInputKnobInt("Variation", 0, 0, 9)
+    form.AddInputCombo("Rhythm", ["Style default"] + list(RHYTHMS), 0, "Follow bass = chords hit together with the bass")
+    form.AddInputCombo("Output", OUTPUT_NAMES, 0, "Replace: use after pasting the bass into the chord instrument")
+    # Fine tuning.
+    form.AddInputKnob("Mood", 0.0, -1.0, 1.0, "Left: darker minor colours. Right: brighter major colours")
     form.AddInputCombo("Key", KEY_NAMES, 0, "Auto = the piano roll's scale if set, else detected from the bass")
     form.AddInputCombo("Scale", SCALE_NAMES, 0, "Auto = from FL's scale or detected")
     form.AddInputCombo("Chord change", CHANGE_NAMES, 0, "How often the chord may change (Auto follows the bass)")
-    form.AddInputKnob("Spice", 0.25, 0.0, 1.0, "0 = safe in-key chords; up = borrowed, secondary dominants, jazz subs")
-    form.AddInputKnob("Mood", 0.0, -1.0, 1.0, "Dark (minor colours) to bright (major colours)")
-    form.AddInputKnobInt("Variation", 0, 0, 9)
     form.AddInputCombo("Voicing", ["Style default"] + list(VOICING_MODES), 0, "Close, Open, Drop-2, Wide (big EDM pads), Rootless (jazz/neo-soul)")
     form.AddInputCombo("Extensions", EXTENSION_NAMES, 0, "Triads, 7ths or 9ths (Auto = the style's taste)")
     form.AddInputKnobInt("Voices", 4, 3, 6)
     form.AddInputKnobInt("Register", 67, 52, 80)
-    form.AddInputCombo("Rhythm", ["Style default"] + list(RHYTHMS), 0, "Follow bass = chords hit with the bass")
-    form.AddInputKnob("Velocity", 0.78, 0.05, 1.0)
+    form.AddInputKnob("Velocity", 0.78, 0.05, 1.0, "How hard the chords are played")
     form.AddInputKnob("Humanize", 0.2, 0.0, 1.0, "Small velocity and strum variations (same every run)")
-    form.AddInputCombo("Output", OUTPUT_NAMES, 0, "Replace: use after pasting the bass into the chord instrument")
     form.AddInputCheckbox("Chord names", True, "Write chord symbols as piano roll markers")
-    form.AddInputCombo("Chord color", COLOR_NAMES, DEFAULT_CHORD_COLOR, "Color group of the generated chords")
+    form.AddInputCombo("Chord color", COLOR_NAMES, DEFAULT_CHORD_COLOR, "Color group of the generated chords; notes in this color are replaced on the next run")
     return form
 
 

@@ -16,12 +16,13 @@ import build
 
 
 def default_folder():
+    # Top level of the scripts menu: Tools > Scripts > R9 Bass to Chords (one click less).
     return os.path.join(os.path.expanduser("~"), "Documents", "Image-Line", "FL Studio", "Settings",
-                        "Piano roll scripts", "R9")
+                        "Piano roll scripts")
 
 
 def settings_folder():
-    return os.path.dirname(os.path.dirname(default_folder()))
+    return os.path.dirname(default_folder())
 
 
 def install_probe():
@@ -46,15 +47,18 @@ def main():
         install_probe()
         return
     folder = sys.argv[1] if len(sys.argv) > 1 else default_folder()
-    settings = os.path.dirname(os.path.dirname(folder.rstrip("/\\")))
+    settings = os.path.dirname(folder.rstrip("/\\"))
     if len(sys.argv) <= 1 and not os.path.isdir(settings):
         raise SystemExit("FL Studio user settings not found at %s. Pass the scripts folder as an argument." % settings)
     built = build.build()
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, os.path.basename(built))
     shutil.copyfile(built, target)
+    old = os.path.join(folder, "R9", os.path.basename(built))  # earlier versions installed here
+    if os.path.exists(old):
+        os.remove(old)
     print("Installed %s" % target)
-    print("In FL Studio: piano roll > Tools > Scripts > R9 > R9 Bass to Chords")
+    print("In FL Studio: piano roll > Tools > Scripts > R9 Bass to Chords (then Ctrl+Alt+Y runs it again)")
 
 
 if __name__ == "__main__":

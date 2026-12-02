@@ -26,7 +26,7 @@ HEADER = '''"""R9 Bass to Chords v{version} - chords written from your bassline.
 
 How to use (FL Studio 2024+, piano roll):
   1. Open the piano roll of your bass and select the bass notes (or nothing = whole pattern).
-  2. Tools > Scripts > R9 > R9 Bass to Chords. Turn Style / Spice / Variation; the piano
+  2. Tools > Scripts > R9 Bass to Chords (then Ctrl+Alt+Y runs it again). Turn Style / Spice / Variation; the piano
      roll previews live. Press OK.
   3. The chords are selected: Ctrl+X, open your pad/keys channel, Ctrl+V.
 

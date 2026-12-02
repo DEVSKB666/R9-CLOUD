@@ -577,7 +577,8 @@ fn fl_status(app: &tauri::AppHandle) -> FlScript {
         return FlScript { fl_found: false, installed: false, up_to_date: false, path: None };
     };
     let fl_found = dir.parent().is_some_and(|settings| settings.is_dir());
-    let file = dir.join("R9").join(FL_SCRIPT_NAME);
+    // Top level of the scripts menu: Tools > Scripts > R9 Bass to Chords.
+    let file = dir.join(FL_SCRIPT_NAME);
     let current = std::fs::read_to_string(&file).ok();
     FlScript {
         fl_found,
@@ -592,7 +593,7 @@ pub async fn chords_fl_script(app: tauri::AppHandle) -> Response<FlScript> {
     crate::blocking(move || Ok(fl_status(&app))).await
 }
 
-/// Copy the script into FL Studio's user scripts (Tools > Scripts > R9).
+/// Copy the script into FL Studio's user scripts (Tools > Scripts > R9 Bass to Chords).
 #[tauri::command]
 pub async fn chords_install_fl_script(app: tauri::AppHandle) -> Response<FlScript> {
     crate::blocking(move || {
@@ -601,9 +602,13 @@ pub async fn chords_install_fl_script(app: tauri::AppHandle) -> Response<FlScrip
             dir.parent().is_some_and(|settings| settings.is_dir()),
             "FL Studio settings not found. Open FL Studio once, then try again."
         );
-        let target = dir.join("R9");
-        std::fs::create_dir_all(&target)?;
-        std::fs::write(target.join(FL_SCRIPT_NAME), FL_SCRIPT)?;
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(FL_SCRIPT_NAME), FL_SCRIPT)?;
+        // Earlier versions installed into an "R9" sub menu; keep one entry only.
+        let old = dir.join("R9").join(FL_SCRIPT_NAME);
+        if old.is_file() {
+            std::fs::remove_file(old).ok();
+        }
         Ok(fl_status(&app))
     })
     .await
