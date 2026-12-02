@@ -103,6 +103,8 @@ class Bundle(unittest.TestCase):
         self.assertEqual(embedded, fresh, "run python3 tools/fl-chords/build.py to update the app's copy")
         with open(build.LINK_COPY, encoding="utf-8") as f:
             self.assertEqual(f.read(), build.build_link(), "run python3 tools/fl-chords/build.py to update the Link script")
+        with open(build.QUICK_COPY, encoding="utf-8") as f:
+            self.assertEqual(f.read(), build.build_quick(), "run python3 tools/fl-chords/build.py to update the quick script")
 
     def test_built_script_runs_in_fl_shape(self):
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

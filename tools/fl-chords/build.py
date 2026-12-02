@@ -23,6 +23,7 @@ APP_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "r9-bass-to-
 # The app installs this into FL's Hardware folder (R9 Chords Link).
 LINK = os.path.join(HERE, "link")
 LINK_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "device_R9ChordsLink.py")
+QUICK_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "r9-chords-next-pattern.pyscript")
 VERSION = "1.0.0"
 
 HEADER = '''"""R9 Bass to Chords v{version} - chords written from your bassline.
@@ -98,16 +99,29 @@ def build(output=OUTPUT):
     return output
 
 
-def build_link():
-    """The R9 Chords Link MIDI script, with the chord writer (engine + link_writer)
-    embedded as the piano roll script it runs."""
+QUICK_HEADER = '''"""R9 Chords to Next Pattern v{version} - one key: chords from the bass go into the next pattern.
+
+Run it in the piano roll of your bass (Tools > Scripts once; after that FL's
+"Run last script again" or the R9-CLOUD shortcut). R9-CLOUD's "R9 Chords Link"
+MIDI script moves the chords into "<bass pattern> Chords" on the chords instrument.
+
+Generated file - edit R9-CLOUD tools/fl-chords and run build.py.
+"""
+'''
+
+
+def build_quick():
+    """The no-dialog piano roll script used by the one-key flow."""
     engine = [os.path.join(PACKAGE, module + ".py") for module in ORDER if module != "fl_entry"]
-    writer = bundle_source(engine + [os.path.join(LINK, "link_writer.py")])
-    ast.parse(writer, "writer")
+    source = QUICK_HEADER.format(version=VERSION) + "\n" + bundle_source(engine + [os.path.join(LINK, "quick_entry.py")])
+    ast.parse(source, QUICK_COPY)
+    return source
+
+
+def build_link():
+    """The R9 Chords Link MIDI script (moves the chords between patterns)."""
     with open(os.path.join(LINK, "device_template.py"), encoding="utf-8") as f:
-        template = f.read()
-    assert "__R9_WRITER_SOURCE__" in template
-    device = template.replace("__R9_WRITER_SOURCE__", repr(writer))
+        device = f.read()
     ast.parse(device, LINK_COPY)
     return device
 
@@ -118,7 +132,7 @@ def sync_app_copy():
     with open(built, encoding="utf-8") as f:
         fresh = f.read()
     changed = False
-    for path, text in ((APP_COPY, fresh), (LINK_COPY, build_link())):
+    for path, text in ((APP_COPY, fresh), (LINK_COPY, build_link()), (QUICK_COPY, build_quick())):
         current = None
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:

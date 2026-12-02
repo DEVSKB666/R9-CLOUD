@@ -23,10 +23,24 @@ def apply_probe():
     score = flp.score
     log("python", sys.version.split()[0], "| sys.modules id", id(sys.modules))
     link = sys.modules.get("r9link")
+    had_link = link is not None and not getattr(link, "made_by_probe", False)
+    had_runs = link is not None and getattr(link, "probe_runs", 0) > 0
     log("value from the MIDI script:", getattr(link, "from_device", None) if link else "(no r9link module)")
+    try:
+        import ilmcp  # noqa: F401
+        has_ilmcp = "yes: " + ", ".join(n for n in dir(ilmcp) if not n.startswith("_"))
+    except Exception as error:
+        has_ilmcp = "no (%s)" % error
+    try:
+        open  # noqa: B018
+        has_open = "yes"
+    except NameError:
+        has_open = "no"
     if link is None:
         link = type(sys)("r9link")
+        link.made_by_probe = True
         sys.modules["r9link"] = link
+    link.probe_runs = getattr(link, "probe_runs", 0) + 1
     link.from_pr = "hello from the piano roll script (%d notes)" % score.noteCount
     log("flpianoroll:", ", ".join(n for n in dir(flp) if not n.startswith("_")))
     log("score:", ", ".join(n for n in dir(score) if not n.startswith("_")))
@@ -42,13 +56,20 @@ def apply_probe():
     except NameError:
         log("built-in open(): NOT available")
     log("done. If the MIDI script log shows SHARED STATE WORKS, both scripts share Python.")
+    shared = "YES - shares Python with the R9 MIDI script" if had_link else "NO - separate Python"
+    summary = (
+        "R9 Probe\n\n"
+        "Shared with MIDI script: %s\n"
+        "Ran before in this FL session: %s\n"
+        "ilmcp in piano roll scripts: %s\n"
+        "open() available: %s\n"
+        "Python %s, notes here: %d"
+    ) % (shared, "yes" if had_runs else "no (run me twice)", has_ilmcp, has_open, sys.version.split()[0], score.noteCount)
+    try:
+        flp.Utils.ShowMessage(summary)
+    except Exception:
+        pass
 
 
-def createDialog():
-    form = flp.ScriptDialog("R9 Probe", "Prints scripting facts to View > Script output. Changes nothing.")
-    form.AddInputCheckbox("Run", True)
-    return form
-
-
-def apply(form):
-    apply_probe()
+# No dialog: FL runs this once, straight away, and the message box shows the result.
+apply_probe()
