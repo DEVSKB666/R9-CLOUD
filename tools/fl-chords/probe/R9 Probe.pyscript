@@ -1,0 +1,54 @@
+"""R9 Probe (piano roll script, read-only).
+
+Prints what this piano roll script can see, and whether it shares Python with
+the "R9 Chords Probe" MIDI script. It does not change any note.
+Results appear in View > Script output.
+"""
+
+import sys
+
+import flpianoroll as flp
+
+
+def log(*parts):
+    text = "[R9 PR] " + " ".join(str(p) for p in parts)
+    print(text)
+    try:
+        flp.Utils.log(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def apply_probe():
+    score = flp.score
+    log("python", sys.version.split()[0], "| sys.modules id", id(sys.modules))
+    link = sys.modules.get("r9link")
+    log("value from the MIDI script:", getattr(link, "from_device", None) if link else "(no r9link module)")
+    if link is None:
+        link = type(sys)("r9link")
+        sys.modules["r9link"] = link
+    link.from_pr = "hello from the piano roll script (%d notes)" % score.noteCount
+    log("flpianoroll:", ", ".join(n for n in dir(flp) if not n.startswith("_")))
+    log("score:", ", ".join(n for n in dir(score) if not n.startswith("_")))
+    loader = getattr(score, "loadScoreFromFile", None)
+    log("loadScoreFromFile doc:", repr(getattr(loader, "__doc__", None)))
+    log("notes:", score.noteCount, "| PPQ:", score.PPQ, "| length:", getattr(score, "length", "?"),
+        "| time signature:", score.tsnum, "/", score.tsden)
+    for attr in ("snap_root_note", "snap_scale_helper"):
+        log(attr, "=", repr(getattr(score, attr, "(missing)")))
+    try:
+        open  # noqa: B018
+        log("built-in open(): available")
+    except NameError:
+        log("built-in open(): NOT available")
+    log("done. If the MIDI script log shows SHARED STATE WORKS, both scripts share Python.")
+
+
+def createDialog():
+    form = flp.ScriptDialog("R9 Probe", "Prints scripting facts to View > Script output. Changes nothing.")
+    form.AddInputCheckbox("Run", True)
+    return form
+
+
+def apply(form):
+    apply_probe()
