@@ -718,7 +718,7 @@ mod tests {
         assert!(explain_timeout(None).contains("old R9 Chords Link"));
         let only_key = json!({"trace": ["1.00 key press from R9-CLOUD {}"]});
         let text = explain_timeout(Some(&only_key));
-        assert!(text.contains("no chords were written") && text.contains("Details: 1.00 key press"), "{text}");
+        assert!(text.contains("repeated another script") && text.contains("Details: 1.00 key press"), "{text}");
         let changed = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=4"]});
         assert!(explain_timeout(Some(&changed)).contains("did not report them as a pattern change"));
         let started = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=1024", "3 start: pattern 'Bass'"]});
