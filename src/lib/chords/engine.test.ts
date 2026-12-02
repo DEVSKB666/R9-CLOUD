@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import fixtures from "./fixtures.json";
+import { Options, run, type OptionInput } from "./engine";
+import { readMidi, writeMidi } from "./midi";
+import type { RawNote } from "./segment";
+
+type PyOptions = Record<string, string | number | null>;
+interface Fixture {
+  name: string;
+  input: { notes: RawNote[]; ppq: number; tsnum: number; tsden: number; options: PyOptions; flRoot: number | null; flHelper: string | null };
+  expected: {
+    key: [number, string] | null;
+    symbols: string[];
+    names: [number, string][];
+    voicings: number[][];
+    events: [number, number, number, number][];
+  };
+}
+
+const CAMEL: Record<string, keyof OptionInput> = { key_root: "keyRoot", key_mode: "keyMode" };
+function toOptions(py: PyOptions): Options {
+  const input: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(py)) input[CAMEL[k] ?? k] = v;
+  return new Options(input as OptionInput);
+}
+
+describe("TypeScript engine matches the FL Studio script (Python) exactly", () => {
+  for (const f of fixtures as unknown as Fixture[]) {
+    it(f.name, () => {
+      const { notes, ppq, tsnum, tsden, options, flRoot, flHelper } = f.input;
+      const result = run(notes, ppq, tsnum, tsden, toOptions(options), flRoot, flHelper);
+      expect(result.key ? [result.key.tonic, result.key.mode] : null).toEqual(f.expected.key);
+      expect(result.symbols).toEqual(f.expected.symbols);
+      expect(result.names).toEqual(f.expected.names);
+      expect(result.voicings).toEqual(f.expected.voicings);
+      expect(result.events.length).toBe(f.expected.events.length);
+      result.events.forEach((e, i) => {
+        const [pitch, time, length, velocity] = f.expected.events[i];
+        expect([e.pitch, e.time, e.length]).toEqual([pitch, time, length]);
+        expect(e.velocity).toBeCloseTo(velocity, 9);
+      });
+    });
+  }
+});
+
+describe("MIDI files", () => {
+  it("round-trips notes, PPQ, time signature and tempo", () => {
+    const notes = [
+      { pitch: 45, time: 0, length: 384, velocity: 0.8 },
+      { pitch: 57, time: 0, length: 192, velocity: 0.5 },
+      { pitch: 41, time: 384, length: 96, velocity: 1 },
+    ];
+    const file = readMidi(writeMidi(notes, { ppq: 480, tsnum: 6, tsden: 8, bpm: 128 }));
+    expect(file.ppq).toBe(480);
+    expect([file.tsnum, file.tsden, file.bpm]).toEqual([6, 8, 128]);
+    expect(file.notes).toEqual([
+      [45, 0, 384],
+      [57, 0, 192],
+      [41, 384, 96],
+    ]);
+  });
+
+  it("rejects files that are not MIDI", () => {
+    expect(() => readMidi(new TextEncoder().encode("hello world"))).toThrow("Not a MIDI file");
+  });
+
+  it("reads running status and note-on with velocity 0 as note-off", () => {
+    const track = [0x00, 0x90, 36, 100, 0x60, 36, 0, 0x00, 38, 90, 0x60, 38, 0, 0x00, 0xff, 0x2f, 0x00];
+    const bytes = new Uint8Array([
+      0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+      0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, track.length, ...track,
+    ]);
+    expect(readMidi(bytes).notes).toEqual([
+      [36, 0, 96],
+      [38, 96, 96],
+    ]);
+  });
+});
