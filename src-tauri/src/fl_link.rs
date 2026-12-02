@@ -471,7 +471,7 @@ pub fn explain_timeout(trace: Option<&Value>) -> String {
         "FL Studio did not get the key press signal. Quit FL Studio completely and open it again.".to_string()
     } else if !has("FL changed") {
         format!(
-            "R9 pressed {rerun} (FL's Run last script again) but no chords were written. Click in the bass piano roll, choose Tools > Scripts > R9 Chords to Next Pattern once, then press the key again. If chords did appear in the bass piano roll, FL did not tell the Link script."
+            "R9 pressed {rerun} (FL's Run last script again) but FL repeated another script (if a different script's window opened, close it). FL remembers only the last script it ran: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern once (again after you use any other script), then press the key."
         )
     } else if !has("start:") {
         "The chords were written in the bass piano roll but FL did not report them as a pattern change, so they were not moved.".to_string()

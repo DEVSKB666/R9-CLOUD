@@ -1217,7 +1217,7 @@
   "Install": "ติดตั้ง",
   "Installed for you": "ติดตั้งให้อัตโนมัติแล้ว",
   "One key: chords from the bass pattern go into the next pattern": "กดคีย์เดียว คอร์ดจาก Pattern เบสไปอยู่ Pattern ถัดไป",
-  "First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern.": "ครั้งแรกครั้งเดียว: ใน piano roll ของเบส เลือก Tools > Scripts > R9 Chords to Next Pattern",
+  "First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern.": "เปิด FL ครั้งแรก (และหลังใช้สคริปต์อื่น): ใน piano roll ของเบส เลือก Tools > Scripts > R9 Chords to Next Pattern 1 ครั้ง",
   "After that, play your bass and press": "หลังจากนั้น เดินเบสเสร็จแล้วกด",
   "(or FL's own": "(หรือคีย์ของ FL เอง",
   ").": ")",
