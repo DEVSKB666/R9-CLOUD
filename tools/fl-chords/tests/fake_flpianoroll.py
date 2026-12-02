@@ -94,7 +94,11 @@ class ScriptDialog(object):
     def AddInputKnob(self, name, value, min, max, hint=""):
         self.values[name] = float(value)
 
-    def AddInputKnobInt(self, name, value, min, max, hint=""):
+    def AddInputKnobInt(self, name, value, min, max, reserved=0, hint=""):
+        # FL Studio 2026's real signature: the 5th argument is an int ("reserved"),
+        # and passing a hint string there raises TypeError.
+        if not isinstance(reserved, int):
+            raise TypeError("'str' object cannot be interpreted as an integer")
         self.values[name] = int(value)
 
     def AddInputCombo(self, name, options, value, hint=""):
