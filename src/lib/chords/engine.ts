@@ -14,6 +14,7 @@ export interface OptionInput {
   mood?: number;
   extensions?: string;
   variation?: number;
+  strictKey?: boolean;
   keyRoot?: number | null;
   keyMode?: string | null;
   change?: string;
@@ -37,7 +38,7 @@ export class Options {
   velocity: number;
   humanize: number;
   constructor(kw: OptionInput = {}) {
-    this.harmony = new Settings(kw.style ?? "EDM / Future Bass", kw.spice ?? 0.25, kw.mood ?? 0.0, kw.extensions ?? "auto", kw.variation ?? 0);
+    this.harmony = new Settings(kw.style ?? "EDM / Future Bass", kw.spice ?? 0.25, kw.mood ?? 0.0, kw.extensions ?? "auto", kw.variation ?? 0, kw.strictKey ?? false);
     this.keyRoot = kw.keyRoot ?? null;
     this.keyMode = kw.keyMode && kw.keyMode in SCALES ? kw.keyMode : null;
     const change = kw.change ?? "auto";

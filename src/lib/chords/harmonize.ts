@@ -56,7 +56,10 @@ export class Settings {
   mood: number;
   extensions: Extensions;
   variation: number;
-  constructor(style: string = STYLE_NAMES[1], spice = 0.25, mood = 0.0, extensions: string = "auto", variation = 0) {
+  /** Lock to key: only chords built from the song's scale (never out of key). */
+  strictKey: boolean;
+  constructor(style: string = STYLE_NAMES[1], spice = 0.25, mood = 0.0, extensions: string = "auto", variation = 0, strictKey = false) {
+    this.strictKey = !!strictKey;
     this.style = (STYLE_NAMES as readonly string[]).includes(style) ? (style as StyleName) : STYLE_NAMES[1];
     this.spice = clamp(Number(spice), 0, 1);
     this.mood = clamp(Number(mood), -1, 1);
@@ -97,6 +100,7 @@ export function universe(key: Key, settings: Settings): Chord[] {
   for (const root of sorted(scale)) {
     for (const q of qualities) if (isSubset(chordPcs(root, q), scale)) add(new Chord(root, q, "diatonic"));
   }
+  if (settings.strictKey) return [...chords.values()];
   for (const [mode, cost] of BORROW[key.mode] ?? []) {
     const other = scalePcs(key.tonic, mode);
     const penalty = cost * (1.6 - 1.4 * spice);

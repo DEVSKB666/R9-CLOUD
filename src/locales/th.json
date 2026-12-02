@@ -1172,5 +1172,9 @@
   "runs it again.": "เพื่อเรียกซ้ำได้เลย",
   "Script installed": "ติดตั้งสคริปต์แล้ว",
   "Add to FL Studio": "เพิ่มเข้า FL Studio",
-  "Added to FL Studio: piano roll > Tools > Scripts > R9 Bass to Chords": "เพิ่มเข้า FL Studio แล้ว: piano roll > Tools > Scripts > R9 Bass to Chords"
+  "Added to FL Studio: piano roll > Tools > Scripts > R9 Bass to Chords": "เพิ่มเข้า FL Studio แล้ว: piano roll > Tools > Scripts > R9 Bass to Chords",
+  "Lock to key": "ล็อกคีย์",
+  "Only chords from the song's key. Never out of key.": "ใช้เฉพาะคอร์ดในคีย์ของเพลง ไม่มีเพี้ยน",
+  "Off: Spice may add chords from outside the key.": "ปิดอยู่: ความจัดจ้านอาจเพิ่มคอร์ดนอกคีย์ได้",
+  "Locked to key": "ล็อกคีย์อยู่"
 }

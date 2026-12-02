@@ -45,9 +45,12 @@ def createDialog():
     # Most used first: these five are all most people touch.
     form.AddInputCombo("Style", STYLE_NAMES, DEFAULT_STYLE,
                        "Pop, EDM, Trap, R&B, Lo-fi or House: favourite progressions and chord colours")
-    form.AddInputKnob("Spice", 0.25, 0.0, 1.0, "Left: safe in-key chords. Right: borrowed, secondary and jazz chords")
+    form.AddInputCheckbox("Lock to key", True, "Only chords from the song's key: never out of key")
+    form.AddInputKnob("Spice", 0.0, 0.0, 1.0, "Left: safe in-key chords. Right: borrowed, secondary and jazz chords (needs Lock to key off)")
     form.AddInputKnobInt("Variation", 0, 0, 9)
-    form.AddInputCombo("Rhythm", ["Style default"] + list(RHYTHMS), 0, "Follow bass = chords hit together with the bass")
+    # Default "walking" feel: chords hit with the bass and change with its main notes.
+    form.AddInputCombo("Rhythm", ["Style default"] + list(RHYTHMS), 1 + list(RHYTHMS).index("Follow bass"),
+                       "Follow bass = chords hit together with the bass")
     form.AddInputCombo("Output", OUTPUT_NAMES, 0, "Replace: use after pasting the bass into the chord instrument")
     # Fine tuning.
     form.AddInputKnob("Mood", 0.0, -1.0, 1.0, "Left: darker minor colours. Right: brighter major colours")
@@ -86,13 +89,14 @@ def read_options(form):
     key = _index(form, "Key", len(KEY_NAMES))
     scale = _index(form, "Scale", len(SCALE_NAMES))
     voicing = _index(form, "Voicing", len(VOICING_MODES) + 1)
-    rhythm = _index(form, "Rhythm", len(RHYTHMS) + 1)
+    rhythm = _index(form, "Rhythm", len(RHYTHMS) + 1, 1 + list(RHYTHMS).index("Follow bass"))
     return Options(
         style=style,
         key_root=None if key == 0 else key - 1,
         key_mode=None if scale == 0 else SCALE_NAMES[scale].lower(),
         change=CHANGE_VALUES[_index(form, "Chord change", len(CHANGE_VALUES))],
-        spice=float(_value(form, "Spice", 0.25)),
+        spice=float(_value(form, "Spice", 0.0)),
+        strict_key=bool(_value(form, "Lock to key", True)),
         mood=float(_value(form, "Mood", 0.0)),
         variation=_index(form, "Variation", 10),
         voicing=None if voicing == 0 else VOICING_MODES[voicing - 1],

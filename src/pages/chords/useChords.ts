@@ -73,22 +73,25 @@ export const EXAMPLES: { id: string; name: string; bpm: number; notes: RawNote[]
   },
 ];
 
+/** Default "walking" feel: chords hit with the bass, change with its main notes,
+ *  and stay in the song's key. */
 export const DEFAULT_OPTIONS: OptionInput = {
   style: "EDM / Future Bass",
-  spice: 0.25,
+  spice: 0,
   mood: 0,
   variation: 0,
   extensions: "auto",
   change: "auto",
   voicing: null,
-  rhythm: null,
+  rhythm: "Follow bass",
+  strictKey: true,
   voices: 4,
   register: 67,
   keyRoot: null,
   keyMode: null,
 };
 
-const STORE = "r9.chords.options.v1";
+const STORE = "r9.chords.options.v2";
 function loadOptions(): OptionInput {
   try {
     const raw = localStorage.getItem(STORE);

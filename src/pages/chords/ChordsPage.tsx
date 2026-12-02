@@ -7,6 +7,7 @@ import {
   Drum,
   Flame,
   Heart,
+  Lock,
   Moon,
   Play,
   Send,
@@ -201,7 +202,8 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
 
   const variation = options.variation ?? 0;
   const style = options.style ?? "EDM / Future Bass";
-  const spice = options.spice ?? 0.25;
+  const spice = options.spice ?? 0;
+  const locked = options.strictKey ?? true;
   const mood = options.mood ?? 0;
   const bars = Math.max(1, Math.round((Math.max(...result.bass.map(([, s, l]) => s + l), 0) / result.timing.bar) * 10) / 10);
   const playing = progress >= 0;
@@ -249,7 +251,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
                   role="radio"
                   aria-checked={style === name}
                   className="chords-style"
-                  onClick={() => setOptions({ style: name, voicing: null, rhythm: null, variation: 0 })}
+                  onClick={() => setOptions({ style: name, voicing: null, variation: 0 })}
                   title={`${name}: ${t(note)}`}
                 >
                   <Icon size={20} aria-hidden="true" />
@@ -259,14 +261,24 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
               );
             })}
           </div>
+          <label className="chords-lock">
+            <span className="chords-lock-icon" aria-hidden="true">
+              <Lock size={16} />
+            </span>
+            <span>
+              <strong>{t("Lock to key")}</strong>
+              <small>{locked ? t("Only chords from the song's key. Never out of key.") : t("Off: Spice may add chords from outside the key.")}</small>
+            </span>
+            <GlassSwitch checked={locked} onCheckedChange={(v) => setOptions({ strictKey: v, variation: 0 })} aria-label={t("Lock to key")} />
+          </label>
           <div className="chords-dials">
-            <label className="chords-dial">
+            <label className={`chords-dial ${locked ? "is-disabled" : ""}`}>
               <span className="chords-dial-label">
                 <Flame size={15} aria-hidden="true" />
                 {t("Spice")}
-                <em>{spice < 0.3 ? t("In key") : spice < 0.65 ? t("Borrowed and secondary chords") : t("Jazz substitutes")}</em>
+                <em>{locked ? t("Locked to key") : spice < 0.3 ? t("In key") : spice < 0.65 ? t("Borrowed and secondary chords") : t("Jazz substitutes")}</em>
               </span>
-              <input className="chords-range" type="range" min={0} max={1} step={0.05} value={spice} onChange={(e) => setOptions({ spice: Number(e.target.value), variation: 0 })} />
+              <input className="chords-range" type="range" min={0} max={1} step={0.05} value={spice} disabled={locked} onChange={(e) => setOptions({ spice: Number(e.target.value), variation: 0 })} />
             </label>
             <label className="chords-dial">
               <span className="chords-dial-label">

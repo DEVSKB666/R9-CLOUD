@@ -258,6 +258,45 @@
 .chords-style[aria-checked="true"] small {
   color: var(--fog);
 }
+.chords-lock {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-card);
+  background: var(--field);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.chords-lock-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--pulse-soft);
+  color: var(--pulse);
+}
+.chords-lock > span:nth-child(2) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.chords-lock strong {
+  font-size: calc(13.5px * var(--font-scale));
+  font-weight: 600;
+}
+.chords-lock small {
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.4;
+}
+.chords-dial.is-disabled {
+  opacity: 0.5;
+}
 .chords-dials {
   display: grid;
   grid-template-columns: 1fr 1fr;

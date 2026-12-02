@@ -19,6 +19,7 @@ class Options(object):
             mood=kw.get("mood", 0.0),
             extensions=kw.get("extensions", "auto"),
             variation=kw.get("variation", 0),
+            strict_key=kw.get("strict_key", False),
         )
         self.key_root = kw.get("key_root")  # 0-11 or None (auto)
         self.key_mode = kw.get("key_mode") if kw.get("key_mode") in SCALES else None

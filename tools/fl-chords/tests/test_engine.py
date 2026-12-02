@@ -59,6 +59,15 @@ class Progressions(unittest.TestCase):
         result = run(bars(C, Cs, D, G), options=Options(**POP_TRIADS))
         self.assertTrue(all(c.source == "diatonic" for c in result.chords))
 
+    def test_lock_to_key_never_leaves_the_scale(self):
+        for line in (bars(C, Cs, D, G), bars(A - 12, F - 12, C, E), bars(F, Bb, C, F)):
+            for spice in (0.0, 0.5, 1.0):
+                result = run(line, options=Options(strict_key=True, spice=spice, style="R&B / Neo-Soul"))
+                scale = scale_pcs(result.key.tonic, result.key.mode)
+                for chord in result.chords:
+                    self.assertTrue(chord.pcs <= scale, (per_segment(result), result.key))
+                    self.assertEqual(chord.source, "diatonic")
+
     def test_spice_unlocks_secondary_dominants(self):
         key = Key(0, "major")
         low = {c.source for c in universe(key, Settings(spice=0.0))}

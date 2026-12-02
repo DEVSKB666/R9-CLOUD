@@ -17,7 +17,7 @@ interface Fixture {
   };
 }
 
-const CAMEL: Record<string, keyof OptionInput> = { key_root: "keyRoot", key_mode: "keyMode" };
+const CAMEL: Record<string, keyof OptionInput> = { key_root: "keyRoot", key_mode: "keyMode", strict_key: "strictKey" };
 function toOptions(py: PyOptions): Options {
   const input: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(py)) input[CAMEL[k] ?? k] = v;

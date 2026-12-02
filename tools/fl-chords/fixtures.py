@@ -83,6 +83,10 @@ def main():
         cases.append(case("change %s" % change, LINES["walking"], {"change": change}))
     for ext in ("triads", "7ths", "9ths"):
         cases.append(case("extensions %s" % ext, LINES["edm"], {"extensions": ext, "style": "R&B / Neo-Soul"}))
+    for line_name in ("chromatic", "walking", "edm", "anticipation"):
+        for spice in (0.0, 1.0):
+            cases.append(case("strict key %s/spice %.0f" % (line_name, spice), LINES[line_name],
+                              {"strict_key": True, "spice": spice, "rhythm": "Follow bass"}))
     for mood in (-1.0, 1.0):
         cases.append(case("mood %.0f" % mood, LINES["edm"], {"mood": mood}))
     cases.append(case("user key", LINES["walking"], {"key_root": 9, "key_mode": "dorian"}))

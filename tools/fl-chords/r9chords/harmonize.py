@@ -47,8 +47,10 @@ CANDIDATES_PER_SLOT = 16
 class Settings(object):
     """Harmony settings (all plain values so tests can build them directly)."""
 
-    def __init__(self, style=STYLE_NAMES[1], spice=0.25, mood=0.0, extensions="auto", variation=0):
+    def __init__(self, style=STYLE_NAMES[1], spice=0.25, mood=0.0, extensions="auto", variation=0, strict_key=False):
         self.style = style if style in STYLES else STYLE_NAMES[1]
+        # Lock to key: only chords built from the song's scale (never out of key).
+        self.strict_key = bool(strict_key)
         self.spice = max(0.0, min(1.0, float(spice)))
         self.mood = max(-1.0, min(1.0, float(mood)))
         self.extensions = extensions if extensions in EXTENSIONS else "auto"
@@ -93,6 +95,8 @@ def universe(key, settings):
         for q in qualities:
             if chord_pcs(root, q) <= scale:
                 add(Chord(root, q, "diatonic"))
+    if settings.strict_key:
+        return list(chords.values())
     for mode, cost in BORROW.get(key.mode, ()):
         other = scale_pcs(key.tonic, mode)
         penalty = cost * (1.6 - 1.4 * spice)
