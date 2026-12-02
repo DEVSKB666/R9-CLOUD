@@ -11,6 +11,7 @@ import {
   CircleAlert,
   Heart,
   Info,
+  KeyboardMusic,
   Layers,
   LoaderCircle,
   Maximize2,
@@ -40,6 +41,7 @@ const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m
 const OwnerPage = lazy(() => import("../pages/admin/OwnerPage").then((m) => ({ default: m.OwnerPage })));
 const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default: m.SignIn })));
 const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
+const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -326,6 +328,10 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <StemsPage notify={w.notify} />
             </Suspense>
+          ) : w.page === "chords" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <ChordsPage notify={w.notify} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -433,6 +439,7 @@ export default function App() {
             { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
+            { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
         />
@@ -564,6 +571,12 @@ function Sidebar({
               page: "stems",
               label: "Stems",
               Icon: Layers,
+              count: 0,
+            },
+            {
+              page: "chords",
+              label: "Chords from bass",
+              Icon: KeyboardMusic,
               count: 0,
             },
           ] as const

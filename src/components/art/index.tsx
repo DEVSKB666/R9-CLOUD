@@ -205,3 +205,63 @@ export function SplitPrism({ size = 320, ...p }: P) {
     </svg>
   );
 }
+
+/** A walking bassline (teal) with chord stacks growing out of it (amber):
+ *  the Chords page's mark, drawn in the same line language as SplitPrism. */
+export function ChordBloom({ size = 320, ...p }: P) {
+  // Bass notes along the floor; each chord stands on its bass note.
+  const steps = [
+    { x: 26, y: 112, w: 50, stack: [86, 74, 62] },
+    { x: 92, y: 118, w: 50, stack: [92, 80, 66] },
+    { x: 158, y: 106, w: 50, stack: [80, 70, 58, 46] },
+    { x: 224, y: 114, w: 50, stack: [88, 76, 64] },
+  ];
+  return (
+    <svg
+      viewBox="0 0 330 140"
+      width={size}
+      height={(size * 140) / 330}
+      fill="none"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="art-bloom"
+      {...p}
+    >
+      <defs>
+        <linearGradient id="bloom-key" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#ffb23f" stopOpacity=".95" />
+          <stop offset="1" stopColor="#ffb23f" stopOpacity=".35" />
+        </linearGradient>
+      </defs>
+      {/* Bar lines */}
+      {[18, 84, 150, 216, 282].map((x) => (
+        <path key={x} d={`M${x} 18 L${x} 128`} stroke="#c9c4e8" strokeOpacity=".12" strokeWidth="1" />
+      ))}
+      {/* Bassline */}
+      <path
+        className="art-bloom-bass"
+        d="M18 112 L26 112 L76 112 L92 118 L142 118 L158 106 L208 106 L224 114 L274 114 L300 110"
+        stroke="var(--pulse, #7cf0d6)"
+        strokeWidth="2.2"
+      />
+      {steps.map((s, i) => (
+        <g key={s.x}>
+          <rect x={s.x} y={s.y - 3} width={s.w} height="6" rx="3" fill="var(--pulse, #7cf0d6)" opacity=".9" />
+          {/* Rising link from bass note to its chord */}
+          <path
+            className="art-bloom-rise"
+            d={`M${s.x + 8} ${s.y - 6} L${s.x + 8} ${s.stack[0] + 6}`}
+            stroke="#ffb23f"
+            strokeOpacity=".5"
+            strokeWidth="1.2"
+            style={{ animationDelay: `${-i * 0.4}s` }}
+          />
+          {s.stack.map((y, j) => (
+            <rect key={y} x={s.x + 4} y={y - 3.5} width={s.w - 8 - j * 3} height="7" rx="3.5" fill="url(#bloom-key)" opacity={1 - j * 0.12} />
+          ))}
+        </g>
+      ))}
+    </svg>
+  );
+}
