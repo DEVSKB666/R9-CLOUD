@@ -47,6 +47,9 @@ STATE = {"job": None, "checked": 0.0, "armed_until": 0.0, "changed": None,
          # Sent by R9-CLOUD with each key press (scripts in FL may not read files).
          "chord_channel": None, "new_pattern": True}
 ARM_SECONDS = 6.0
+# What FL reports when a piano roll script edits notes: observed 0x20000 on
+# FL Studio 2026 (macOS); HW_Dirty_Patterns on others.
+NOTES_CHANGED = 0x20000 | 1024
 TRACE = []  # what happened since the last key press, for R9-CLOUD to explain failures
 
 
@@ -255,7 +258,7 @@ def OnSysEx(event):
 def OnRefresh(flags):
     if time.time() < STATE["armed_until"]:
         note("FL changed flags=%d" % flags)
-    if STATE["job"] is None and time.time() < STATE["armed_until"] and flags & midi.HW_Dirty_Patterns:
+    if STATE["job"] is None and time.time() < STATE["armed_until"] and flags & NOTES_CHANGED:
         STATE["changed"] = time.time()
 
 

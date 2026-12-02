@@ -184,7 +184,7 @@ class OneKey(unittest.TestCase):
         fake_flpianoroll.score = self.fl.score()
         sys.modules["flpianoroll"].score = fake_flpianoroll.score
         exec_with({}, build.build_quick(), "R9 Chords to Next Pattern")
-        self.link["OnRefresh"](1024)
+        self.link["OnRefresh"](0x20000)  # what FL 2026 on macOS reports for note edits
         self.link["STATE"]["changed"] -= 1
         for _ in range(10):
             self.link["OnIdle"]()
@@ -194,7 +194,7 @@ class OneKey(unittest.TestCase):
         self.assertEqual(self.fl.score(1, 0).noteCount, 4)
 
     def test_unarmed_pattern_changes_do_nothing(self):
-        self.link["OnRefresh"](1024)
+        self.link["OnRefresh"](0x20000)
         for _ in range(5):
             self.link["OnIdle"]()
         self.assertEqual(replies(self.fl, 0x11), [])
