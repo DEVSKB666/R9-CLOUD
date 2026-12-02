@@ -594,24 +594,37 @@ pub async fn chords_fl_script(app: tauri::AppHandle) -> Response<FlScript> {
 }
 
 /// Copy the script into FL Studio's user scripts (Tools > Scripts > R9 Bass to Chords).
+/// Keep the piano roll script installed and current without the user asking
+/// (only when FL Studio's settings folder exists).
+pub fn auto_install_fl_script(app: &tauri::AppHandle) {
+    let status = fl_status(app);
+    if status.fl_found && !status.up_to_date {
+        match install_fl_script(app) {
+            Ok(_) => tracing::info!("Installed R9 Bass to Chords into FL Studio"),
+            Err(error) => tracing::warn!(%error, "Could not install the FL Studio script"),
+        }
+    }
+}
+
+fn install_fl_script(app: &tauri::AppHandle) -> Result<FlScript> {
+    let dir = fl_scripts_dir(app).context("Documents folder not found")?;
+    ensure!(
+        dir.parent().is_some_and(|settings| settings.is_dir()),
+        "FL Studio settings not found. Open FL Studio once, then try again."
+    );
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(FL_SCRIPT_NAME), FL_SCRIPT)?;
+    // Earlier versions installed into an "R9" sub menu; keep one entry only.
+    let old = dir.join("R9").join(FL_SCRIPT_NAME);
+    if old.is_file() {
+        std::fs::remove_file(old).ok();
+    }
+    Ok(fl_status(app))
+}
+
 #[tauri::command]
 pub async fn chords_install_fl_script(app: tauri::AppHandle) -> Response<FlScript> {
-    crate::blocking(move || {
-        let dir = fl_scripts_dir(&app).context("Documents folder not found")?;
-        ensure!(
-            dir.parent().is_some_and(|settings| settings.is_dir()),
-            "FL Studio settings not found. Open FL Studio once, then try again."
-        );
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(FL_SCRIPT_NAME), FL_SCRIPT)?;
-        // Earlier versions installed into an "R9" sub menu; keep one entry only.
-        let old = dir.join("R9").join(FL_SCRIPT_NAME);
-        if old.is_file() {
-            std::fs::remove_file(old).ok();
-        }
-        Ok(fl_status(&app))
-    })
-    .await
+    crate::blocking(move || install_fl_script(&app)).await
 }
 
 #[cfg(test)]

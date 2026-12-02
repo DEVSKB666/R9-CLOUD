@@ -13,6 +13,7 @@ mod playback_issue;
 mod presets;
 mod remote;
 mod chords;
+mod fl_link;
 mod stems;
 use samplevault_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
@@ -584,6 +585,15 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        fl_link::on_shortcut(app);
+                    }
+                })
+                .build(),
+        )
         .on_page_load(|webview, payload| {
             #[cfg(dev)]
             tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
@@ -639,6 +649,7 @@ fn main() {
                 tauri::async_runtime::spawn(async move { preview_cache::preconnect(&warm).await });
             }
             app.manage(state.clone());
+            fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;
                 if remote::owner_pilot() {
@@ -718,6 +729,12 @@ fn main() {
             chords::start_chords_drag,
             chords::chords_fl_script,
             chords::chords_install_fl_script,
+            fl_link::fl_link_status,
+            fl_link::fl_link_ping,
+            fl_link::fl_link_run,
+            fl_link::chords_link_settings,
+            fl_link::chords_save_link_settings,
+            fl_link::fl_link_install,
             stems::stem_player_load,
             stems::stem_player_control,
             stems::stem_player_track,

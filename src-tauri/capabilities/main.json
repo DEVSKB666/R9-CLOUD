@@ -72,6 +72,12 @@
     "allow-chords-reveal",
     "allow-start-chords-drag",
     "allow-chords-fl-script",
-    "allow-chords-install-fl-script"
+    "allow-chords-install-fl-script",
+    "allow-fl-link-status",
+    "allow-fl-link-ping",
+    "allow-fl-link-run",
+    "allow-chords-link-settings",
+    "allow-chords-save-link-settings",
+    "allow-fl-link-install"
   ]
 }
