@@ -69,7 +69,7 @@ function FlCard({ daw, fl, ready, onOpen, onInstallFl }: { daw: Daw; fl: FlScrip
         {installed ? (
           <span className="daw-card-done">
             <Check size={15} />
-            {t("Script installed")}
+            {t("Installed for you")}
           </span>
         ) : (
           <button className="button primary" onClick={onInstallFl} disabled={!fl || (!fl.flFound && !fl.installed)}>

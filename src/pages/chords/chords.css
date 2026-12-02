@@ -750,6 +750,193 @@
   grid-column: 2;
 }
 
+/* ---------- FL Studio Link ------------------------------------------------------ */
+.link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 4px;
+  padding: 16px;
+  border-radius: var(--r-card);
+  border: 1px solid color-mix(in srgb, var(--signal) 40%, var(--border));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--signal) 7%, var(--field)), var(--field));
+}
+.link-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.link-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 12px;
+  background: var(--signal-soft);
+  color: var(--signal);
+}
+.link-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 200px;
+}
+.link-title h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(16px * var(--font-scale));
+  font-weight: 650;
+}
+.link-title small {
+  color: var(--fog);
+  font-size: calc(12.5px * var(--font-scale));
+}
+.link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fog);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+}
+.link-pill i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.link-pill.is-ok {
+  color: var(--pulse);
+}
+.link-pill.is-ok i {
+  background: var(--pulse);
+  box-shadow: 0 0 8px var(--pulse);
+}
+.link-pill.is-wait i {
+  background: var(--signal);
+}
+.link-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.link-run {
+  min-height: 44px;
+  font-weight: 600;
+}
+.link-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.link-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fog);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+  cursor: pointer;
+}
+.link-shortcut kbd {
+  color: var(--paper);
+  font: 600 calc(13px * var(--font-scale)) / 1 var(--font-ui);
+  letter-spacing: 0.04em;
+}
+.link-shortcut.is-recording {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+.link-warn,
+.link-last {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.5;
+}
+.link-warn {
+  color: var(--signal);
+}
+.link-warn svg,
+.link-last svg {
+  flex: none;
+  margin-top: 2px;
+}
+.link-last.is-ok {
+  color: var(--pulse);
+}
+.link-last.is-error {
+  color: var(--danger);
+}
+.link-ready {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--pulse);
+  font-size: calc(13.5px * var(--font-scale));
+  font-weight: 600;
+}
+.link-ready kbd {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  color: var(--paper);
+  font: 600 calc(12.5px * var(--font-scale)) / 1.4 var(--font-ui);
+}
+.link-setup li > .button + .button {
+  margin-left: 6px;
+}
+.link-setup summary {
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 500;
+  cursor: pointer;
+}
+.link-setup ol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding-left: 22px;
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.55;
+}
+.link-setup li::marker {
+  color: var(--signal);
+  font-weight: 700;
+}
+.link-setup li {
+  padding-left: 2px;
+}
+.link-setup li:has(button) {
+  display: list-item;
+}
+.link-setup li > span {
+  margin-right: 10px;
+}
+.link-setup li > .button {
+  vertical-align: middle;
+  min-height: 32px;
+  margin-top: 4px;
+}
+
 .chords-drop-hint {
   position: fixed;
   inset: 24px;

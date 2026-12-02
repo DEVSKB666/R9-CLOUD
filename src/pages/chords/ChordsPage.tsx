@@ -31,6 +31,8 @@ import { ChordBloom } from "../../components/art";
 import { GlassSwitch } from "../../components/glassyui/glass-switch";
 import { ChordRoll } from "./ChordRoll";
 import { DawShelf } from "./DawShelf";
+import { LinkCard } from "./LinkCard";
+import { useFlLink } from "./useFlLink";
 import { ChordPreview } from "./preview";
 import { EXAMPLES, useChords } from "./useChords";
 import "./chords.css";
@@ -117,6 +119,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
   const chords = useChords(notify);
   const { result, options, setOptions, source } = chords;
   const drag = useChordDrag(notify);
+  const link = useFlLink(options, notify);
   const [dropping, setDropping] = useState(false);
   const preview = useMemo(() => new ChordPreview(), []);
   const [progress, setProgress] = useState(-1);
@@ -444,6 +447,16 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           onReveal={() => void chords.reveal()}
           onRefresh={() => void chords.refreshDaws()}
         />
+        {chords.daws?.some((d) => d.id === "fl-studio" && d.installed) && (
+          <LinkCard
+            status={link.status}
+            busy={link.busy}
+            onRun={() => void link.run()}
+            onPing={() => void link.ping()}
+            onInstall={() => void link.install()}
+            onShortcut={(accelerator) => void link.setShortcut(accelerator)}
+          />
+        )}
       </Step>
 
       {dropping && (
