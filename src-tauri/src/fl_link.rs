@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn shortcut_strings_parse() {
         use tauri_plugin_global_shortcut::Shortcut;
-        for accelerator in [DEFAULT_SHORTCUT, "Alt+K", "Alt+Shift+C", "CommandOrControl+Alt+J"] {
+        for accelerator in [DEFAULT_SHORTCUT, "Alt+K", "Alt+Shift+C", "CommandOrControl+Alt+J", "Alt+Backquote", "Alt+E", "Alt+Minus", "Alt+F5", "Alt+Digit1", "Alt+1", "CommandOrControl+Shift+9"] {
             assert!(accelerator.parse::<Shortcut>().is_ok(), "{accelerator}");
         }
     }

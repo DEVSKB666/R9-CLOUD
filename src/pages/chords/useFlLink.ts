@@ -87,18 +87,18 @@ export function shortcutLabel(accelerator: string): string {
     .join(" ");
 }
 
-/** A keydown -> accelerator ("CommandOrControl+Shift+K"), or null while only modifiers are held. */
+/** A keydown -> accelerator ("CommandOrControl+Shift+K"), or null while only
+ *  modifiers are held. Uses the physical key (event.code), never event.key:
+ *  with Option held macOS reports dead keys ("Dead") and accented letters. */
 export function acceleratorFromEvent(event: KeyboardEvent | React.KeyboardEvent): string | null {
-  const key = event.key;
-  if (["Shift", "Control", "Alt", "Meta"].includes(key)) return null;
+  const code = (event as KeyboardEvent).code ?? "";
+  if (!code || /^(Shift|Control|Alt|Meta|OS|CapsLock|Fn)/.test(code)) return null;
   const parts: string[] = [];
   if (event.metaKey || event.ctrlKey) parts.push("CommandOrControl");
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
   if (!parts.length) return null; // a shortcut needs at least one modifier
-  const code = (event as KeyboardEvent).code ?? "";
-  let name = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : key.length === 1 ? key.toUpperCase() : key;
-  if (/^F\d{1,2}$/.test(code)) name = code;
+  const name = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : code;
   return [...parts, name].join("+");
 }
 

@@ -170,6 +170,11 @@ describe("shortcuts", () => {
     expect(press({ key: "k", code: "KeyK", metaKey: true, shiftKey: true })).toBe("CommandOrControl+Shift+K");
     expect(press({ key: "Shift", code: "ShiftLeft", shiftKey: true })).toBeNull();
     expect(press({ key: "k", code: "KeyK" })).toBeNull();
+    // macOS dead keys with Option: the physical key is used, never "Dead".
+    expect(press({ key: "Dead", code: "Backquote", altKey: true })).toBe("Alt+Backquote");
+    expect(press({ key: "Dead", code: "KeyE", altKey: true })).toBe("Alt+E");
+    expect(press({ key: "˚", code: "KeyK", altKey: true })).toBe("Alt+K");
+    expect(press({ key: "Alt", code: "AltLeft", altKey: true })).toBeNull();
     expect(shortcutLabel("CommandOrControl+Shift+K")).toMatch(/K$/);
   });
 });
