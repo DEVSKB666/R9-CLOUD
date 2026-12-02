@@ -1157,5 +1157,20 @@
   "The chords are selected: Ctrl+X, open your pad or keys channel, Ctrl+V.": "คอร์ดจะถูกเลือกไว้ กด Ctrl+X เปิดช่อง pad หรือคีย์บอร์ด แล้วกด Ctrl+V",
   "Auto link: bass in one pattern, chords in the next": "เชื่อมอัตโนมัติ: เบสใน Pattern หนึ่ง คอร์ดใน Pattern ถัดไป",
   "Write the bass in Pattern 1 and FL Studio writes the chords into Pattern 2 by itself. It uses FL Studio's own scripting and is being tested with FL Studio 2026 now.": "เขียนเบสใน Pattern 1 แล้ว FL Studio จะเขียนคอร์ดลง Pattern 2 ให้เอง ใช้ระบบสคริปต์ของ FL Studio เอง ตอนนี้กำลังทดสอบกับ FL Studio 2026",
-  "In testing": "กำลังทดสอบ"
+  "In testing": "กำลังทดสอบ",
+  "Your bass": "เบสของคุณ",
+  "Drop a bass MIDI here": "ลากไฟล์ MIDI เบสมาวางตรงนี้",
+  "or click to choose a .mid file": "หรือคลิกเพื่อเลือกไฟล์ .mid",
+  "Click to choose another .mid file": "คลิกเพื่อเลือกไฟล์ .mid อื่น",
+  "Or try an example": "หรือลองเบสตัวอย่าง",
+  "Listen and pick": "ฟังแล้วเลือก",
+  "Playing…": "กำลังเล่น…",
+  "Play (Space)": "เล่น (Space)",
+  "Script ready in the piano roll": "สคริปต์พร้อมใช้ใน piano roll แล้ว",
+  "Write chords right inside the piano roll": "เขียนคอร์ดได้ใน piano roll ทันที",
+  "In the piano roll: Tools > Scripts > R9 Bass to Chords, then": "ใน piano roll ไปที่ Tools > Scripts > R9 Bass to Chords ครั้งต่อไปกด",
+  "runs it again.": "เพื่อเรียกซ้ำได้เลย",
+  "Script installed": "ติดตั้งสคริปต์แล้ว",
+  "Add to FL Studio": "เพิ่มเข้า FL Studio",
+  "Added to FL Studio: piano roll > Tools > Scripts > R9 Bass to Chords": "เพิ่มเข้า FL Studio แล้ว: piano roll > Tools > Scripts > R9 Bass to Chords"
 }

@@ -1,6 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { ChevronLeft, ChevronRight, FileMusic, Play, Square } from "lucide-react";
+import {
+  AudioWaveform,
+  ChevronLeft,
+  Coffee,
+  Drum,
+  Flame,
+  Heart,
+  Moon,
+  Play,
+  Send,
+  Shuffle,
+  SlidersHorizontal,
+  Sparkles,
+  Speaker,
+  Square,
+  Sun,
+  Upload,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import { call, errorMessage } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { keyName } from "../../lib/chords/engine";
@@ -11,7 +30,6 @@ import { ChordBloom } from "../../components/art";
 import { GlassSwitch } from "../../components/glassyui/glass-switch";
 import { ChordRoll } from "./ChordRoll";
 import { DawShelf } from "./DawShelf";
-import { FlPanel } from "./FlPanel";
 import { ChordPreview } from "./preview";
 import { EXAMPLES, useChords } from "./useChords";
 import "./chords.css";
@@ -33,15 +51,14 @@ const EXTENSIONS: [string, string][] = [
   ["7ths", "7ths"],
   ["9ths", "9ths"],
 ];
-const STYLE_NOTES: Record<string, string> = {
-  Pop: "Clean triads, I–V–vi–IV moves",
-  "EDM / Future Bass": "add9 and sus colours, big wide pads",
-  "Trap / Hip-hop": "Dark minor loops, chords on the 808",
-  "R&B / Neo-Soul": "9ths and 11ths, rootless keys",
-  "Lo-fi / Jazz": "maj7 and m9, ii–V–I",
-  "House / Deep": "m7 and m9 stabs on the offbeat",
+const STYLE_INFO: Record<string, { short: string; note: string; Icon: LucideIcon }> = {
+  Pop: { short: "Pop", note: "Clean triads, I–V–vi–IV moves", Icon: Sparkles },
+  "EDM / Future Bass": { short: "EDM", note: "add9 and sus colours, big wide pads", Icon: Zap },
+  "Trap / Hip-hop": { short: "Trap", note: "Dark minor loops, chords on the 808", Icon: Drum },
+  "R&B / Neo-Soul": { short: "R&B", note: "9ths and 11ths, rootless keys", Icon: Heart },
+  "Lo-fi / Jazz": { short: "Lo-fi", note: "maj7 and m9, ii–V–I", Icon: Coffee },
+  "House / Deep": { short: "House", note: "m7 and m9 stabs on the offbeat", Icon: Speaker },
 };
-type Tab = "write" | "fl";
 
 function useChordDrag(notify: (message: string, error?: boolean) => void) {
   const gesture = useRef<string | null>(null);
@@ -76,11 +93,29 @@ function useChordDrag(notify: (message: string, error?: boolean) => void) {
   );
 }
 
+/** A numbered step of the page's single flow: bass → style → listen → send. */
+function Step({ n, icon, title, aside, children, className = "" }: { n: number; icon: ReactNode; title: string; aside?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`chords-step ${className}`} aria-labelledby={`chords-step-${n}`}>
+      <header className="chords-step-head">
+        <span className="chords-step-n" aria-hidden="true">
+          {n}
+        </span>
+        <span className="chords-step-icon" aria-hidden="true">
+          {icon}
+        </span>
+        <h2 id={`chords-step-${n}`}>{t(title)}</h2>
+        {aside && <div className="chords-step-aside">{aside}</div>}
+      </header>
+      {children}
+    </section>
+  );
+}
+
 export default function ChordsPage({ notify }: { notify: (message: string, error?: boolean) => void }) {
   const chords = useChords(notify);
   const { result, options, setOptions, source } = chords;
   const drag = useChordDrag(notify);
-  const [tab, setTab] = useState<Tab>("write");
   const [dropping, setDropping] = useState(false);
   const preview = useMemo(() => new ChordPreview(), []);
   const [progress, setProgress] = useState(-1);
@@ -117,9 +152,18 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result]);
   useEffect(() => () => preview.dispose(), [preview]);
+
+  // Space plays or stops when the page has the keyboard.
   useEffect(() => {
-    if (tab !== "write") stop();
-  }, [tab, stop]);
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.code !== "Space" || target?.closest("input, textarea, select, button, [contenteditable]")) return;
+      event.preventDefault();
+      document.querySelector<HTMLButtonElement>(".chords-play")?.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Native file drop (real paths), for .mid files.
   useEffect(() => {
@@ -135,10 +179,8 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           else if (payload.type === "drop") {
             setDropping(false);
             const file = payload.paths.find((p) => MIDI_FILE.test(p));
-            if (file) {
-              setTab("write");
-              void chords.openDroppedFile(file);
-            } else if (payload.paths.length) notify(t("Drop a MIDI file (.mid) with your bassline."), true);
+            if (file) void chords.openDroppedFile(file);
+            else if (payload.paths.length) notify(t("Drop a MIDI file (.mid) with your bassline."), true);
           }
         })
         .then((f) => {
@@ -162,7 +204,6 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
   const spice = options.spice ?? 0.25;
   const mood = options.mood ?? 0;
   const bars = Math.max(1, Math.round((Math.max(...result.bass.map(([, s, l]) => s + l), 0) / result.timing.bar) * 10) / 10);
-  const flDaw = chords.daws?.find((d) => d.id === "fl-studio");
   const playing = progress >= 0;
 
   return (
@@ -171,254 +212,227 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
         <div className="chords-heading-text">
           <h1>{t("Chords from bass")}</h1>
           <p>{t("Play a bassline, R9 writes the chords for the whole phrase. Hear it here, then send it to your DAW.")}</p>
-          <div className="chords-tabs" role="tablist" aria-label={t("Chords from bass")}>
-            {(
-              [
-                ["write", t("Write chords")],
-                ["fl", t("In FL Studio")],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                id={`chords-tab-${id}`}
-                role="tab"
-                aria-selected={tab === id}
-                aria-controls={`chords-panel-${id}`}
-                tabIndex={tab === id ? 0 : -1}
-                onClick={() => setTab(id)}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                    const next = tab === "write" ? "fl" : "write";
-                    setTab(next);
-                    document.getElementById(`chords-tab-${next}`)?.focus();
-                  }
-                }}
-              >
-                {label}
-                {id === "fl" && chords.fl?.upToDate && <em>✓</em>}
-              </button>
-            ))}
-          </div>
         </div>
-        <ChordBloom size={330} className="art-bloom chords-hero" />
+        <ChordBloom size={300} className="art-bloom chords-hero" />
       </header>
 
-      {tab === "fl" ? (
-        <div id="chords-panel-fl" role="tabpanel" aria-labelledby="chords-tab-fl">
-          <FlPanel
-            fl={flDaw}
-            script={chords.fl}
-            scanning={chords.daws === null}
-            onInstall={() => void chords.installFl()}
-            onOpen={(daw) => void chords.openInDaw({ ...daw, opensMidi: false })}
-          />
-        </div>
-      ) : (
-        <div className="chords-grid" id="chords-panel-write" role="tabpanel" aria-labelledby="chords-tab-write">
-          <aside className="chords-side">
-            <div className="chords-options">
-              <div className="chords-field">
-                <span className="chords-label">{t("Bass")}</span>
-                <button className="chords-file" onClick={() => void chords.pickMidi()} disabled={!isTauri()}>
-                  <FileMusic size={16} />
-                  <span>{source.example ? t("Open bass MIDI") : source.name}</span>
+      <div className="chords-inputs">
+        <Step n={1} icon={<AudioWaveform size={16} />} title="Your bass">
+          <button className="chords-drop" onClick={() => void chords.pickMidi()} disabled={!isTauri()}>
+            <span className="chords-drop-icon" aria-hidden="true">
+              <Upload size={22} />
+            </span>
+            <span className="chords-drop-text">
+              <strong>{source.example ? t("Drop a bass MIDI here") : source.name}</strong>
+              <small>{source.example ? t("or click to choose a .mid file") : t("Click to choose another .mid file")}</small>
+            </span>
+          </button>
+          <div className="chords-examples" role="group" aria-label={t("Example bassline")}>
+            <span className="chords-label">{t("Or try an example")}</span>
+            <div className="chords-example-list">
+              {EXAMPLES.map((e) => (
+                <button key={e.id} className="chords-chip" aria-pressed={source.example === e.id} onClick={() => chords.setExample(e.id)}>
+                  {e.name.split(" · ")[0]}
                 </button>
-                <select
-                  className="chords-input"
-                  aria-label={t("Example bassline")}
-                  value={source.example ?? ""}
-                  onChange={(e) => e.target.value && chords.setExample(e.target.value)}
+              ))}
+            </div>
+          </div>
+        </Step>
+
+        <Step n={2} icon={<Sparkles size={16} />} title="Style">
+          <div className="chords-styles" role="radiogroup" aria-label={t("Style")}>
+            {STYLE_NAMES.map((name) => {
+              const { short, note, Icon } = STYLE_INFO[name];
+              return (
+                <button
+                  key={name}
+                  role="radio"
+                  aria-checked={style === name}
+                  className="chords-style"
+                  onClick={() => setOptions({ style: name, voicing: null, rhythm: null, variation: 0 })}
+                  title={`${name}: ${t(note)}`}
                 >
-                  {!source.example && <option value="">{t("Your MIDI file")}</option>}
-                  {EXAMPLES.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {t("Example")}: {e.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <Icon size={20} aria-hidden="true" />
+                  <strong>{short}</strong>
+                  <small>{t(note)}</small>
+                </button>
+              );
+            })}
+          </div>
+          <div className="chords-dials">
+            <label className="chords-dial">
+              <span className="chords-dial-label">
+                <Flame size={15} aria-hidden="true" />
+                {t("Spice")}
+                <em>{spice < 0.3 ? t("In key") : spice < 0.65 ? t("Borrowed and secondary chords") : t("Jazz substitutes")}</em>
+              </span>
+              <input className="chords-range" type="range" min={0} max={1} step={0.05} value={spice} onChange={(e) => setOptions({ spice: Number(e.target.value), variation: 0 })} />
+            </label>
+            <label className="chords-dial">
+              <span className="chords-dial-label">
+                {mood < 0 ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
+                {t("Mood")}
+                <em>{mood < -0.2 ? t("Darker") : mood > 0.2 ? t("Brighter") : t("Neutral")}</em>
+              </span>
+              <input className="chords-range" type="range" min={-1} max={1} step={0.1} value={mood} onChange={(e) => setOptions({ mood: Number(e.target.value), variation: 0 })} />
+            </label>
+          </div>
+        </Step>
+      </div>
 
-              <fieldset className="chords-field">
-                <legend className="chords-label">{t("Style")}</legend>
-                <div className="chords-styles" role="radiogroup" aria-label={t("Style")}>
-                  {STYLE_NAMES.map((name) => (
-                    <button
-                      key={name}
-                      role="radio"
-                      aria-checked={style === name}
-                      className="chords-style"
-                      onClick={() => setOptions({ style: name, voicing: null, rhythm: null, variation: 0 })}
-                      title={t(STYLE_NOTES[name])}
-                    >
-                      <strong>{name}</strong>
-                      <small>{t(STYLE_NOTES[name])}</small>
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-
-              <label className="chords-field">
-                <span className="chords-label chords-label-row">
-                  {t("Spice")}
-                  <em>{spice < 0.3 ? t("In key") : spice < 0.65 ? t("Borrowed and secondary chords") : t("Jazz substitutes")}</em>
-                </span>
-                <input className="chords-range" type="range" min={0} max={1} step={0.05} value={spice} onChange={(e) => setOptions({ spice: Number(e.target.value), variation: 0 })} />
-              </label>
-
-              <label className="chords-field">
-                <span className="chords-label chords-label-row">
-                  {t("Mood")}
-                  <em>{mood < -0.2 ? t("Darker") : mood > 0.2 ? t("Brighter") : t("Neutral")}</em>
-                </span>
-                <input className="chords-range" type="range" min={-1} max={1} step={0.1} value={mood} onChange={(e) => setOptions({ mood: Number(e.target.value), variation: 0 })} />
-              </label>
-
-              <details className="chords-more">
-                <summary>{t("More settings")}</summary>
-                <div className="chords-more-grid">
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Key")}</span>
-                    <select className="chords-input" value={options.keyRoot ?? ""} onChange={(e) => setOptions({ keyRoot: e.target.value === "" ? null : Number(e.target.value) })}>
-                      <option value="">{t("Auto")}</option>
-                      {KEY_NAMES.map((k, i) => (
-                        <option key={k} value={i}>
-                          {k}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Scale")}</span>
-                    <select className="chords-input" value={options.keyMode ?? ""} onChange={(e) => setOptions({ keyMode: e.target.value || null })}>
-                      <option value="">{t("Auto")}</option>
-                      {SCALES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Chord change")}</span>
-                    <select className="chords-input" value={options.change ?? "auto"} onChange={(e) => setOptions({ change: e.target.value })}>
-                      {CHANGES.map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {t(label)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Rhythm")}</span>
-                    <select className="chords-input" value={options.rhythm ?? ""} onChange={(e) => setOptions({ rhythm: e.target.value || null })}>
-                      <option value="">{t("Style default")}</option>
-                      {RHYTHMS.map((r) => (
-                        <option key={r} value={r}>
-                          {t(r)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Voicing")}</span>
-                    <select className="chords-input" value={options.voicing ?? ""} onChange={(e) => setOptions({ voicing: e.target.value || null })}>
-                      <option value="">{t("Style default")}</option>
-                      {VOICING_MODES.map((v) => (
-                        <option key={v} value={v}>
-                          {t(`${v} voicing`)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Extensions")}</span>
-                    <select className="chords-input" value={options.extensions ?? "auto"} onChange={(e) => setOptions({ extensions: e.target.value })}>
-                      {EXTENSIONS.map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {t(label)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label">{t("Notes per chord")}</span>
-                    <select className="chords-input" value={options.voices ?? 4} onChange={(e) => setOptions({ voices: Number(e.target.value) })}>
-                      {[3, 4, 5, 6].map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="chords-field">
-                    <span className="chords-label chords-label-row">
-                      {t("Register")}
-                      <em>{options.register ?? 67}</em>
-                    </span>
-                    <input className="chords-range" type="range" min={52} max={80} step={1} value={options.register ?? 67} onChange={(e) => setOptions({ register: Number(e.target.value) })} />
-                  </label>
-                </div>
-              </details>
-
-              <label className="chords-switch">
-                <span>
-                  <strong>{t("Put the bass in the MIDI file too")}</strong>
-                  <small>{t("Off: the file holds only the chords.")}</small>
-                </span>
-                <GlassSwitch checked={chords.includeBass} onCheckedChange={chords.setIncludeBass} aria-label={t("Put the bass in the MIDI file too")} />
-              </label>
-
-              <button className={`button ${playing ? "secondary" : "primary"} chords-go`} onClick={togglePlay} disabled={!result.events.length}>
-                {playing ? <Square size={14} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
-                {playing ? t("Stop") : t("Listen")}
-              </button>
+      <Step
+        n={3}
+        icon={<Play size={15} />}
+        title="Listen and pick"
+        className="is-stage"
+        aside={
+          <dl className="chords-facts">
+            <div>
+              <dt>{t("Key")}</dt>
+              <dd>{keyName(result.key) || "–"}</dd>
             </div>
-          </aside>
-
-          <section className="chords-main" aria-label={t("Result")}>
-            <div className="chords-stage">
-              <ChordRoll result={result} progress={progress} />
-              <div className="chords-transport">
-                <dl className="chords-facts">
-                  <div>
-                    <dt>{t("Key")}</dt>
-                    <dd>{keyName(result.key) || "–"}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Length")}</dt>
-                    <dd>
-                      {bars} {t("bars")}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t("Tempo")}</dt>
-                    <dd>{Math.round(bpm)} BPM</dd>
-                  </div>
-                </dl>
-                <div className="chords-variation" role="group" aria-label={t("Variation")}>
-                  <button className="icon-button" onClick={() => setOptions({ variation: Math.max(0, variation - 1) })} disabled={variation === 0} aria-label={t("Previous idea")}>
-                    <ChevronLeft size={16} />
-                  </button>
-                  <span>{variation === 0 ? t("Best fit") : `${t("Idea")} ${variation + 1}`}</span>
-                  <button className="icon-button" onClick={() => setOptions({ variation: Math.min(9, variation + 1) })} disabled={variation === 9} aria-label={t("Try another idea")}>
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              </div>
+            <div>
+              <dt>{t("Length")}</dt>
+              <dd>
+                {bars} {t("bars")}
+              </dd>
             </div>
-
-            <DawShelf
-              daws={chords.daws}
-              ready={!!chords.filePath}
-              onOpen={(daw) => void chords.openInDaw(daw)}
-              onDragStart={startDrag}
-              onSave={() => void chords.saveMidi()}
-              onReveal={() => void chords.reveal()}
-              onRefresh={() => void chords.refreshDaws()}
-            />
-          </section>
+            <div>
+              <dt>{t("Tempo")}</dt>
+              <dd>{Math.round(bpm)} BPM</dd>
+            </div>
+          </dl>
+        }
+      >
+        <ChordRoll result={result} progress={progress} />
+        <div className="chords-transport">
+          <button className="chords-play" onClick={togglePlay} aria-label={playing ? t("Stop") : t("Play")} disabled={!result.events.length}>
+            {playing ? <Square size={18} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+          </button>
+          <span className="chords-play-label">{playing ? t("Playing…") : t("Play (Space)")}</span>
+          <div className="chords-variation">
+            <button className="icon-button" onClick={() => setOptions({ variation: Math.max(0, variation - 1) })} disabled={variation === 0} aria-label={t("Previous idea")}>
+              <ChevronLeft size={17} />
+            </button>
+            <span>{variation === 0 ? t("Best fit") : `${t("Idea")} ${variation + 1}`}</span>
+            <button className="button secondary chords-another" onClick={() => setOptions({ variation: Math.min(9, variation + 1) })} disabled={variation === 9}>
+              <Shuffle size={15} />
+              {t("Try another idea")}
+            </button>
+          </div>
         </div>
-      )}
+
+        <details className="chords-more">
+          <summary>
+            <SlidersHorizontal size={15} aria-hidden="true" />
+            {t("More settings")}
+          </summary>
+          <div className="chords-more-grid">
+            <label className="chords-field">
+              <span className="chords-label">{t("Key")}</span>
+              <select className="chords-input" value={options.keyRoot ?? ""} onChange={(e) => setOptions({ keyRoot: e.target.value === "" ? null : Number(e.target.value) })}>
+                <option value="">{t("Auto")}</option>
+                {KEY_NAMES.map((k, i) => (
+                  <option key={k} value={i}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Scale")}</span>
+              <select className="chords-input" value={options.keyMode ?? ""} onChange={(e) => setOptions({ keyMode: e.target.value || null })}>
+                <option value="">{t("Auto")}</option>
+                {SCALES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Chord change")}</span>
+              <select className="chords-input" value={options.change ?? "auto"} onChange={(e) => setOptions({ change: e.target.value })}>
+                {CHANGES.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {t(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Rhythm")}</span>
+              <select className="chords-input" value={options.rhythm ?? ""} onChange={(e) => setOptions({ rhythm: e.target.value || null })}>
+                <option value="">{t("Style default")}</option>
+                {RHYTHMS.map((r) => (
+                  <option key={r} value={r}>
+                    {t(r)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Voicing")}</span>
+              <select className="chords-input" value={options.voicing ?? ""} onChange={(e) => setOptions({ voicing: e.target.value || null })}>
+                <option value="">{t("Style default")}</option>
+                {VOICING_MODES.map((v) => (
+                  <option key={v} value={v}>
+                    {t(`${v} voicing`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Extensions")}</span>
+              <select className="chords-input" value={options.extensions ?? "auto"} onChange={(e) => setOptions({ extensions: e.target.value })}>
+                {EXTENSIONS.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {t(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label">{t("Notes per chord")}</span>
+              <select className="chords-input" value={options.voices ?? 4} onChange={(e) => setOptions({ voices: Number(e.target.value) })}>
+                {[3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="chords-field">
+              <span className="chords-label chords-label-row">
+                {t("Register")}
+                <em>{options.register ?? 67}</em>
+              </span>
+              <input className="chords-range" type="range" min={52} max={80} step={1} value={options.register ?? 67} onChange={(e) => setOptions({ register: Number(e.target.value) })} />
+            </label>
+            <label className="chords-switch">
+              <span>
+                <strong>{t("Put the bass in the MIDI file too")}</strong>
+                <small>{t("Off: the file holds only the chords.")}</small>
+              </span>
+              <GlassSwitch checked={chords.includeBass} onCheckedChange={chords.setIncludeBass} aria-label={t("Put the bass in the MIDI file too")} />
+            </label>
+          </div>
+        </details>
+      </Step>
+
+      <Step n={4} icon={<Send size={15} />} title="Send to your DAW">
+        <DawShelf
+          daws={chords.daws}
+          fl={chords.fl}
+          ready={!!chords.filePath}
+          onOpen={(daw) => void chords.openInDaw(daw)}
+          onInstallFl={() => void chords.installFl()}
+          onDragStart={startDrag}
+          onSave={() => void chords.saveMidi()}
+          onReveal={() => void chords.reveal()}
+          onRefresh={() => void chords.refreshDaws()}
+        />
+      </Step>
 
       {dropping && (
         <div className="chords-drop-hint" aria-live="polite">

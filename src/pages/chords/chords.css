@@ -1,18 +1,17 @@
-/* Chords page. Follows the Stems page's system (heading + tabs + art, a side
-   options panel, a dark console for the result) so the two tools read as one
-   product. The one bold element is the piano roll with large chord symbols:
-   bass = --pulse (teal), chords = --signal (amber). */
+/* Chords page: one flow from top to bottom (1 bass, 2 style, 3 listen, 4 send),
+   built from the app's tokens and the Stems page's materials. The one bold
+   element is the piano roll with large chord symbols: bass = --pulse (teal),
+   chords = --signal (amber). */
 
 .chords-page {
-  --side-w: 300px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
   padding: 28px 32px 40px;
   min-height: 100%;
 }
 
-/* ---------- Heading (same as .stems-heading) ------------------------------ */
+/* ---------- Heading -------------------------------------------------------- */
 .chords-heading {
   display: flex;
   align-items: flex-end;
@@ -41,7 +40,7 @@
 }
 .chords-hero {
   flex: none;
-  margin: -10px 0 -6px;
+  margin: -16px 0 -10px;
   filter: drop-shadow(0 10px 30px #ffb23f1a);
 }
 .art-bloom-rise {
@@ -54,91 +53,56 @@
   }
 }
 
-.chords-tabs {
-  display: inline-flex;
-  align-self: flex-start;
-  gap: 4px;
-  margin-top: 18px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--field);
-  border: 1px solid var(--border);
-}
-.chords-tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--fog);
-  font: 500 calc(13.5px * var(--font-scale)) / 1 var(--font-ui);
-  cursor: pointer;
-  transition: background 0.18s var(--ease), color 0.18s var(--ease);
-}
-.chords-tabs button:hover {
-  color: var(--paper);
-}
-.chords-tabs button[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--paper);
-  box-shadow: inset 0 1px 0 #ffffff14, 0 4px 14px #05030f55;
-}
-.chords-tabs em {
-  min-width: 20px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--pulse-soft);
-  color: var(--pulse);
-  font: 600 calc(11px * var(--font-scale)) / 1.2 var(--font-ui);
-  font-style: normal;
-  text-align: center;
-}
-
-/* ---------- Layout ---------------------------------------------------------- */
-.chords-grid {
+/* ---------- Steps ------------------------------------------------------------ */
+.chords-inputs {
   display: grid;
-  grid-template-columns: minmax(260px, var(--side-w)) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 18px;
+  align-items: stretch;
 }
-.chords-side {
+.chords-step {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  position: sticky;
-  top: 12px;
-}
-.chords-main {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   min-width: 0;
-}
-
-/* ---------- Options panel (same as .stems-options) -------------------------- */
-.chords-options {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 18px;
+  padding: 16px 18px 18px;
   border-radius: var(--r-shell);
   background: var(--panel);
   border: 1px solid var(--border);
 }
-.chords-field {
+.chords-step-head {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+.chords-step-n {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--primary-ink);
+  font: 700 calc(12.5px * var(--font-scale)) / 1 var(--font-ui);
+}
+.chords-step-icon {
+  display: grid;
+  place-items: center;
+  color: var(--fog);
+}
+.chords-step-head h2 {
   margin: 0;
-  padding: 0;
-  border: 0;
-  min-width: 0;
+  font-family: var(--font-display);
+  font-size: calc(17px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.chords-step-aside {
+  margin-left: auto;
 }
 .chords-label {
-  padding: 0;
   color: var(--dim);
   font-size: calc(12px * var(--font-scale));
   font-weight: 500;
@@ -151,65 +115,108 @@
 .chords-label-row em {
   color: var(--fog);
   font-style: normal;
-  text-align: right;
 }
-.chords-file {
+
+/* 1. Bass ---------------------------------------------------------------------- */
+.chords-drop {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   width: 100%;
-  min-height: 44px;
-  padding: 0 14px;
-  border-radius: var(--r-control);
-  border: 1px dashed var(--glass-border);
+  min-height: 86px;
+  padding: 14px 16px;
+  border-radius: var(--r-card);
+  border: 1.5px dashed var(--glass-border);
   background: var(--field);
   color: var(--paper);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.18s var(--ease), background 0.18s var(--ease);
 }
-.chords-file span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chords-file:hover:not(:disabled) {
+.chords-drop:hover:not(:disabled),
+.chords-page.is-dropping .chords-drop {
   border-color: var(--signal);
+  background: var(--signal-soft);
 }
-.chords-file:disabled {
+.chords-drop:disabled {
   cursor: default;
   opacity: 0.6;
 }
-.chords-input {
-  width: 100%;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-control);
-  background: var(--field);
-  color: var(--text);
-  font: inherit;
-  font-size: calc(13px * var(--font-scale));
-}
-.chords-range {
-  width: 100%;
-  accent-color: var(--signal);
-}
-
-/* Style picker: chips like .stems-chip, two per row. */
-.chords-styles {
+.chords-drop-icon {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 14px;
+  background: var(--pulse-soft);
+  color: var(--pulse);
 }
-.chords-style {
+.chords-drop-text {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-height: 52px;
-  padding: 8px 10px;
-  border-radius: var(--r-control);
+  gap: 3px;
+  min-width: 0;
+}
+.chords-drop-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(15px * var(--font-scale));
+  font-weight: 600;
+}
+.chords-drop-text small {
+  color: var(--fog);
+  font-size: calc(12.5px * var(--font-scale));
+}
+.chords-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chords-example-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chords-chip {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fog);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  cursor: pointer;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease), color 0.18s var(--ease);
+}
+.chords-chip:hover {
+  color: var(--paper);
+}
+.chords-chip[aria-pressed="true"] {
+  color: var(--paper);
+  border-color: color-mix(in srgb, var(--pulse) 55%, transparent);
+  background: var(--pulse-soft);
+}
+
+/* 2. Style ---------------------------------------------------------------------- */
+.chords-styles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.chords-style {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  row-gap: 2px;
+  align-items: center;
+  min-height: 62px;
+  padding: 10px 12px;
+  border-radius: var(--r-card);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--fog);
@@ -218,88 +225,84 @@
   cursor: pointer;
   transition: background 0.18s var(--ease), border-color 0.18s var(--ease), color 0.18s var(--ease);
 }
+.chords-style svg {
+  grid-row: span 2;
+  color: var(--dim);
+  transition: color 0.18s var(--ease);
+}
 .chords-style strong {
-  font-size: calc(12.5px * var(--font-scale));
-  font-weight: 600;
-  line-height: 1.25;
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 650;
+  line-height: 1.2;
 }
 .chords-style small {
   color: var(--dim);
-  font-size: calc(11px * var(--font-scale));
+  font-size: calc(11.5px * var(--font-scale));
   line-height: 1.3;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chords-style:hover {
   color: var(--paper);
+  background: var(--hover);
 }
 .chords-style[aria-checked="true"] {
   color: var(--paper);
-  border-color: color-mix(in srgb, var(--signal) 55%, transparent);
+  border-color: color-mix(in srgb, var(--signal) 60%, transparent);
   background: color-mix(in srgb, var(--signal) 12%, transparent);
+}
+.chords-style[aria-checked="true"] svg {
+  color: var(--signal);
 }
 .chords-style[aria-checked="true"] small {
   color: var(--fog);
 }
-
-.chords-more {
-  border-top: 1px solid var(--separator);
-  padding-top: 12px;
-}
-.chords-more summary {
-  width: max-content;
-  color: var(--fog);
-  font-size: calc(13px * var(--font-scale));
-  font-weight: 500;
-  cursor: pointer;
-}
-.chords-more[open] summary {
-  color: var(--paper);
-}
-.chords-more-grid {
+.chords-dials {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin-top: 12px;
+  gap: 14px 22px;
 }
-
-/* Same as .stems-hq */
-.chords-switch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.chords-switch span {
+.chords-dial {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 8px;
+  min-width: 0;
 }
-.chords-switch strong {
-  font-weight: 500;
-}
-.chords-switch small {
-  color: var(--dim);
-  font-size: calc(12px * var(--font-scale));
-  line-height: 1.4;
-}
-.chords-go {
-  justify-content: center;
-  min-height: 44px;
+.chords-dial-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(13.5px * var(--font-scale));
   font-weight: 600;
 }
-
-/* ---------- Result console (same material as .stems-console) --------------- */
-.chords-stage {
-  position: relative;
-  padding: 16px 18px 12px;
-  border-radius: var(--r-shell);
-  background: linear-gradient(180deg, #16132a, #120f22);
-  border: 1px solid var(--line);
-  box-shadow: var(--glass-shadow);
+.chords-dial-label svg {
+  color: var(--signal);
+  flex: none;
+}
+.chords-dial-label em {
+  margin-left: auto;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fog);
+  font-size: calc(12px * var(--font-scale));
+  font-style: normal;
+  font-weight: 400;
+}
+.chords-range {
+  width: 100%;
+  accent-color: var(--signal);
+}
+
+/* 3. Listen: the result console (same material as .stems-console) -------------- */
+.chords-step.is-stage {
+  background: linear-gradient(180deg, #16132a, #120f22);
+  border-color: var(--line);
+  box-shadow: var(--glass-shadow);
+}
+.chords-step.is-stage .chords-step-head h2 {
+  color: var(--paper);
 }
 .chord-roll {
   position: relative;
@@ -314,7 +317,7 @@
 }
 .chord-roll-names {
   position: relative;
-  height: calc(54px * var(--font-scale));
+  height: calc(52px * var(--font-scale));
 }
 .chord-roll-name {
   position: absolute;
@@ -338,7 +341,7 @@
 }
 .chord-roll-grid {
   position: relative;
-  height: clamp(210px, 32vh, 340px);
+  height: clamp(200px, 30vh, 330px);
   border-radius: var(--r-card);
   background: #0b0918;
   overflow: hidden;
@@ -383,95 +386,151 @@
   box-shadow: 0 0 12px var(--signal);
   pointer-events: none;
 }
-.chords-transport {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 12px;
-  flex-wrap: wrap;
-}
 .chords-facts {
   display: flex;
-  gap: 24px;
+  gap: 20px;
   margin: 0;
-  flex-wrap: wrap;
 }
 .chords-facts dt {
   color: var(--dim);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 .chords-facts dd {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   color: var(--paper);
-  font-size: calc(14px * var(--font-scale));
+  font-size: calc(13.5px * var(--font-scale));
   font-weight: 600;
   text-transform: capitalize;
   white-space: nowrap;
 }
+.chords-transport {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chords-play {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--signal);
+  color: var(--primary-ink);
+  cursor: pointer;
+  box-shadow: 0 6px 20px #ffb23f33;
+  transition: transform 0.15s var(--ease);
+}
+.chords-play:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.chords-play:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.chords-play-label {
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+}
 .chords-variation {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 12px;
-  background: var(--field);
-  border: 1px solid var(--border);
-}
-.chords-variation .icon-button {
-  min-width: 34px;
-  min-height: 34px;
+  gap: 8px;
+  margin-left: auto;
 }
 .chords-variation span {
-  min-width: 92px;
+  min-width: 84px;
   text-align: center;
   color: var(--paper);
   font-size: calc(13px * var(--font-scale));
   font-weight: 600;
 }
-
-/* ---------- Send to DAW ------------------------------------------------------ */
-.chords-send,
-.chords-fl-card {
+.chords-variation .icon-button {
+  min-width: 36px;
+  min-height: 36px;
+}
+.chords-more {
+  border-top: 1px solid #c9c4e814;
+  padding-top: 12px;
+}
+.chords-more summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 500;
+  cursor: pointer;
+}
+.chords-more[open] summary {
+  color: var(--paper);
+}
+.chords-more-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px 14px;
+  margin-top: 12px;
+}
+.chords-field {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  border-radius: var(--r-shell);
-  background: var(--panel);
-  border: 1px solid var(--border);
+  gap: 6px;
+  min-width: 0;
 }
-.chords-send-head {
+.chords-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+}
+.chords-switch {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
-.chords-send h2,
-.chords-fl-card h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: calc(17px * var(--font-scale));
-  font-weight: 650;
-  letter-spacing: -0.01em;
+.chords-switch span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.chords-refresh {
-  min-width: 34px;
-  min-height: 34px;
+.chords-switch strong {
+  font-weight: 500;
+}
+.chords-switch small {
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* 4. Send ----------------------------------------------------------------------- */
+.chords-send {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .chords-send-row {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  align-items: stretch;
 }
 .chords-handle {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1 1 260px;
-  min-height: 52px;
-  padding: 0 14px;
-  border-radius: var(--r-control);
-  border: 1px dashed color-mix(in srgb, var(--signal) 60%, transparent);
+  flex: 1 1 320px;
+  min-height: 60px;
+  padding: 0 16px;
+  border-radius: var(--r-card);
+  border: 1.5px dashed color-mix(in srgb, var(--signal) 60%, transparent);
   background: var(--signal-soft);
   color: var(--paper);
   font: inherit;
@@ -496,12 +555,21 @@
   flex: 1;
 }
 .chords-handle strong {
-  font-size: calc(13.5px * var(--font-scale));
+  font-size: calc(14px * var(--font-scale));
   font-weight: 600;
 }
 .chords-handle small {
   color: var(--fog);
   font-size: calc(12px * var(--font-scale));
+}
+.chords-send-files {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chords-refresh {
+  min-width: 36px;
+  min-height: 36px;
 }
 .chords-note {
   display: flex;
@@ -512,57 +580,83 @@
   font-size: calc(12.5px * var(--font-scale));
   line-height: 1.5;
 }
-
-.daw-tiles {
+.daw-cards {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
 }
-.daw-tile {
+.daw-card {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 12px;
-  width: 100%;
-  min-height: 64px;
-  padding: 10px 12px;
+  padding: 14px;
   border-radius: var(--r-card);
   border: 1px solid var(--border);
   background: var(--field);
-  color: var(--paper);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
 }
-.daw-tile:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--glass-border);
+.daw-card.is-fl {
+  border-color: color-mix(in srgb, var(--signal) 35%, var(--border));
 }
-.daw-tile:disabled {
-  cursor: progress;
-  opacity: 0.6;
+.daw-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
-.daw-tile > span {
+.daw-card-head > span {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex: 1;
   min-width: 0;
 }
-.daw-tile strong {
-  font-size: calc(14px * var(--font-scale));
-  font-weight: 600;
+.daw-card-head strong {
+  font-size: calc(14.5px * var(--font-scale));
+  font-weight: 650;
 }
-.daw-tile small {
+.daw-card-head small {
   color: var(--dim);
   font-size: calc(12px * var(--font-scale));
+  line-height: 1.4;
 }
-.daw-tile-go {
-  color: var(--dim);
+.daw-card-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--fog);
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.6;
+}
+.daw-card-hint svg {
   flex: none;
+  margin-top: 3px;
+  color: var(--signal);
+}
+.daw-card-hint kbd {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+  color: var(--paper);
+  font: 600 calc(11.5px * var(--font-scale)) / 1.4 var(--font-ui);
+  white-space: nowrap;
+}
+.daw-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.daw-card-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pulse);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
 }
 .daw-icon {
   flex: none;
@@ -617,69 +711,6 @@
   grid-column: 2;
 }
 
-/* ---------- FL Studio tab ----------------------------------------------------- */
-.chords-fl {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 18px;
-  align-items: start;
-}
-.chords-fl-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.chords-fl-head p {
-  margin: 3px 0 0;
-  color: var(--dim);
-  font-size: calc(12.5px * var(--font-scale));
-}
-.chords-fl-placeholder {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  background: var(--field);
-}
-.chords-fl-text {
-  margin: 0;
-  color: var(--fog);
-  font-size: calc(13.5px * var(--font-scale));
-  line-height: 1.6;
-  max-width: 62ch;
-}
-.chords-fl-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.chords-steps {
-  margin: 0;
-  padding-left: 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  color: var(--fog);
-  font-size: calc(13.5px * var(--font-scale));
-  line-height: 1.55;
-}
-.chords-steps li::marker {
-  color: var(--signal);
-  font-weight: 700;
-}
-.chords-fl-card.is-quiet {
-  background: transparent;
-  border-style: dashed;
-}
-.chords-badge {
-  align-self: flex-start;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--signal-soft);
-  color: var(--signal);
-  font-size: calc(12px * var(--font-scale));
-  font-weight: 600;
-}
-
 .chords-drop-hint {
   position: fixed;
   inset: 24px;
@@ -701,7 +732,7 @@
   outline-offset: 2px;
 }
 
-/* ---------- Motion, theme, small windows -------------------------------------- */
+/* ---------- Motion, theme, small windows --------------------------------------- */
 :root[data-reduce-motion="true"] :is(.roll-chords rect, .art-bloom-rise) {
   animation: none;
 }
@@ -711,15 +742,14 @@
     animation: none;
   }
 }
-:root[data-theme="light"] .chords-stage {
+:root[data-theme="light"] .chords-step.is-stage {
   background: linear-gradient(180deg, #ffffff, #f4f2fb);
   border-color: #d9d4ee;
 }
 :root[data-theme="light"] .chord-roll-grid {
   background: #f1eefb;
 }
-:root[data-theme="light"] .chord-roll-name,
-:root[data-theme="light"] .chords-facts dd {
+:root[data-theme="light"] :is(.chord-roll-name, .chords-facts dd, .chords-variation span) {
   color: #1b1640;
 }
 :root[data-theme="light"] :is(.roll-bar, .roll-beat, .roll-octave) {
@@ -730,15 +760,27 @@
   box-shadow: none;
 }
 
-@media (max-width: 980px) {
-  .chords-grid {
+@media (max-width: 1100px) {
+  .chords-inputs {
     grid-template-columns: minmax(0, 1fr);
   }
-  .chords-side {
-    position: static;
-  }
+}
+@media (max-width: 760px) {
   .chords-hero {
     display: none;
+  }
+  .chords-styles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .chords-dials {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chords-step.is-stage .chords-step-head {
+    flex-wrap: wrap;
+  }
+  .chords-step-aside {
+    margin-left: 0;
+    width: 100%;
   }
 }
 @media (max-width: 640px) {
@@ -748,7 +790,7 @@
   .chords-heading h1 {
     font-size: calc(32px * var(--font-scale));
   }
-  .chords-more-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .chords-variation {
+    margin-left: 0;
   }
 }

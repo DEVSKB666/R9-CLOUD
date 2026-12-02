@@ -242,7 +242,7 @@ export function useChords(notify: (message: string, error?: boolean) => void) {
     try {
       const status = await call<FlScript>("chords_install_fl_script");
       setFl(status);
-      notify(t("Installed in FL Studio: piano roll > Tools > Scripts > R9"));
+      notify(t("Added to FL Studio: piano roll > Tools > Scripts > R9 Bass to Chords"));
     } catch (e) {
       notify(errorMessage(e), true);
     }
