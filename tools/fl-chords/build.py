@@ -20,6 +20,9 @@ ORDER = ("theory", "key", "segment", "styles", "harmonize", "voicing", "rhythm",
 OUTPUT = os.path.join(HERE, "dist", "R9 Bass to Chords.pyscript")
 # The R9-CLOUD app embeds this copy (Chords page > Install in FL Studio).
 APP_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "r9-bass-to-chords.pyscript")
+# The app installs this into FL's Hardware folder (R9 Chords Link).
+LINK = os.path.join(HERE, "link")
+LINK_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "device_R9ChordsLink.py")
 VERSION = "1.0.0"
 
 HEADER = '''"""R9 Bass to Chords v{version} - chords written from your bassline.
@@ -63,12 +66,13 @@ def _strip_imports(source, tree):
     return body, external
 
 
-def build(output=OUTPUT):
+def bundle_source(paths):
+    """Inline the given module files in order (imports hoisted, duplicates refused)."""
     seen = {}
     imports = []
     parts = []
-    for module in ORDER:
-        path = os.path.join(PACKAGE, module + ".py")
+    for path in paths:
+        module = os.path.splitext(os.path.basename(path))[0]
         with open(path, encoding="utf-8") as f:
             source = f.read()
         tree = ast.parse(source, path)
@@ -81,7 +85,12 @@ def build(output=OUTPUT):
             if line not in imports:
                 imports.append(line)
         parts.append("# " + "=" * 20 + " %s " % module + "=" * 20 + "\n" + body.strip() + "\n")
-    bundle = HEADER.format(version=VERSION) + "\n" + "\n".join(imports) + "\n\n\n" + "\n\n".join(parts)
+    return "\n".join(imports) + "\n\n\n" + "\n\n".join(parts)
+
+
+def build(output=OUTPUT):
+    paths = [os.path.join(PACKAGE, module + ".py") for module in ORDER]
+    bundle = HEADER.format(version=VERSION) + "\n" + bundle_source(paths)
     ast.parse(bundle, output)  # must still be valid Python
     os.makedirs(os.path.dirname(output), exist_ok=True)
     with open(output, "w", encoding="utf-8", newline="\n") as f:
@@ -89,21 +98,37 @@ def build(output=OUTPUT):
     return output
 
 
+def build_link():
+    """The R9 Chords Link MIDI script, with the chord writer (engine + link_writer)
+    embedded as the piano roll script it runs."""
+    engine = [os.path.join(PACKAGE, module + ".py") for module in ORDER if module != "fl_entry"]
+    writer = bundle_source(engine + [os.path.join(LINK, "link_writer.py")])
+    ast.parse(writer, "writer")
+    with open(os.path.join(LINK, "device_template.py"), encoding="utf-8") as f:
+        template = f.read()
+    assert "__R9_WRITER_SOURCE__" in template
+    device = template.replace("__R9_WRITER_SOURCE__", repr(writer))
+    ast.parse(device, LINK_COPY)
+    return device
+
+
 def sync_app_copy():
     """Write the bundle where the app embeds it; returns True when it changed."""
     built = build()
     with open(built, encoding="utf-8") as f:
         fresh = f.read()
-    current = None
-    if os.path.exists(APP_COPY):
-        with open(APP_COPY, encoding="utf-8") as f:
-            current = f.read()
-    if current == fresh:
-        return False
-    os.makedirs(os.path.dirname(APP_COPY), exist_ok=True)
-    with open(APP_COPY, "w", encoding="utf-8", newline="\n") as f:
-        f.write(fresh)
-    return True
+    changed = False
+    for path, text in ((APP_COPY, fresh), (LINK_COPY, build_link())):
+        current = None
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                current = f.read()
+        if current != text:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            changed = True
+    return changed
 
 
 if __name__ == "__main__":
