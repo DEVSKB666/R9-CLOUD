@@ -1,0 +1,154 @@
+import random
+import time
+import unittest
+
+from support import A, B, Bb, C, Cs, D, E, F, G, PPQ, bars, bass, per_segment
+
+from r9chords.engine import Options, run
+from r9chords.harmonize import Settings, universe
+from r9chords.key import Key
+from r9chords.theory import scale_pcs
+
+POP_TRIADS = dict(style="Pop", extensions="triads", spice=0.0, voicing="Close", rhythm="Sustain")
+
+
+class Progressions(unittest.TestCase):
+    def test_root_position_cadence(self):
+        result = run(bars(C, F, G, C), options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["C", "F", "G", "C"])
+        self.assertEqual((result.key.tonic, result.key.mode), (0, "major"))
+
+    def test_minor_pop_loop(self):
+        result = run(bars(A - 12, F - 12, C, G - 12), options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["Am", "F", "C", "G"])
+
+    def test_descending_line_gets_inversions(self):
+        line = bass((C, 0, 2), (B - 12, 2, 2), (A - 12, 4, 2), (G - 12, 6, 2))
+        result = run(line, options=Options(change="2beats", **POP_TRIADS))
+        self.assertEqual(per_segment(result), ["C", "G/B", "Am", "G"])
+
+    def test_walking_bass_passing_tones_share_one_chord_per_bar(self):
+        walk = bass((C, 0, 1), (E, 1, 1), (G, 2, 1), (A, 3, 1), (F, 4, 1), (A, 5, 1), (C + 12, 6, 1), (A, 7, 1))
+        result = run(walk, options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["C", "F"])
+
+    def test_pedal_point_lets_chords_move_above_a_held_bass(self):
+        result = run(bass((C, 0, 16)), options=Options(style="EDM / Future Bass", change="bar", spice=0.3))
+        self.assertEqual(len(result.segments), 4)
+        self.assertFalse(result.segments[0].pedal)
+        self.assertTrue(all(s.pedal for s in result.segments[1:]))
+        for name, chord in zip(per_segment(result), result.chords):
+            self.assertTrue(chord.root == 0 or name.endswith("/C"), name)
+        self.assertGreater(len({c.key for c in result.chords}), 1)
+
+    def test_fl_scale_is_respected(self):
+        dorian = "0,1,0,1,0,0,1,0,1,0,1,0"  # D dorian = white keys, C-aligned, 0 = in scale
+        result = run(bars(D, G, A, D), options=Options(**POP_TRIADS), fl_root=2, fl_helper=dorian)
+        self.assertEqual((result.key.tonic, result.key.mode, result.key.source), (2, "dorian", "fl"))
+        self.assertEqual(per_segment(result), ["Dm", "G", "Am", "Dm"])
+
+    def test_flat_keys_are_spelled_with_flats(self):
+        result = run(bars(F, Bb, C, F), options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["F", "Bb", "C", "F"])
+
+    def test_chromatic_bass_note_is_harmonised_when_spicy(self):
+        result = run(bars(C, Cs, D, G), options=Options(style="Pop", extensions="triads", spice=0.8))
+        self.assertIn(1, result.chords[1].pcs, per_segment(result))
+
+    def test_no_colour_chords_at_zero_spice(self):
+        result = run(bars(C, Cs, D, G), options=Options(**POP_TRIADS))
+        self.assertTrue(all(c.source == "diatonic" for c in result.chords))
+
+    def test_spice_unlocks_secondary_dominants(self):
+        key = Key(0, "major")
+        low = {c.source for c in universe(key, Settings(spice=0.0))}
+        high = {c.source for c in universe(key, Settings(spice=1.0))}
+        self.assertNotIn("secondary", low)
+        self.assertTrue({"secondary", "pass", "sub"} <= high)
+
+    def test_anticipated_downbeat_belongs_to_the_next_chord(self):
+        line = bass((F, 0, 3.5), (C, 3.5, 4.5))
+        result = run(line, options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["F", "C"])
+        self.assertFalse(result.segments[1].pedal)
+        self.assertEqual(result.names[1][0], int(3.5 * PPQ))
+
+    def test_variations_differ(self):
+        line = bars(A - 12, F - 12, C, G - 12, A - 12, F - 12, C, E)
+        names = {tuple(per_segment(run(line, options=Options(variation=v)))) for v in range(4)}
+        self.assertGreater(len(names), 1)
+
+
+class Voicing(unittest.TestCase):
+    def test_chords_stay_clear_of_the_bass(self):
+        for style in ("Pop", "EDM / Future Bass", "R&B / Neo-Soul", "Lo-fi / Jazz"):
+            result = run(bars(C, A - 12, F - 12, G - 12), options=Options(style=style))
+            for seg, voicing in zip(result.segments, result.voicings):
+                self.assertGreaterEqual(min(voicing), seg.anchor_pitch + 12, style)
+
+    def test_smooth_voice_leading(self):
+        result = run(bars(C, A - 12, F - 12, G - 12, E, A - 12, D, G - 12),
+                     options=Options(style="Pop", voicing="Close", voices=4))
+        for a, b in zip(result.voicings, result.voicings[1:]):
+            moves = sum(abs(x - y) for x, y in zip(a, b)) / float(len(b))
+            self.assertLessEqual(moves, 3.0, (a, b))
+
+    def test_voice_count(self):
+        for voices in (3, 4, 5, 6):
+            result = run(bars(C, F, G, C), options=Options(voices=voices, voicing="Close"))
+            self.assertTrue(all(len(v) == voices for v in result.voicings), voices)
+
+
+class Behaviour(unittest.TestCase):
+    def test_deterministic(self):
+        line = bars(A - 12, F - 12, C, G - 12)
+        first = [(e.pitch, e.time, e.length, e.velocity) for e in run(line).events]
+        second = [(e.pitch, e.time, e.length, e.velocity) for e in run(line).events]
+        self.assertEqual(first, second)
+
+    def test_follow_bass_hits_with_the_bass(self):
+        line = bass((A - 12, 0, 0.75), (A - 12, 1.5, 0.5), (A - 12, 2.5, 1.5), (F - 12, 4, 0.75), (F - 12, 5.5, 2.5))
+        result = run(line, options=Options(rhythm="Follow bass"))
+        attacks = {e.time for e in result.events}  # the lowest voice is never strummed late
+        self.assertTrue({t for _, t, _ in line} <= attacks)
+
+    def test_overlapping_notes_reduce_to_the_lowest_line(self):
+        line = bars(C, F, G, C) + bass((C + 12, 0, 4), (E + 12, 0, 4), (A, 4, 4))
+        result = run(line, options=Options(**POP_TRIADS))
+        self.assertEqual(per_segment(result), ["C", "F", "G", "C"])
+
+    def test_all_rhythms_and_voicings_render(self):
+        line = bars(A - 12, F - 12, C, G - 12)
+        for rhythm in ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp"):
+            for voicing in ("Close", "Open", "Drop-2", "Wide", "Rootless"):
+                result = run(line, options=Options(rhythm=rhythm, voicing=voicing))
+                self.assertTrue(result.events, (rhythm, voicing))
+                self.assertTrue(all(e.length > 0 and 0 < e.velocity <= 1 for e in result.events))
+
+    def test_empty_input(self):
+        result = run([])
+        self.assertEqual(result.events, [])
+
+    def test_speed_for_live_preview(self):
+        rng = random.Random(7)
+        roots = [A - 12, F - 12, C, G - 12, D, E]
+        notes = []
+        for bar in range(128):
+            root = rng.choice(roots)
+            for beat in range(4):
+                notes.append((root + rng.choice((0, 0, 7, 12)), (bar * 4 + beat) * PPQ, PPQ))
+        options = Options(style="R&B / Neo-Soul", spice=0.7, variation=3, change="2beats")
+        started = time.perf_counter()
+        result = run(notes, options=options)
+        elapsed = time.perf_counter() - started
+        self.assertEqual(len(notes), 512)
+        self.assertTrue(result.events)
+        self.assertLess(elapsed, 0.5, "%.3fs" % elapsed)
+        print("\n  128 bars / 512 notes / 256 chord slots: %.0f ms" % (elapsed * 1000))
+
+    def test_scale_helper(self):
+        self.assertEqual(scale_pcs(9, "minor"), scale_pcs(0, "major"))
+
+
+if __name__ == "__main__":
+    unittest.main()
