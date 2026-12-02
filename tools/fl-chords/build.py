@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.join(HERE, "r9chords")
 ORDER = ("theory", "key", "segment", "styles", "harmonize", "voicing", "rhythm", "engine", "fl_entry")
 OUTPUT = os.path.join(HERE, "dist", "R9 Bass to Chords.pyscript")
+# The R9-CLOUD app embeds this copy (Chords page > Install in FL Studio).
+APP_COPY = os.path.join(HERE, "..", "..", "src-tauri", "resources", "r9-bass-to-chords.pyscript")
 VERSION = "1.0.0"
 
 HEADER = '''"""R9 Bass to Chords v{version} - chords written from your bassline.
@@ -87,6 +89,28 @@ def build(output=OUTPUT):
     return output
 
 
+def sync_app_copy():
+    """Write the bundle where the app embeds it; returns True when it changed."""
+    built = build()
+    with open(built, encoding="utf-8") as f:
+        fresh = f.read()
+    current = None
+    if os.path.exists(APP_COPY):
+        with open(APP_COPY, encoding="utf-8") as f:
+            current = f.read()
+    if current == fresh:
+        return False
+    os.makedirs(os.path.dirname(APP_COPY), exist_ok=True)
+    with open(APP_COPY, "w", encoding="utf-8", newline="\n") as f:
+        f.write(fresh)
+    return True
+
+
 if __name__ == "__main__":
-    target = build(sys.argv[1] if len(sys.argv) > 1 else OUTPUT)
+    if len(sys.argv) > 1:
+        target = build(sys.argv[1])
+    else:
+        target = build()
+        if sync_app_copy():
+            print("Updated the app's embedded copy: %s" % os.path.relpath(APP_COPY))
     print("Built %s (%d bytes)" % (target, os.path.getsize(target)))

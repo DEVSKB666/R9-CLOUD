@@ -1,0 +1,1407 @@
+"""R9 Bass to Chords v1.0.0 - chords written from your bassline.
+
+How to use (FL Studio 2024+, piano roll):
+  1. Open the piano roll of your bass and select the bass notes (or nothing = whole pattern).
+  2. Tools > Scripts > R9 > R9 Bass to Chords. Turn Style / Spice / Variation; the piano
+     roll previews live. Press OK.
+  3. The chords are selected: Ctrl+X, open your pad/keys channel, Ctrl+V.
+
+Generated file - edit the r9chords package in R9-CLOUD tools/fl-chords and run build.py.
+"""
+
+import heapq
+from itertools import combinations_with_replacement
+import flpianoroll as flp
+
+
+# ==================== theory ====================
+"""Music theory primitives: pitch classes, scales, chord qualities, chord names.
+
+Pure Python 3.8, standard library only: this code is bundled into one FL Studio
+piano roll script, where third-party packages are not available.
+Note numbers follow FL Studio: 60 = C5.
+"""
+
+SHARP_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+FLAT_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+
+# Scale degrees (semitones above the tonic), seven notes each.
+SCALES = {
+    "major": (0, 2, 4, 5, 7, 9, 11),
+    "minor": (0, 2, 3, 5, 7, 8, 10),
+    "dorian": (0, 2, 3, 5, 7, 9, 10),
+    "mixolydian": (0, 2, 4, 5, 7, 9, 10),
+    "phrygian": (0, 1, 3, 5, 7, 8, 10),
+    "harmonic minor": (0, 2, 3, 5, 7, 8, 11),
+    "lydian": (0, 2, 4, 6, 7, 9, 11),
+}
+MINOR_FAMILY = ("minor", "dorian", "phrygian", "harmonic minor")
+# Semitones from the tonic to the relative major (decides # or b spelling).
+RELATIVE_MAJOR = {"major": 0, "lydian": 7, "mixolydian": 5, "minor": 3, "harmonic minor": 3, "dorian": 10, "phrygian": 8}
+FLAT_MAJORS = {1, 3, 5, 8, 10}  # Db Eb F Ab Bb (Gb is spelled F#)
+
+# Chord qualities: intervals (pitch classes above the root), symbol suffix,
+# and voicing priority (most essential tone first; the 5th and root go last).
+QUALITIES = {
+    "maj": ((0, 4, 7), "", (4, 0, 7)),
+    "min": ((0, 3, 7), "m", (3, 0, 7)),
+    "dim": ((0, 3, 6), "dim", (3, 6, 0)),
+    "aug": ((0, 4, 8), "aug", (4, 8, 0)),
+    "sus2": ((0, 2, 7), "sus2", (2, 0, 7)),
+    "sus4": ((0, 5, 7), "sus4", (5, 0, 7)),
+    "maj7": ((0, 4, 7, 11), "maj7", (4, 11, 0, 7)),
+    "7": ((0, 4, 7, 10), "7", (4, 10, 0, 7)),
+    "m7": ((0, 3, 7, 10), "m7", (3, 10, 0, 7)),
+    "m7b5": ((0, 3, 6, 10), "m7b5", (3, 10, 6, 0)),
+    "dim7": ((0, 3, 6, 9), "dim7", (3, 6, 9, 0)),
+    "mmaj7": ((0, 3, 7, 11), "m(maj7)", (3, 11, 0, 7)),
+    "7sus4": ((0, 5, 7, 10), "7sus4", (5, 10, 0, 7)),
+    "6": ((0, 4, 7, 9), "6", (4, 9, 0, 7)),
+    "m6": ((0, 3, 7, 9), "m6", (3, 9, 0, 7)),
+    "add9": ((0, 4, 7, 2), "add9", (4, 2, 0, 7)),
+    "madd9": ((0, 3, 7, 2), "madd9", (3, 2, 0, 7)),
+    "maj9": ((0, 4, 7, 11, 2), "maj9", (4, 11, 2, 0, 7)),
+    "9": ((0, 4, 7, 10, 2), "9", (4, 10, 2, 0, 7)),
+    "m9": ((0, 3, 7, 10, 2), "m9", (3, 10, 2, 0, 7)),
+    "m11": ((0, 3, 7, 10, 2, 5), "m11", (3, 10, 5, 2, 0, 7)),
+}
+MAJOR_LIKE = {"maj", "maj7", "7", "6", "add9", "maj9", "9", "aug"}
+MINOR_LIKE = {"min", "m7", "m6", "madd9", "m9", "m11", "mmaj7", "dim", "m7b5", "dim7"}
+
+TRIADS = ("maj", "min", "dim", "aug", "sus2", "sus4")
+SEVENTHS = ("maj7", "7", "m7", "m7b5", "dim7", "mmaj7", "7sus4")
+NINTHS = ("maj9", "9", "m9", "m11", "add9", "madd9", "maj7", "7", "m7", "m7b5", "dim7", "7sus4")
+
+
+def clamp(value, low, high):
+    return low if value < low else high if value > high else value
+
+
+def scale_pcs(tonic, mode):
+    return frozenset((tonic + step) % 12 for step in SCALES[mode])
+
+
+def is_minor_family(mode):
+    return mode in MINOR_FAMILY
+
+
+def uses_flats(tonic, mode):
+    major = (tonic + RELATIVE_MAJOR.get(mode, 0)) % 12
+    return major in FLAT_MAJORS
+
+
+def pc_name(pc, flats):
+    return (FLAT_NAMES if flats else SHARP_NAMES)[pc % 12]
+
+
+def chord_pcs(root, quality):
+    return frozenset((root + i) % 12 for i in QUALITIES[quality][0])
+
+
+def role(interval, quality):
+    """What the bass note is to the chord: root, third, fifth, seventh or ext."""
+    if interval not in QUALITIES[quality][0]:
+        return None
+    if interval == 0:
+        return "root"
+    if interval in (3, 4):
+        return "third"
+    if interval in (6, 7, 8):
+        return "fifth"
+    if interval in (9, 10, 11):
+        return "seventh"
+    return "ext"  # 2 (sus2/9th) or 5 (sus4/11th)
+
+
+def _split_root(text):
+    """('C#', rest) for a leading note name, else (None, text)."""
+    if not text or text[0] not in "ABCDEFG":
+        return None, text
+    if len(text) > 1 and text[1] in "#b":
+        return text[:2], text[2:]
+    return text[:1], text[1:]
+
+
+def is_chord_name(text):
+    """True only for symbols this tool writes, e.g. "Am7", "F/A", "Bbmaj9"."""
+    root, rest = _split_root(str(text or ""))
+    if root is None:
+        return False
+    suffix, _, bass = rest.partition("/")
+    if suffix not in {q[1] for q in QUALITIES.values()}:
+        return False
+    if bass:
+        bass_root, tail = _split_root(bass)
+        return bass_root is not None and tail == ""
+    return "/" not in rest
+
+
+class Chord(object):
+    """A chord candidate. `source` says where it comes from: diatonic, borrowed,
+    secondary (V7/x), sub (tritone substitute) or pass (passing diminished);
+    `target` is the root it must resolve to (secondary, sub, pass)."""
+
+    __slots__ = ("root", "quality", "source", "target", "penalty", "pcs", "key")
+
+    def __init__(self, root, quality, source="diatonic", target=None, penalty=0.0):
+        self.root = root % 12
+        self.quality = quality
+        self.source = source
+        self.target = target
+        self.penalty = penalty
+        self.pcs = chord_pcs(self.root, quality)
+        self.key = (self.root, quality)
+
+    def name(self, bass_pc=None, flats=False):
+        spell_flats = flats
+        if self.source in ("borrowed", "sub"):
+            spell_flats = True
+        elif self.source == "pass":
+            spell_flats = False
+        text = pc_name(self.root, spell_flats) + QUALITIES[self.quality][1]
+        if bass_pc is not None and bass_pc % 12 != self.root:
+            text += "/" + pc_name(bass_pc, flats)
+        return text
+
+    def __repr__(self):
+        return "Chord(%s)" % self.name()
+
+
+# ==================== key ====================
+"""Key detection for a bassline.
+
+Order of trust: the user's explicit choice, then the scale set in FL Studio's
+piano roll (snap to scale), then Krumhansl-Kessler correlation over the bass
+(ported from crates/library/src/audio.rs, fed with note durations instead of FFT
+peaks).
+"""
+
+
+KK_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+KK_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+MODE_ORDER = ("major", "minor", "dorian", "mixolydian", "phrygian", "harmonic minor", "lydian")
+
+
+class Key(object):
+    __slots__ = ("tonic", "mode", "confident", "source")
+
+    def __init__(self, tonic, mode, confident=True, source="detected"):
+        self.tonic = tonic % 12
+        self.mode = mode
+        self.confident = confident
+        self.source = source
+
+    def __repr__(self):
+        return "Key(%d %s)" % (self.tonic, self.mode)
+
+
+def _pearson(xs, ys):
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx <= 0 or syy <= 0:
+        return 0.0
+    return sxy / (sxx * syy) ** 0.5
+
+
+def bass_histogram(notes, beat_ticks, metric):
+    """12 pitch-class weights: duration in beats x metric weight of the onset."""
+    hist = [0.0] * 12
+    for note in notes:
+        hist[note.pitch % 12] += (note.length / float(beat_ticks)) * (0.5 + metric(note.onset))
+    return hist
+
+
+def detect(notes, beat_ticks, metric):
+    hist = bass_histogram(notes, beat_ticks, metric)
+    if not notes or sum(hist) <= 0:
+        return Key(0, "major", confident=False)
+    first = notes[0].pitch % 12
+    last = notes[-1].pitch % 12
+    scores = []
+    for tonic in range(12):
+        for mode, profile in (("major", KK_MAJOR), ("minor", KK_MINOR)):
+            rotated = [profile[(pc - tonic) % 12] for pc in range(12)]
+            score = _pearson(hist, rotated)
+            if first == tonic:
+                score += 0.06
+            if last == tonic:
+                score += 0.06
+            scores.append((score, tonic, mode))
+    scores.sort(key=lambda s: (-s[0], s[1], s[2]))
+    best, second = scores[0], scores[1]
+    confident = best[0] >= 0.65 and best[0] - second[0] >= 0.08
+    if confident:
+        return Key(best[1], best[2], True)
+    # Ambiguous (often a major key and its relative minor, Camelot neighbours):
+    # a bassline usually states the tonic first, otherwise trust the heaviest root.
+    close = [s for s in scores if best[0] - s[0] <= 0.1]
+    for score, tonic, mode in close:
+        if tonic == first:
+            return Key(tonic, mode, False)
+    tonic, mode = max(close, key=lambda s: (hist[s[1]], s[0]))[1:]
+    return Key(tonic, mode, False)
+
+
+def from_fl_scale(root, helper):
+    """FL's snap-to-scale: root (C = 0) and a C-aligned "0,1,0,..." string where
+    0 means in scale. Returns a Key, or None when no usable scale is set."""
+    if root is None or not helper:
+        return None
+    try:
+        flags = [int(v) for v in str(helper).replace(" ", "").split(",") if v != ""]
+    except ValueError:
+        return None
+    if len(flags) != 12:
+        return None
+    members = frozenset(pc for pc, flag in enumerate(flags) if flag == 0)
+    if len(members) in (0, 12):
+        return None
+    root = int(root) % 12
+    best = None
+    for mode in MODE_ORDER:
+        pcs = frozenset((root + s) % 12 for s in SCALES[mode])
+        if pcs == members:
+            return Key(root, mode, True, "fl")
+        if members <= pcs:  # e.g. a pentatonic scale inside this mode
+            fit = len(pcs - members)
+            if best is None or fit < best[0]:
+                best = (fit, mode)
+    if best is not None:
+        return Key(root, best[1], True, "fl")
+    # Unusual scale: the closest seven-note mode.
+    mode = min(MODE_ORDER, key=lambda m: len(members ^ frozenset((root + s) % 12 for s in SCALES[m])))
+    return Key(root, mode, True, "fl")
+
+
+def resolve(notes, beat_ticks, metric, root_choice=None, mode_choice=None, fl_root=None, fl_helper=None):
+    """root_choice: 0-11 or None (auto). mode_choice: a SCALES name or None."""
+    if root_choice is not None and mode_choice is not None:
+        return Key(root_choice, mode_choice, True, "user")
+    if root_choice is None and mode_choice is None:
+        fl = from_fl_scale(fl_root, fl_helper)
+        if fl is not None:
+            return fl
+    detected = detect(notes, beat_ticks, metric)
+    hist = bass_histogram(notes, beat_ticks, metric)
+    if root_choice is not None:
+        # Tonic given: pick the mode the bass agrees with most.
+        mode = max(("major", "minor"), key=lambda m: sum(hist[(root_choice + s) % 12] for s in SCALES[m]))
+        return Key(root_choice, mode, True, "user")
+    if mode_choice is not None:
+        tonic = max(range(12), key=lambda t: (sum(hist[(t + s) % 12] for s in SCALES[mode_choice]) + 0.5 * hist[t], t == detected.tonic))
+        return Key(tonic, mode_choice, True, "user")
+    return detected
+
+
+# ==================== segment ====================
+"""From piano roll notes to harmonic segments.
+
+1. reduce_bass: one monophonic bass line (the lowest note wins; notes stacked
+   above a sounding bass note are ignored, so old chords never count as bass).
+2. segment: split time into chord slots (harmonic rhythm), weigh the bass notes
+   in each slot (longer and on stronger beats = structural; short notes on weak
+   beats = passing tones) and find the anchor: the note the chord is built on.
+   Anticipations (a bass note that starts up to half a beat before the slot and
+   rings into it, very common in EDM/pop) belong to the slot they anticipate.
+   A slot whose anchor is held over from before is a pedal: chords may move
+   above it.
+"""
+
+CHANGE_MODES = ("auto", "note", "beat", "2beats", "bar", "2bars")
+
+
+class Timing(object):
+    __slots__ = ("ppq", "tsnum", "tsden", "beat", "bar")
+
+    def __init__(self, ppq=96, tsnum=4, tsden=4):
+        self.ppq = int(ppq) if ppq and ppq > 0 else 96
+        self.tsnum = int(tsnum) if tsnum and tsnum > 0 else 4
+        self.tsden = int(tsden) if tsden and tsden > 0 else 4
+        # One bar = numerator x (4 / denominator) quarter notes (as in midiTimeline.ts).
+        self.beat = self.ppq * 4.0 / self.tsden
+        self.bar = self.beat * self.tsnum
+
+    def metric(self, tick):
+        """How strong a position is: downbeat 1.0 ... off the 16th grid 0.1."""
+        pos = tick % self.bar
+        beat = self.beat
+
+        def on(step):
+            return abs((pos / step) - round(pos / step)) < 1e-6
+
+        if pos < 1e-6 or abs(pos - self.bar) < 1e-6:
+            return 1.0
+        if self.tsnum % 2 == 0 and on(self.bar / 2.0):
+            return 0.75
+        if on(beat):
+            return 0.6
+        if on(beat / 2.0):
+            return 0.35
+        if on(beat / 4.0):
+            return 0.2
+        return 0.1
+
+
+class BassNote(object):
+    __slots__ = ("pitch", "onset", "length", "eff")
+
+    def __init__(self, pitch, onset, length):
+        self.pitch = int(pitch)
+        self.onset = int(onset)
+        self.length = int(length)
+        self.eff = self.onset  # onset used for segmentation (anticipations move)
+
+    @property
+    def end(self):
+        return self.onset + self.length
+
+    def __repr__(self):
+        return "BassNote(%d @%d +%d)" % (self.pitch, self.onset, self.length)
+
+
+def reduce_bass(raw):
+    """raw: iterable of (pitch, time, length). Returns monophonic BassNotes."""
+    notes = sorted(((int(p), int(t), int(l)) for p, t, l in raw if l > 0), key=lambda n: (n[1], n[0]))
+    out = []
+    for pitch, time, length in notes:
+        if out:
+            current = out[-1]
+            if time == current.onset:
+                continue  # same onset: the lower note (already kept) is the bass
+            if time < current.end:
+                if pitch > current.pitch:
+                    continue  # stacked above the sounding bass note
+                current.length = time - current.onset
+        out.append(BassNote(pitch, time, length))
+    return [n for n in out if n.length > 0]
+
+
+class Segment(object):
+    __slots__ = ("start", "end", "weights", "total", "anchor", "anchor_pitch", "max_pitch",
+                 "pedal", "hits", "chord_start")
+
+    def __init__(self, start, end):
+        self.start = start
+        self.end = end
+        self.weights = {}
+        self.total = 0.0
+        self.anchor = 0
+        self.anchor_pitch = 36
+        self.max_pitch = 36
+        self.pedal = False
+        self.hits = []  # (time, length) of bass attacks in this slot
+        self.chord_start = start
+
+    def __repr__(self):
+        return "Segment(%d-%d anchor=%d%s)" % (self.start, self.end, self.anchor, " pedal" if self.pedal else "")
+
+
+def _dominant_share(notes, start, end):
+    """(pitch class, share of sounding time) that dominates [start, end)."""
+    weight = {}
+    for n in notes:
+        overlap = min(n.end, end) - max(n.onset, start)
+        if overlap > 0:
+            weight[n.pitch % 12] = weight.get(n.pitch % 12, 0) + overlap
+    total = sum(weight.values())
+    if not total:
+        return None, 0.0
+    pc = max(weight, key=lambda k: (weight[k], -k))
+    return pc, weight[pc] / float(total)
+
+
+def auto_length(notes, timing):
+    """Half a bar when the bass clearly changes root mid-bar in most bars, else a bar."""
+    if timing.tsnum % 2 or not notes:
+        return timing.bar
+    half = timing.bar / 2.0
+    first_bar = int(notes[0].onset // timing.bar)
+    last_bar = int((notes[-1].end - 1) // timing.bar)
+    bars = changes = 0
+    for b in range(first_bar, last_bar + 1):
+        start = b * timing.bar
+        a, share_a = _dominant_share(notes, start, start + half)
+        c, share_c = _dominant_share(notes, start + half, start + timing.bar)
+        if a is None and c is None:
+            continue
+        bars += 1
+        if a is not None and c is not None and a != c and share_a >= 0.6 and share_c >= 0.6:
+            changes += 1
+    return half if bars and changes / float(bars) >= 0.5 else timing.bar
+
+
+def _grid_length(mode, notes, timing):
+    if mode == "beat":
+        return timing.beat
+    if mode == "2beats":
+        return timing.beat * 2
+    if mode == "bar":
+        return timing.bar
+    if mode == "2bars":
+        return timing.bar * 2
+    return auto_length(notes, timing)
+
+
+def _mark_anticipations(notes, length, timing):
+    for n in notes:
+        n.eff = n.onset
+        boundary = -(-n.onset // length) * length  # next slot boundary (ceil)
+        lead = boundary - n.onset
+        if 0 < lead <= timing.beat / 2.0 and n.end > boundary + timing.beat / 4.0:
+            n.eff = int(boundary)
+
+
+def _fill(seg, notes, timing):
+    weights = {}
+    anchor_notes = {}
+    for n in notes:
+        overlap = min(n.end, seg.end) - max(n.eff, seg.start)
+        if overlap <= 0:
+            continue
+        held = n.eff < seg.start
+        strength = 0.5 if held else timing.metric(n.eff)
+        w = (overlap / timing.beat) * (0.5 + strength)
+        if n.eff <= seg.start < n.end:
+            w *= 1.5  # sounding when the chord starts
+        pc = n.pitch % 12
+        weights[pc] = weights.get(pc, 0.0) + w
+        anchor_notes.setdefault(pc, []).append(n)
+        if seg.start <= n.eff < seg.end:
+            seg.hits.append((n.onset, n.length))
+    if not weights:
+        return False
+    seg.weights = weights
+    seg.total = sum(weights.values())
+    seg.anchor = max(weights, key=lambda pc: (weights[pc], -pc))
+    owners = anchor_notes[seg.anchor]
+    seg.anchor_pitch = min(n.pitch for n in owners)
+    seg.max_pitch = max(n.pitch for ns in anchor_notes.values() for n in ns)
+    seg.pedal = all(n.eff < seg.start for n in owners)
+    seg.hits.sort()
+    seg.chord_start = min([seg.start] + [t for t, _ in seg.hits])
+    return True
+
+
+def segment(notes, timing, mode="auto"):
+    if not notes:
+        return []
+    if mode == "note":
+        for n in notes:
+            n.eff = n.onset
+        slots = []
+        for i, n in enumerate(notes):
+            end = notes[i + 1].onset if i + 1 < len(notes) else n.end
+            slots.append((n.onset, max(end, n.onset + 1)))
+    else:
+        length = _grid_length(mode, notes, timing)
+        _mark_anticipations(notes, length, timing)
+        first = min(n.eff for n in notes)
+        last = max(n.end for n in notes)
+        start = (first // length) * length
+        slots = []
+        while start < last:
+            slots.append((int(start), int(min(start + length, last))))
+            start += length
+    out = []
+    for start, end in slots:
+        seg = Segment(start, end)
+        if _fill(seg, notes, timing):
+            out.append(seg)
+        elif out:
+            out[-1].end = end  # silence: the previous chord rings on
+    return out
+
+
+# ==================== styles ====================
+"""Style profiles (data only).
+
+quality: score bonus per chord quality (qualities not listed are avoided).
+loops: well-known progressions as root offsets from the tonic; every consecutive
+pair (cyclic) becomes a transition bonus. Separate lists for major-like and
+minor-like keys.
+retro: whether "backwards" moves (V -> IV) sound idiomatic in the style.
+"""
+
+STYLE_NAMES = ("Pop", "EDM / Future Bass", "Trap / Hip-hop", "R&B / Neo-Soul", "Lo-fi / Jazz", "House / Deep")
+DEFAULT_STYLE = 1  # EDM / Future Bass
+
+STYLES = {
+    "Pop": {
+        "quality": {"maj": 0.35, "min": 0.35, "sus2": 0.0, "sus4": 0.0, "add9": 0.1, "dim": -0.1,
+                    "7": 0.0, "maj7": -0.15, "m7": -0.15, "m7b5": -0.3},
+        "major": [(0, 7, 9, 5), (9, 5, 0, 7), (0, 9, 5, 7), (0, 5, 7, 5), (5, 7, 9, 0)],
+        "minor": [(0, 8, 3, 10), (0, 5, 8, 7), (0, 10, 8, 10), (0, 8, 10, 0)],
+        "retro": True, "rhythm": "Sustain", "voicing": "Close",
+    },
+    "EDM / Future Bass": {
+        "quality": {"maj": 0.2, "min": 0.2, "add9": 0.35, "madd9": 0.25, "sus2": 0.25, "sus4": 0.1,
+                    "maj7": 0.2, "m7": 0.15, "maj9": 0.1, "m9": 0.05, "7": -0.1, "dim": -0.3, "m7b5": -0.3},
+        "major": [(9, 5, 0, 7), (5, 7, 4, 9), (0, 7, 9, 5), (5, 7, 9, 9), (0, 4, 5, 7)],
+        "minor": [(0, 8, 3, 10), (0, 8, 10, 3), (8, 10, 0, 0), (0, 5, 8, 10), (0, 3, 10, 8)],
+        "retro": True, "rhythm": "Follow bass", "voicing": "Wide",
+    },
+    "Trap / Hip-hop": {
+        "quality": {"min": 0.4, "maj": 0.1, "m7": 0.2, "madd9": 0.15, "dim": 0.05, "sus2": 0.0,
+                    "maj7": 0.0, "7": -0.1, "m7b5": -0.1},
+        "major": [(9, 5, 0, 7), (0, 4, 5, 5)],
+        "minor": [(0, 8, 0, 8), (0, 5, 0, 5), (0, 1, 0, 1), (0, 10, 8, 7), (0, 8, 3, 10), (0, 3, 8, 7)],
+        "retro": True, "rhythm": "Follow bass", "voicing": "Close",
+    },
+    "R&B / Neo-Soul": {
+        "quality": {"maj7": 0.4, "m7": 0.4, "m9": 0.5, "maj9": 0.5, "9": 0.3, "7": 0.2, "m11": 0.35,
+                    "7sus4": 0.2, "6": 0.1, "m6": 0.1, "add9": 0.1, "m7b5": 0.1, "dim7": 0.0,
+                    "maj": -0.4, "min": -0.4},
+        "major": [(2, 7, 0, 0), (5, 4, 9, 2), (9, 2, 7, 0), (0, 9, 2, 7), (5, 7, 4, 9)],
+        "minor": [(0, 5, 0, 5), (0, 5, 10, 3), (2, 7, 0, 0), (0, 8, 5, 7)],
+        "retro": False, "rhythm": "Sustain", "voicing": "Rootless",
+    },
+    "Lo-fi / Jazz": {
+        "quality": {"maj7": 0.5, "m7": 0.4, "m9": 0.5, "maj9": 0.4, "9": 0.25, "7": 0.2, "6": 0.2,
+                    "m6": 0.1, "m7b5": 0.15, "dim7": 0.05, "7sus4": 0.1, "maj": -0.5, "min": -0.5},
+        "major": [(2, 7, 0, 0), (0, 9, 2, 7), (5, 5, 0, 0), (4, 9, 2, 7), (5, 10, 0, 0)],
+        "minor": [(2, 7, 0, 0), (0, 5, 10, 3), (8, 7, 0, 0), (0, 10, 8, 7)],
+        "retro": False, "rhythm": "Sustain", "voicing": "Drop-2",
+    },
+    "House / Deep": {
+        "quality": {"m7": 0.5, "m9": 0.5, "m11": 0.3, "maj7": 0.3, "maj9": 0.2, "9": 0.1, "min": 0.0,
+                    "maj": 0.0, "7": -0.1, "add9": 0.1, "sus2": 0.05},
+        "major": [(9, 5, 0, 7), (2, 7, 0, 9), (0, 5, 0, 5)],
+        "minor": [(0, 5, 0, 5), (0, 10, 0, 10), (0, 7, 0, 7), (0, 8, 10, 0), (0, 3, 5, 10)],
+        "retro": True, "rhythm": "Offbeat", "voicing": "Close",
+    },
+}
+
+
+def bigrams(style, minor):
+    """Set of (from offset, to offset) pairs that appear in the style's loops."""
+    pairs = set()
+    for loop in style["minor" if minor else "major"]:
+        for i in range(len(loop)):
+            a, b = loop[i], loop[(i + 1) % len(loop)]
+            if a != b:
+                pairs.add((a, b))
+    return pairs
+
+
+# ==================== harmonize ====================
+"""Choose the chords for a whole phrase at once.
+
+Candidates per slot come from the key (diatonic), its parallel modes (borrowed),
+and, as Spice goes up, secondary dominants, passing diminished chords and
+tritone substitutes. Each candidate gets a local score for how it fits the bass
+in that slot (the anchor as root > third > seventh > fifth; passing tones are
+tolerated, strong non-chord tones are not), and every pair of neighbours gets a
+transition score (functional flow T -> PD -> D -> T, root motion, the style's
+favourite loops, secondary chords resolving). A k-best Viterbi search returns
+the best whole-phrase progressions; Variation picks among them.
+"""
+
+
+
+EXTENSIONS = ("auto", "triads", "7ths", "9ths")
+NINTH_FAMILY = {"maj9", "9", "m9", "m11", "add9", "madd9"}
+SEVENTH_FAMILY = {"maj7", "7", "m7", "m7b5", "dim7", "mmaj7", "7sus4"}
+
+# Parallel modes to borrow from, with a base cost (scaled down by Spice).
+BORROW = {
+    "major": (("minor", 0.8), ("mixolydian", 0.6), ("dorian", 0.9)),
+    "lydian": (("major", 0.4), ("minor", 0.9)),
+    "mixolydian": (("major", 0.4), ("minor", 0.8)),
+    "minor": (("harmonic minor", 0.3), ("dorian", 0.6), ("phrygian", 0.8), ("major", 0.9)),
+    "harmonic minor": (("minor", 0.2), ("dorian", 0.6), ("major", 0.9)),
+    "dorian": (("minor", 0.4), ("harmonic minor", 0.6), ("major", 0.9)),
+    "phrygian": (("minor", 0.4), ("harmonic minor", 0.6)),
+}
+
+ROLE_BONUS = {"root": 2.0, "third": 1.1, "seventh": 0.6, "fifth": 0.5, "ext": 0.2}
+# Over a held (pedal) bass the harmony may move freely above it.
+PEDAL_BONUS = {"root": 0.8, "fifth": 0.6, "third": 0.4, "seventh": 0.3, "ext": 0.2}
+ROOT_MOTION = {0: 0.0, 1: -0.1, 2: 0.25, 3: 0.2, 4: 0.1, 5: 0.6, 6: -0.3, 7: 0.2, 8: 0.15, 9: 0.2, 10: 0.25, 11: -0.1}
+FLOW = {("T", "PD"): 0.3, ("PD", "D"): 0.4, ("D", "T"): 0.5, ("T", "D"): 0.1, ("PD", "T"): 0.1,
+        ("PD", "PD"): 0.05, ("D", "PD"): -0.3}
+MAJOR_FUNCTIONS = {0: "T", 9: "T", 4: "T", 3: "T", 5: "PD", 2: "PD", 8: "PD", 10: "PD", 1: "PD",
+                   7: "D", 11: "D", 6: "D"}
+MINOR_FUNCTIONS = {0: "T", 3: "T", 8: "PD", 5: "PD", 2: "PD", 1: "PD", 4: "PD", 9: "PD",
+                   7: "D", 10: "D", 11: "D", 6: "D"}
+CANDIDATES_PER_SLOT = 16
+
+
+class Settings(object):
+    """Harmony settings (all plain values so tests can build them directly)."""
+
+    def __init__(self, style=STYLE_NAMES[1], spice=0.25, mood=0.0, extensions="auto", variation=0):
+        self.style = style if style in STYLES else STYLE_NAMES[1]
+        self.spice = max(0.0, min(1.0, float(spice)))
+        self.mood = max(-1.0, min(1.0, float(mood)))
+        self.extensions = extensions if extensions in EXTENSIONS else "auto"
+        self.variation = max(0, int(variation))
+
+
+def allowed_qualities(settings):
+    style = STYLES[settings.style]
+    if settings.extensions == "triads":
+        return TRIADS
+    if settings.extensions == "7ths":
+        return SEVENTHS
+    if settings.extensions == "9ths":
+        return NINTHS
+    chosen = [q for q, bonus in style["quality"].items() if bonus > -0.45]
+    # Keep a diminished option so the leading-tone degree is never empty.
+    if "dim" not in chosen and "m7b5" not in chosen:
+        chosen.append("m7b5" if any(q in SEVENTH_FAMILY for q in chosen) else "dim")
+    return tuple(chosen)
+
+
+def function_of(chord, key):
+    if chord.source in ("secondary", "sub", "pass"):
+        return "D"
+    table = MINOR_FUNCTIONS if is_minor_family(key.mode) else MAJOR_FUNCTIONS
+    return table[(chord.root - key.tonic) % 12]
+
+
+def universe(key, settings):
+    """Every chord the search may use in this key, with its colour penalty."""
+    scale = scale_pcs(key.tonic, key.mode)
+    qualities = allowed_qualities(settings)
+    spice = settings.spice
+    chords = {}
+
+    def add(chord):
+        known = chords.get(chord.key)
+        if known is None or chord.penalty < known.penalty:
+            chords[chord.key] = chord
+
+    for root in sorted(scale):
+        for q in qualities:
+            if chord_pcs(root, q) <= scale:
+                add(Chord(root, q, "diatonic"))
+    for mode, cost in BORROW.get(key.mode, ()):
+        other = scale_pcs(key.tonic, mode)
+        penalty = cost * (1.6 - 1.4 * spice)
+        for root in sorted(other):
+            for q in qualities:
+                pcs = chord_pcs(root, q)
+                if pcs <= other and not pcs <= scale:
+                    add(Chord(root, q, "borrowed", penalty=penalty))
+    targets = [r for r in sorted(scale) if r != key.tonic and
+               (chord_pcs(r, "maj") <= scale or chord_pcs(r, "min") <= scale)]
+    triads = settings.extensions == "triads"
+    if spice >= 0.3:
+        for r in targets:
+            dom = Chord((r + 7) % 12, "maj" if triads else "7", "secondary", target=r,
+                        penalty=1.8 * (1 - spice) + 0.3)
+            if dom.key not in chords:
+                chords[dom.key] = dom
+    if spice >= 0.5:
+        for r in targets:
+            passing = Chord((r - 1) % 12, "dim" if triads else "dim7", "pass", target=r,
+                            penalty=1.6 * (1 - spice) + 0.3)
+            if passing.key not in chords:
+                chords[passing.key] = passing
+    if spice >= 0.65:
+        for r in [key.tonic] + targets:
+            sub = Chord((r + 1) % 12, "maj" if triads else "7", "sub", target=r,
+                        penalty=2.0 * (1 - spice) + 0.4)
+            if sub.key not in chords:
+                chords[sub.key] = sub
+    return list(chords.values())
+
+
+def local_score(segment, chord, settings, key, last=False):
+    style = STYLES[settings.style]
+    r = role((segment.anchor - chord.root) % 12, chord.quality)
+    if r is None:
+        score = -0.2 if segment.pedal else -3.0
+    else:
+        score = (PEDAL_BONUS if segment.pedal else ROLE_BONUS)[r]
+    total = segment.total or 1.0
+    for pc, weight in segment.weights.items():
+        if pc == segment.anchor:
+            continue
+        share = weight / total
+        score += 0.4 * share if pc in chord.pcs else -1.2 * share
+    score -= chord.penalty
+    score += style["quality"].get(chord.quality, -0.6)
+    if settings.extensions == "9ths" and chord.quality in NINTH_FAMILY:
+        score += 0.4
+    if chord.quality in MAJOR_LIKE:
+        score += 0.25 * settings.mood
+    elif chord.quality in MINOR_LIKE:
+        score -= 0.25 * settings.mood
+    if last and chord.target is not None:
+        score -= 0.8  # nothing left to resolve to
+    return score
+
+
+class _Transitions(object):
+    def __init__(self, key, settings):
+        style = STYLES[settings.style]
+        self.key = key
+        self.retro = style["retro"]
+        self.pairs = bigrams(style, is_minor_family(key.mode))
+        self.memo = {}
+
+    def __call__(self, a, b, pedal):
+        memo_key = (a.key, a.source, b.key, b.source, pedal)
+        cached = self.memo.get(memo_key)
+        if cached is not None:
+            return cached
+        if a.key == b.key:
+            score = -(1.0 if pedal else 0.25)
+        else:
+            key = self.key
+            score = ROOT_MOTION[(b.root - a.root) % 12]
+            fa, fb = function_of(a, key), function_of(b, key)
+            flow = FLOW.get((fa, fb), 0.0)
+            if (fa, fb) == ("D", "PD") and self.retro:
+                flow = 0.0
+            score += flow
+            if a.target is not None:
+                score += 1.0 if b.root == a.target else -1.0
+            if ((a.root - key.tonic) % 12, (b.root - key.tonic) % 12) in self.pairs:
+                score += 0.35
+        self.memo[memo_key] = score
+        return score
+
+
+def candidates(segments, key, settings):
+    pool = universe(key, settings)
+    out = []
+    last = len(segments) - 1
+    for i, seg in enumerate(segments):
+        scored = []
+        for chord in pool:
+            score = local_score(seg, chord, settings, key, last=(i == last))
+            if (i == 0 or i == last) and chord.root == key.tonic and chord.source == "diatonic":
+                score += 0.2  # phrases like to start and end at home
+            scored.append((score, chord))
+        scored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
+        out.append(scored[:CANDIDATES_PER_SLOT])
+    return out
+
+
+def kbest(slots, segments, transition, k):
+    """k best paths through `slots` (lists of (local score, chord)).
+    Returns [(total score, [chord, ...]), ...] best first."""
+    if not slots:
+        return []
+    # Entries are (score, -prev index, -prev rank): on equal scores the better
+    # ranked candidate wins, so results never depend on tie order.
+    history = [[[(local, 1, 1)] for local, _ in slots[0]]]
+    for t in range(1, len(slots)):
+        prev_slot, prev_beams = slots[t - 1], history[t - 1]
+        pedal = segments[t].pedal
+        beams = []
+        for local, chord in slots[t]:
+            options = []
+            for i, (_, prev_chord) in enumerate(prev_slot):
+                step = transition(prev_chord, chord, pedal) + local
+                for rank, beam in enumerate(prev_beams[i]):
+                    options.append((beam[0] + step, -i, -rank))
+            beams.append(heapq.nlargest(k, options))
+        history.append(beams)
+    finals = []
+    for j, beam in enumerate(history[-1]):
+        for rank, entry in enumerate(beam):
+            finals.append((entry[0], -j, -rank))
+    finals = heapq.nlargest(k, finals)
+    paths = []
+    for score, j, rank in finals:
+        j, rank = -j, -rank
+        chords = []
+        for t in range(len(slots) - 1, -1, -1):
+            chords.append(slots[t][j][1])
+            _, j, rank = history[t][j][rank]
+            j, rank = -j, -rank
+        chords.reverse()
+        paths.append((score, chords))
+    return paths
+
+
+VARIATION_ROOT_COST = 0.3  # discourage the roots earlier variations used in a slot
+VARIATION_CHORD_COST = 0.5  # and, more, the exact chords (colours change first)
+
+
+def harmonize(segments, key, settings):
+    """The chord for each segment.
+
+    Variation 0 is the best progression. Variation n re-runs the search after
+    discouraging, slot by slot, what variations 0..n-1 chose: the flexible slots
+    get a genuinely different chord (often a new root, i.e. a reharmonisation),
+    while slots the bass pins down keep their chord.
+    """
+    if not segments:
+        return []
+    slots = candidates(segments, key, settings)
+    transition = _Transitions(key, settings)
+    used_roots = [dict() for _ in slots]
+    used_chords = [dict() for _ in slots]
+    path = None
+    for _ in range(settings.variation + 1):
+        adjusted = []
+        for t, slot in enumerate(slots):
+            rescored = [(score - VARIATION_ROOT_COST * used_roots[t].get(c.root, 0)
+                         - VARIATION_CHORD_COST * used_chords[t].get(c.key, 0), c) for score, c in slot]
+            rescored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
+            adjusted.append(rescored)
+        path = kbest(adjusted, segments, transition, 1)[0][1]
+        for t, chord in enumerate(path):
+            used_roots[t][chord.root] = used_roots[t].get(chord.root, 0) + 1
+            used_chords[t][chord.key] = used_chords[t].get(chord.key, 0) + 1
+    return path
+
+
+# ==================== voicing ====================
+"""Voicings and voice leading.
+
+For each chord, build playable voicings above the bass (an octave of air so the
+low end stays clean), then pick one per chord with dynamic programming so the
+voices move as little as possible between chords and the top note moves in
+small steps, like a keyboard player would.
+"""
+
+
+
+VOICING_MODES = ("Close", "Open", "Drop-2", "Wide", "Rootless")
+KEEP_PER_CHORD = 16
+
+
+# Extra cost for doubling a tone when there are more voices than chord tones.
+DOUBLING_COST = {0: 0.0, 7: 0.05, 3: 0.25, 4: 0.25}
+
+
+def tone_classes(chord, voices, bass_pc, rootless):
+    """Distinct pitch classes for the upper voices, most essential first."""
+    order = list(QUALITIES[chord.quality][2])
+    if rootless and len(order) > 3 and 0 in order:
+        order.remove(0)
+    bass_interval = (bass_pc - chord.root) % 12
+    if bass_interval != 0 and bass_interval in order and len(order) > 2:
+        # The bass already plays this tone (inversion): lowest priority above it.
+        order.remove(bass_interval)
+        order.append(bass_interval)
+    return [(chord.root + iv) % 12 for iv in order[:voices]]
+
+
+def _doublings(chord, tones, voices):
+    """Ways to fill the voices left over: [(pitch classes to double, cost)]."""
+    missing = voices - len(tones)
+    if missing <= 0:
+        return [((), 0.0)]
+    present = [(chord.root + iv) % 12 for iv in (0, 7, 3, 4) if (chord.root + iv) % 12 in tones]
+    present = present or list(tones)
+    options = []
+    for combo in combinations_with_replacement(present, missing):
+        cost = sum(DOUBLING_COST.get((pc - chord.root) % 12, 0.4) for pc in combo)
+        options.append((combo, cost))
+    return options
+
+
+def _with_doubles(notes, pcs):
+    """Every way to add the doubled pitch classes an octave from an existing copy."""
+    shapes = {tuple(notes)}
+    for pc in pcs:
+        grown = set()
+        for shape in shapes:
+            for p in shape:
+                if p % 12 == pc:
+                    for q in (p + 12, p - 12):
+                        if q not in shape:
+                            grown.add(tuple(sorted(shape + (q,))))
+        shapes = grown
+    return shapes
+
+
+def _close_stacks(pcs, low):
+    base = sorted(set(pcs))
+    out = []
+    for r in range(len(base)):
+        seq = base[r:] + base[:r]
+        for shift in (0, 12):
+            first = low + ((seq[0] - low) % 12) + shift
+            notes = [first]
+            for pc in seq[1:]:
+                notes.append(notes[-1] + (((pc - notes[-1]) % 12) or 12))
+            out.append(tuple(notes))
+    return out
+
+
+def _shapes(close, mode):
+    if mode in ("Close", "Rootless"):
+        yield close
+        if mode == "Rootless" and len(close) >= 4:
+            notes = list(close)
+            notes[-2] -= 12
+            yield tuple(sorted(notes))
+    elif mode == "Open":
+        if len(close) >= 3:
+            notes = list(close)
+            notes[1] += 12
+            yield tuple(sorted(notes))
+        yield close
+    elif mode == "Drop-2":
+        notes = list(close)
+        if len(close) >= 4:
+            notes[-2] -= 12
+        elif len(close) >= 3:
+            notes[1] += 12
+        yield tuple(sorted(notes))
+    elif mode == "Wide":
+        notes = [p + 12 if i % 2 else p for i, p in enumerate(close)]
+        yield tuple(sorted(notes))
+        yield close
+
+
+def _static_cost(notes, center):
+    cost = abs(sum(notes) / float(len(notes)) - center) * 0.08
+    for i in range(len(notes)):
+        for j in range(i + 1, len(notes)):
+            if notes[j] - notes[i] == 13:
+                cost += 0.6  # minor ninth clash
+    if len(notes) > 1 and notes[1] - notes[0] <= 2 and notes[0] < 60:
+        cost += 0.4  # muddy cluster at the bottom
+    return cost
+
+
+def voicing_options(chord, voices, mode, bass_pc, low, center):
+    rootless = mode == "Rootless"
+    tones = tone_classes(chord, voices, bass_pc, rootless)
+    doublings = _doublings(chord, tones, voices)
+    high = center + (12 if mode in ("Close", "Rootless") else 19)
+    found = {}
+    fallback = {}
+    for close in _close_stacks(tones, low):
+        for shape in _shapes(close, mode):
+            for pcs, cost in doublings:
+                for full in _with_doubles(shape, pcs):
+                    if len(full) != voices or len(set(full)) != voices:
+                        continue
+                    total = _static_cost(full, center) + cost
+                    if full[0] < low or full[-1] > high:
+                        if full[0] >= low and (full not in fallback or total < fallback[full]):
+                            fallback[full] = total + 1.0
+                        continue
+                    if full not in found or total < found[full]:
+                        found[full] = total
+    found = found or fallback  # extreme register: ignore the ceiling
+    ranked = sorted(found.items(), key=lambda kv: (kv[1], kv[0]))
+    return ranked[:KEEP_PER_CHORD]
+
+
+def _movement(a, b):
+    if len(a) == len(b):
+        return sum(abs(x - y) for x, y in zip(a, b)) / float(len(b))
+    return sum(min(abs(x - y) for x in a) for y in b) / float(len(b))
+
+
+def _top_line(a, b):
+    d = abs(a[-1] - b[-1])
+    if d == 0:
+        return 0.0
+    if d <= 2:
+        return -0.15
+    if d <= 4:
+        return 0.1
+    return 0.1 + 0.15 * (d - 4)
+
+
+def lead(chords, segments, voices=4, mode="Close", center=67):
+    """One voicing (tuple of note numbers, low to high) per chord."""
+    if not chords:
+        return []
+    cache = {}
+    options = []
+    for chord, seg in zip(chords, segments):
+        low = int(max(seg.max_pitch + 5, seg.anchor_pitch + 12, center - 9))
+        cache_key = (chord.key, voices, mode, seg.anchor, low, center)
+        if cache_key not in cache:
+            cache[cache_key] = voicing_options(chord, voices, mode, seg.anchor, low, center)
+        options.append(cache[cache_key])
+    # Dynamic programming over (voicing per chord), minimising movement.
+    costs = [cost for _, cost in options[0]]
+    back = [[-1] * len(options[0])]
+    for t in range(1, len(options)):
+        prev, cur = options[t - 1], options[t]
+        new_costs, pointers = [], []
+        for shape, static in cur:
+            best, arg = None, 0
+            for i, (prev_shape, _) in enumerate(prev):
+                c = costs[i] + _movement(prev_shape, shape) + _top_line(prev_shape, shape)
+                if best is None or c < best:
+                    best, arg = c, i
+            new_costs.append(best + static)
+            pointers.append(arg)
+        costs = new_costs
+        back.append(pointers)
+    j = min(range(len(costs)), key=lambda i: (costs[i], i))
+    result = []
+    for t in range(len(options) - 1, -1, -1):
+        result.append(options[t][j][0])
+        j = back[t][j]
+    result.reverse()
+    return result
+
+
+# ==================== rhythm ====================
+"""How the chords are played: where each chord hits and for how long.
+
+Follow bass is the signature mode: the chords hit exactly when the bass hits,
+so the two parts lock into one groove. Randomness (humanize) comes from a fixed
+seed so FL's live preview shows the same result every time it re-runs.
+"""
+
+RHYTHMS = ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp")
+
+
+class _Rng(object):
+    def __init__(self, seed):
+        self.state = (int(seed) * 2654435761 + 12345) % 2147483647 or 1
+
+    def uniform(self):
+        """-1 .. 1"""
+        self.state = (self.state * 48271) % 2147483647
+        return (self.state / 2147483647.0) * 2.0 - 1.0
+
+
+class Event(object):
+    __slots__ = ("pitch", "time", "length", "velocity", "hit")
+
+    def __init__(self, pitch, time, length, velocity, hit):
+        self.pitch = pitch
+        self.time = int(time)
+        self.length = max(1, int(length))
+        self.velocity = velocity
+        self.hit = hit  # notes of one chord attack share a hit id (FL group)
+
+    def __repr__(self):
+        return "Event(%d @%d +%d)" % (self.pitch, self.time, self.length)
+
+
+def spans(segments):
+    """(start, end) each chord sounds: from its first attack to the next chord's."""
+    out = []
+    for i, seg in enumerate(segments):
+        start = seg.chord_start
+        end = segments[i + 1].chord_start if i + 1 < len(segments) else seg.end
+        out.append((start, max(end, start + 1)))
+    return out
+
+
+def _grid(start, end, step, offset=0.0):
+    t = (int(start // step) * step) + offset
+    while t < start - 1e-6:
+        t += step
+    times = []
+    while t < end - 1e-6:
+        times.append(int(round(t)))
+        t += step
+    return times
+
+
+def hits_for(seg, span, rhythm, timing):
+    """[(time, length)] attacks of one chord."""
+    start, end = span
+    beat = timing.beat
+    if rhythm == "Follow bass":
+        attacks = [(t, l) for t, l in seg.hits if start <= t < end] or [(start, end - start)]
+        out = []
+        for i, (t, l) in enumerate(attacks):
+            nxt = attacks[i + 1][0] if i + 1 < len(attacks) else end
+            out.append((t, max(min(l, nxt - t, end - t), timing.ppq / 8.0)))
+        return out
+    if rhythm == "Stabs":
+        return [(t, beat * 0.5) for t in _grid(start, end, beat)]
+    if rhythm == "Offbeat":
+        return [(t, beat * 0.4) for t in _grid(start, end, beat, beat / 2.0)]
+    if rhythm == "Pulse 1/8":
+        return [(t, beat / 2.0 * 0.85) for t in _grid(start, end, beat / 2.0)]
+    return [(start, end - start)]  # Sustain (Arp is handled separately)
+
+
+def render(segments, chords, voicings, timing, rhythm="Sustain", velocity=0.78, humanize=0.2, seed=0):
+    rng = _Rng(seed + 7919 * len(segments))
+    events = []
+    hit = 0
+    chord_spans = spans(segments)
+    # Sustain: one long chord while the chord (and its voicing) stays the same.
+    if rhythm == "Sustain":
+        merged = []
+        for i, span in enumerate(chord_spans):
+            if merged and chords[i].key == chords[merged[-1][0]].key and voicings[i] == voicings[merged[-1][0]]:
+                merged[-1] = (merged[-1][0], (merged[-1][1][0], span[1]))
+            else:
+                merged.append((i, span))
+    else:
+        merged = list(enumerate(chord_spans))
+    strum = timing.ppq / 48.0 * humanize if rhythm in ("Sustain", "Follow bass") else 0.0
+    for i, span in merged:
+        voicing = voicings[i]
+        if rhythm == "Arp":
+            step = timing.beat / 4.0
+            for n, t in enumerate(_grid(span[0], span[1], step)):
+                pitch = voicing[n % len(voicing)]
+                vel = velocity + (0.05 if timing.metric(t) >= 0.6 else 0.0) + rng.uniform() * 0.12 * humanize
+                events.append(Event(pitch, t, step * 0.95, max(0.05, min(1.0, vel)), hit))
+                hit += 1
+            continue
+        for t, length in hits_for(segments[i], span, rhythm, timing):
+            accent = 0.05 if timing.metric(t) >= 0.75 else 0.0
+            for v, pitch in enumerate(voicing):
+                offset = int(round(v * strum))
+                vel = velocity + accent + rng.uniform() * 0.12 * humanize
+                events.append(Event(pitch, t + offset, max(1, length - offset), max(0.05, min(1.0, vel)), hit))
+            hit += 1
+    return events
+
+
+# ==================== engine ====================
+"""The whole pipeline, independent of FL Studio (so it can be tested anywhere)."""
+
+
+
+class Options(object):
+    """Everything the dialog controls. Plain values with sensible defaults."""
+
+    def __init__(self, **kw):
+        self.harmony = Settings(
+            style=kw.get("style", "EDM / Future Bass"),
+            spice=kw.get("spice", 0.25),
+            mood=kw.get("mood", 0.0),
+            extensions=kw.get("extensions", "auto"),
+            variation=kw.get("variation", 0),
+        )
+        self.key_root = kw.get("key_root")  # 0-11 or None (auto)
+        self.key_mode = kw.get("key_mode") if kw.get("key_mode") in SCALES else None
+        self.change = kw.get("change", "auto") if kw.get("change", "auto") in CHANGE_MODES else "auto"
+        style = STYLES[self.harmony.style]
+        voicing = kw.get("voicing")
+        self.voicing = voicing if voicing in VOICING_MODES else style["voicing"]
+        rhythm = kw.get("rhythm")
+        self.rhythm = rhythm if rhythm in RHYTHMS else style["rhythm"]
+        self.voices = max(3, min(6, int(kw.get("voices", 4))))
+        self.register = max(48, min(84, int(kw.get("register", 67))))
+        self.velocity = max(0.05, min(1.0, float(kw.get("velocity", 0.78))))
+        self.humanize = max(0.0, min(1.0, float(kw.get("humanize", 0.2))))
+
+
+class Result(object):
+    def __init__(self, key, segments, chords, voicings, events, names):
+        self.key = key
+        self.segments = segments
+        self.chords = chords
+        self.voicings = voicings
+        self.events = events
+        self.names = names  # [(time, chord symbol)] at each chord change
+
+    def key_name(self):
+        if self.key is None:
+            return ""
+        return "%s %s" % (pc_name(self.key.tonic, uses_flats(self.key.tonic, self.key.mode)), self.key.mode)
+
+    def summary(self, limit=8):
+        names = [n for _, n in self.names]
+        text = " - ".join(names[:limit]) + (" ..." if len(names) > limit else "")
+        return "Key: %s | %s" % (self.key_name(), text)
+
+
+def run(raw_notes, ppq=96, tsnum=4, tsden=4, options=None, fl_root=None, fl_helper=None):
+    """raw_notes: iterable of (pitch, time, length) in ticks."""
+    options = options or Options()
+    timing = Timing(ppq, tsnum, tsden)
+    bass = reduce_bass(raw_notes)
+    if not bass:
+        return Result(None, [], [], [], [], [])
+    key = resolve(bass, timing.beat, timing.metric, options.key_root, options.key_mode, fl_root, fl_helper)
+    segments = segment(bass, timing, options.change)
+    chords = harmonize(segments, key, options.harmony)
+    voicings = lead(chords, segments, options.voices, options.voicing, options.register)
+    events = render(segments, chords, voicings, timing, options.rhythm, options.velocity,
+                    options.humanize, seed=options.harmony.variation)
+    flats = uses_flats(key.tonic, key.mode)
+    names = []
+    for (start, _), seg, chord in zip(spans(segments), segments, chords):
+        name = chord.name(seg.anchor, flats)
+        if not names or names[-1][1] != name:
+            names.append((start, name))
+    return Result(key, segments, chords, voicings, events, names)
+
+
+# ==================== fl_entry ====================
+"""FL Studio piano roll entry points: createDialog() and apply(form).
+
+FL calls apply() again every time a control changes (live preview) after
+restoring the original notes, so apply() must only depend on the notes it reads
+and the form values. Only the dialog methods FL Studio's own factory scripts
+use (AddInputKnob, AddInputKnobInt, AddInputCombo, AddInputCheckbox,
+GetInputValue) are relied on.
+"""
+
+
+
+TITLE = "R9 Bass to Chords"
+KEY_NAMES = ["Auto", "C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B"]
+SCALE_NAMES = ["Auto", "Major", "Minor", "Dorian", "Mixolydian", "Phrygian", "Harmonic minor", "Lydian"]
+CHANGE_NAMES = ["Auto", "Every note", "Every beat", "Every 2 beats", "Every bar", "Every 2 bars"]
+CHANGE_VALUES = ["auto", "note", "beat", "2beats", "bar", "2bars"]
+EXTENSION_NAMES = ["Auto (style)", "Triads", "7ths", "9ths"]
+EXTENSION_VALUES = ["auto", "triads", "7ths", "9ths"]
+OUTPUT_NAMES = ["Add chords (chords selected)", "Replace bass with chords", "Add chords (all selected)"]
+COLOR_NAMES = [str(i) for i in range(1, 17)]
+DEFAULT_CHORD_COLOR = 5
+DESCRIPTION = (
+    "Writes chords from your bassline. Select the bass notes (or nothing = whole pattern). "
+    "Chords land in the chosen color and are selected: Ctrl+X, open your pad/keys channel, Ctrl+V. "
+    "Notes in the chord color are treated as earlier chords and replaced. 60 = C5."
+)
+
+
+def _call(obj, names, *args):
+    for name in names:
+        method = getattr(obj, name, None)
+        if method is not None:
+            return method(*args)
+    return None
+
+
+def createDialog():
+    form = flp.ScriptDialog(TITLE, DESCRIPTION)
+    form.AddInputCombo("Style", STYLE_NAMES, DEFAULT_STYLE,
+                       "Harmony rules: favourite progressions, chord colours, default rhythm and voicing")
+    form.AddInputCombo("Key", KEY_NAMES, 0, "Auto = the piano roll's scale if set, else detected from the bass")
+    form.AddInputCombo("Scale", SCALE_NAMES, 0, "Auto = from FL's scale or detected")
+    form.AddInputCombo("Chord change", CHANGE_NAMES, 0, "How often the chord may change (Auto follows the bass)")
+    form.AddInputKnob("Spice", 0.25, 0.0, 1.0, "0 = safe in-key chords; up = borrowed, secondary dominants, jazz subs")
+    form.AddInputKnob("Mood", 0.0, -1.0, 1.0, "Dark (minor colours) to bright (major colours)")
+    form.AddInputKnobInt("Variation", 0, 0, 9, "0 = best progression; 1-9 = the next best alternatives")
+    form.AddInputCombo("Voicing", ["Style default"] + list(VOICING_MODES), 0, "Close, Open, Drop-2, Wide (big EDM pads), Rootless (jazz/neo-soul)")
+    form.AddInputCombo("Extensions", EXTENSION_NAMES, 0, "Triads, 7ths or 9ths (Auto = the style's taste)")
+    form.AddInputKnobInt("Voices", 4, 3, 6, "Notes per chord above the bass")
+    form.AddInputKnobInt("Register", 67, 52, 80, "Centre note of the chords (60 = C5)")
+    form.AddInputCombo("Rhythm", ["Style default"] + list(RHYTHMS), 0, "Follow bass = chords hit with the bass")
+    form.AddInputKnob("Velocity", 0.78, 0.05, 1.0)
+    form.AddInputKnob("Humanize", 0.2, 0.0, 1.0, "Small velocity and strum variations (same every run)")
+    form.AddInputCombo("Output", OUTPUT_NAMES, 0, "Replace: use after pasting the bass into the chord instrument")
+    form.AddInputCheckbox("Chord names", True, "Write chord symbols as piano roll markers")
+    form.AddInputCombo("Chord color", COLOR_NAMES, DEFAULT_CHORD_COLOR, "Color group of the generated chords")
+    return form
+
+
+def _value(form, name, default):
+    try:
+        value = form.GetInputValue(name)
+    except Exception:
+        return default
+    return default if value is None else value
+
+
+def _index(form, name, size, default=0):
+    try:
+        i = int(round(float(_value(form, name, default))))
+    except (TypeError, ValueError):
+        return default
+    return i if 0 <= i < size else default
+
+
+def read_options(form):
+    style = STYLE_NAMES[_index(form, "Style", len(STYLE_NAMES), DEFAULT_STYLE)]
+    key = _index(form, "Key", len(KEY_NAMES))
+    scale = _index(form, "Scale", len(SCALE_NAMES))
+    voicing = _index(form, "Voicing", len(VOICING_MODES) + 1)
+    rhythm = _index(form, "Rhythm", len(RHYTHMS) + 1)
+    return Options(
+        style=style,
+        key_root=None if key == 0 else key - 1,
+        key_mode=None if scale == 0 else SCALE_NAMES[scale].lower(),
+        change=CHANGE_VALUES[_index(form, "Chord change", len(CHANGE_VALUES))],
+        spice=float(_value(form, "Spice", 0.25)),
+        mood=float(_value(form, "Mood", 0.0)),
+        variation=_index(form, "Variation", 10),
+        voicing=None if voicing == 0 else VOICING_MODES[voicing - 1],
+        extensions=EXTENSION_VALUES[_index(form, "Extensions", len(EXTENSION_VALUES))],
+        voices=_index(form, "Voices", 7, 4),
+        register=_index(form, "Register", 128, 67),
+        rhythm=None if rhythm == 0 else RHYTHMS[rhythm - 1],
+        velocity=float(_value(form, "Velocity", 0.78)),
+        humanize=float(_value(form, "Humanize", 0.2)),
+    )
+
+
+def _write_markers(score, names, first, last):
+    """Chord symbols as markers; earlier chord markers in the range are replaced
+    (user markers such as "Chorus" are never touched)."""
+    for i in range(score.markerCount - 1, -1, -1):
+        marker = score.getMarker(i)
+        if first - 1 <= marker.time <= last and is_chord_name(marker.name):
+            score.deleteMarker(i)
+    for time, name in names:
+        marker = flp.Marker()
+        marker.time = int(time)
+        marker.name = name
+        score.addMarker(marker)
+
+
+def apply(form):
+    score = flp.score
+    options = read_options(form)
+    output = _index(form, "Output", len(OUTPUT_NAMES))
+    color = _index(form, "Chord color", 16, DEFAULT_CHORD_COLOR)
+    markers = bool(_value(form, "Chord names", True))
+
+    notes = [score.getNote(i) for i in range(score.noteCount)]
+    bass_notes = [(i, n) for i, n in enumerate(notes) if n.color != color]
+    old_chords = [i for i, n in enumerate(notes) if n.color == color]
+    if not bass_notes:
+        _call(form, ("setText", "SetText"), "No bass notes found. Draw or select a bassline first.")
+        return
+
+    result = run([(n.number, n.time, n.length) for _, n in bass_notes],
+                 ppq=score.PPQ, tsnum=getattr(score, "tsnum", 4), tsden=getattr(score, "tsden", 4),
+                 options=options,
+                 fl_root=getattr(score, "snap_root_note", None),
+                 fl_helper=getattr(score, "snap_scale_helper", None))
+    if not result.events:
+        return
+
+    first = min(n.time for _, n in bass_notes)
+    last = max(n.time + n.length for _, n in bass_notes)
+
+    # Remove what this run replaces (indices shift, so delete from the end).
+    doomed = set(old_chords)
+    if output == 1:
+        doomed.update(i for i, _ in bass_notes)
+    for i in sorted(doomed, reverse=True):
+        score.deleteNote(i)
+    if output != 1:
+        for i in range(score.noteCount):
+            score.getNote(i).selected = output == 2
+
+    group_of = {}
+    grouping = True
+    for event in result.events:
+        note = flp.Note()
+        note.number = int(event.pitch)
+        note.time = int(event.time)
+        note.length = int(event.length)
+        note.velocity = float(event.velocity)
+        note.color = color
+        note.selected = True
+        if grouping and options.rhythm != "Arp":
+            try:  # one group per chord attack: click one note, move the chord
+                if event.hit not in group_of:
+                    group_of[event.hit] = score.getNextFreeGroupIndex()
+                note.group = group_of[event.hit]
+            except Exception:
+                grouping = False
+        score.addNote(note)
+
+    if markers:
+        try:
+            _write_markers(score, result.names, first, last)
+        except Exception:
+            pass  # markers are a bonus; the chords are already written
+
+    _call(form, ("setText", "SetText"), result.summary())

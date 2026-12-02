@@ -12,6 +12,7 @@ mod preview_cache;
 mod playback_issue;
 mod presets;
 mod remote;
+mod chords;
 mod stems;
 use samplevault_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
@@ -707,6 +708,16 @@ fn main() {
             stems::stems_export,
             stems::stems_delete,
             stems::start_stem_drag,
+            chords::chords_daws,
+            chords::chords_open_in_daw,
+            chords::chords_write_midi,
+            chords::chords_pick_midi,
+            chords::chords_read_midi,
+            chords::chords_save_midi,
+            chords::chords_reveal,
+            chords::start_chords_drag,
+            chords::chords_fl_script,
+            chords::chords_install_fl_script,
             stems::stem_player_load,
             stems::stem_player_control,
             stems::stem_player_track,

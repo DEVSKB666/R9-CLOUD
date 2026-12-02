@@ -62,6 +62,16 @@
     "allow-stem-player-load",
     "allow-stem-player-control",
     "allow-stem-player-track",
-    "allow-stem-player-status"
+    "allow-stem-player-status",
+    "allow-chords-daws",
+    "allow-chords-open-in-daw",
+    "allow-chords-write-midi",
+    "allow-chords-pick-midi",
+    "allow-chords-read-midi",
+    "allow-chords-save-midi",
+    "allow-chords-reveal",
+    "allow-start-chords-drag",
+    "allow-chords-fl-script",
+    "allow-chords-install-fl-script"
   ]
 }

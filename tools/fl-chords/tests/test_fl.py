@@ -92,6 +92,16 @@ class Dialog(unittest.TestCase):
 
 
 class Bundle(unittest.TestCase):
+    def test_app_embeds_the_current_script(self):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import build
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(build.build(os.path.join(tmp, "fresh.pyscript")), encoding="utf-8") as f:
+                fresh = f.read()
+        with open(build.APP_COPY, encoding="utf-8") as f:
+            embedded = f.read()
+        self.assertEqual(embedded, fresh, "run python3 tools/fl-chords/build.py to update the app's copy")
+
     def test_built_script_runs_in_fl_shape(self):
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         import build
