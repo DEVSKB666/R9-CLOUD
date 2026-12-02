@@ -428,7 +428,12 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
         }
     }
     tokio::time::sleep(Duration::from_millis(if bring_fl_forward { 450 } else { 120 })).await;
-    keys::press_rerun()?;
+    keys::press_rerun(false)?;
+    if keys::SECOND_TRY && !fl_saw_change(app, before).await {
+        // FL did not react: try the other way macOS may spell Ctrl+Alt+Y.
+        tracing::info!("Cmd+Option+Y did nothing in FL, trying Control+Option+Y");
+        keys::press_rerun(true)?;
+    }
     if let Some(reply) = wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(8)).await {
         return Ok(reply);
     }
@@ -440,9 +445,23 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
     bail!("{}", explain_timeout(trace.as_ref()))
 }
 
+/// Whether FL reported a change (or already finished) shortly after the key press.
+async fn fl_saw_change(app: &tauri::AppHandle, before: usize) -> bool {
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    if wait_reply(KIND_RUN_REPLY, before, Duration::ZERO).await.is_some() {
+        return true;
+    }
+    let asked = reply_count();
+    if send(app, KIND_TRACE, &json!({})).is_err() {
+        return false;
+    }
+    let Some(trace) = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(800)).await else { return false };
+    trace["trace"].as_array().is_some_and(|lines| lines.iter().any(|l| l.as_str().is_some_and(|l| l.contains("FL changed") || l.contains("start:"))))
+}
+
 /// Why no chords arrived, from the Link script's trace (None: it did not answer).
 pub fn explain_timeout(trace: Option<&Value>) -> String {
-    let rerun = if cfg!(target_os = "macos") { "Cmd+Option+Y" } else { "Ctrl+Alt+Y" };
+    let rerun = if cfg!(target_os = "macos") { "Cmd+Option+Y and Control+Option+Y" } else { "Ctrl+Alt+Y" };
     let Some(trace) = trace else {
         return "FL Studio did not answer: it is still running the old R9 Chords Link script. Quit FL Studio completely and open it again, then press the key.".into();
     };
@@ -561,20 +580,42 @@ mod keys {
         unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) }
     }
 
-    /// FL Studio's Ctrl+Alt+Y is Cmd+Option+Y on macOS.
-    pub fn press_rerun() -> anyhow::Result<()> {
+    /// FL's "Run last script again" is stored as Ctrl+Alt+Y. On macOS FL may
+    /// read it as Cmd+Option+Y (`second` = false) or Control+Option+Y (true).
+    /// The modifiers are pressed as real keys: FL checks the keyboard state,
+    /// not only the flags on the Y event.
+    pub fn press_rerun(second: bool) -> anyhow::Result<()> {
         const KEY_Y: u16 = 16; // kVK_ANSI_Y
+        const KEY_COMMAND: u16 = 55;
+        const KEY_OPTION: u16 = 58;
+        const KEY_CONTROL: u16 = 59;
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|_| anyhow::anyhow!("Could not create a keyboard event source"))?;
-        let flags = CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagAlternate;
-        for down in [true, false] {
-            let event = CGEvent::new_keyboard_event(source.clone(), KEY_Y, down)
+        let (first_key, first_flag) = if second {
+            (KEY_CONTROL, CGEventFlags::CGEventFlagControl)
+        } else {
+            (KEY_COMMAND, CGEventFlags::CGEventFlagCommand)
+        };
+        let both = first_flag | CGEventFlags::CGEventFlagAlternate;
+        let post = |key: u16, down: bool, flags: CGEventFlags| -> anyhow::Result<()> {
+            let event = CGEvent::new_keyboard_event(source.clone(), key, down)
                 .map_err(|_| anyhow::anyhow!("Could not create a key press"))?;
             event.set_flags(flags);
             event.post(CGEventTapLocation::HID);
-        }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            Ok(())
+        };
+        post(first_key, true, first_flag)?;
+        post(KEY_OPTION, true, both)?;
+        post(KEY_Y, true, both)?;
+        post(KEY_Y, false, both)?;
+        post(KEY_OPTION, false, first_flag)?;
+        post(first_key, false, CGEventFlags::CGEventFlagNull)?;
         Ok(())
     }
+
+    /// Whether there is another key combination to try.
+    pub const SECOND_TRY: bool = true;
 }
 
 #[cfg(target_os = "windows")]
@@ -596,8 +637,10 @@ mod keys {
         }
     }
 
+    pub const SECOND_TRY: bool = false;
+
     /// FL Studio's "Run last script again": Ctrl+Alt+Y.
-    pub fn press_rerun() -> anyhow::Result<()> {
+    pub fn press_rerun(_second: bool) -> anyhow::Result<()> {
         let y = b'Y' as u16;
         let inputs = [
             key(VK_CONTROL, false),
@@ -618,7 +661,8 @@ mod keys {
     pub fn trusted(_prompt: bool) -> bool {
         false
     }
-    pub fn press_rerun() -> anyhow::Result<()> {
+    pub const SECOND_TRY: bool = false;
+    pub fn press_rerun(_second: bool) -> anyhow::Result<()> {
         anyhow::bail!("Not supported on this system")
     }
 }
