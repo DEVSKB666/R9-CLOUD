@@ -78,6 +78,8 @@
     "allow-fl-link-run",
     "allow-chords-link-settings",
     "allow-chords-save-link-settings",
-    "allow-fl-link-install"
+    "allow-fl-link-install",
+    "allow-fl-link-allow-keys",
+    "allow-fl-link-pause-shortcut"
   ]
 }

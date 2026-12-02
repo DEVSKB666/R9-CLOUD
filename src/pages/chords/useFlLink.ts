@@ -7,10 +7,11 @@ import type { OptionInput } from "../../lib/chords/engine";
 /** What FL's "R9 Chords Link" MIDI script reported about this FL version. */
 export interface FlCapabilities {
   api?: number;
-  ilmcp?: boolean;
-  runPRScript?: boolean;
-  functions?: string[];
-  runner?: string | null;
+  /** "cut-paste" = the current Link script; anything else = an older one still loaded. */
+  mode?: string;
+  /** FL's channel names (for picking the chords instrument). */
+  channels?: string[];
+  pattern?: string;
 }
 
 export interface LinkStatus {
@@ -23,6 +24,9 @@ export interface LinkStatus {
   shortcutError: string | null;
   scriptInstalled: boolean;
   scriptUpToDate: boolean;
+  canPressKeys: boolean;
+  chordChannel: string;
+  newPattern: boolean;
 }
 
 export interface RunResult {
@@ -33,11 +37,14 @@ export interface RunResult {
   chords?: string[];
   key?: string;
   needs_channel?: boolean;
+  channel?: string;
 }
 
 interface LinkSettings {
   shortcut: string;
   options: Record<string, unknown>;
+  chordChannel: string;
+  newPattern: boolean;
 }
 
 /** The page's options in the FL script's names. */
@@ -115,7 +122,7 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
 
   const describe = useCallback((result: RunResult) => {
     if (result.ok) {
-      notify(`${t("Chords written to")} ${result.pattern_name ?? ""}: ${(result.chords ?? []).join(" – ")}`);
+      notify(`${t("Chords written to")} ${result.pattern_name ?? ""}${result.channel ? ` (${result.channel})` : ""}: ${(result.chords ?? []).join(" – ")}`);
     } else {
       notify(result.message ?? t("FL Studio could not write the chords."), true);
     }
@@ -151,23 +158,78 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     if (key === saved.current) return;
     const timer = window.setTimeout(() => {
       saved.current = key;
-      void call<LinkStatus>("chords_save_link_settings", { settings: { shortcut: status.shortcut, options: scriptOptions } satisfies LinkSettings })
+      void call<LinkStatus>("chords_save_link_settings", {
+        settings: { shortcut: status.shortcut, options: scriptOptions, chordChannel: status.chordChannel, newPattern: status.newPattern } satisfies LinkSettings,
+      })
         .then(setStatus)
         .catch(() => {});
     }, 500);
     return () => window.clearTimeout(timer);
   }, [options, status]);
 
+  const save = useCallback(
+    async (patch: Partial<LinkSettings>) => {
+      const settings: LinkSettings = {
+        shortcut: status?.shortcut ?? "",
+        options: toScriptOptions(options),
+        chordChannel: status?.chordChannel ?? "",
+        newPattern: status?.newPattern ?? true,
+        ...patch,
+      };
+      const next = await call<LinkStatus>("chords_save_link_settings", { settings });
+      setStatus(next);
+      return next;
+    },
+    [options, status],
+  );
+
+  const setChordChannel = useCallback(
+    async (chordChannel: string) => {
+      try {
+        await save({ chordChannel });
+      } catch (e) {
+        notify(errorMessage(e), true);
+      }
+    },
+    [notify, save],
+  );
+
+  const setNewPattern = useCallback(
+    async (newPattern: boolean) => {
+      try {
+        await save({ newPattern });
+      } catch (e) {
+        notify(errorMessage(e), true);
+      }
+    },
+    [notify, save],
+  );
+
+  /** While recording a new shortcut the current one must not fire. */
+  const pauseShortcut = useCallback(async (paused: boolean) => {
+    if (isTauri()) await call("fl_link_pause_shortcut", { paused }).catch(() => {});
+  }, []);
+
+  const allowKeys = useCallback(async () => {
+    try {
+      const allowed = await call<boolean>("fl_link_allow_keys");
+      if (!allowed) notify(t("Turn on R9-CLOUD in System Settings > Privacy & Security > Accessibility."));
+      void refresh();
+    } catch (e) {
+      notify(errorMessage(e), true);
+    }
+  }, [notify, refresh]);
+
   const setShortcut = useCallback(
     async (shortcut: string) => {
       try {
-        setStatus(await call<LinkStatus>("chords_save_link_settings", { settings: { shortcut, options: toScriptOptions(options) } }));
+        await save({ shortcut });
         notify(shortcut ? `${t("Shortcut set")}: ${shortcutLabel(shortcut)}` : t("Shortcut removed"));
       } catch (e) {
         notify(errorMessage(e), true);
       }
     },
-    [notify, options],
+    [notify, save],
   );
 
   const install = useCallback(async () => {
@@ -204,5 +266,5 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     }
   }, [describe, notify, refresh]);
 
-  return { status, busy, refresh, setShortcut, install, ping, run };
+  return { status, busy, refresh, setShortcut, setChordChannel, setNewPattern, pauseShortcut, allowKeys, install, ping, run };
 }

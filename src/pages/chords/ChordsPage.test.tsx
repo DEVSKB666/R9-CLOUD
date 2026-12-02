@@ -34,8 +34,11 @@ const LINK = {
   shortcutError: null,
   scriptInstalled: true,
   scriptUpToDate: true,
+  canPressKeys: true,
+  chordChannel: "",
+  newPattern: true,
 };
-const CONNECTED = { ...LINK, fl: { api: 40, ilmcp: true, runPRScript: true, functions: ["runPRScript"] }, seenAgo: 1 };
+const CONNECTED = { ...LINK, fl: { api: 44, mode: "cut-paste", channels: ["Bass", "Kick", "Serum Pad"] }, seenAgo: 1 };
 const NOT_INSTALLED = { flFound: true, installed: false, upToDate: false, path: "/Docs/R9 Bass to Chords.pyscript" };
 
 function backend(overrides: Record<string, unknown> = {}) {
@@ -47,8 +50,15 @@ function backend(overrides: Record<string, unknown> = {}) {
     chords_open_in_daw: null,
     fl_link_status: LINK,
     fl_link_ping: CONNECTED,
-    chords_save_link_settings: (args: { settings: { shortcut: string } }) => ({ ...LINK, shortcut: args.settings.shortcut }),
-    fl_link_run: { ok: true, pattern: 2, pattern_name: "Bass Chords", chords: ["Am", "F", "C", "G"] },
+    chords_save_link_settings: (args: { settings: { shortcut: string; chordChannel: string; newPattern: boolean } }) => ({
+      ...CONNECTED,
+      shortcut: args.settings.shortcut,
+      chordChannel: args.settings.chordChannel,
+      newPattern: args.settings.newPattern,
+    }),
+    fl_link_pause_shortcut: null,
+    fl_link_run: { ok: true, pattern: 2, pattern_name: "Bass Chords", channel: "Serum Pad", chords: ["Am", "F", "C", "G"] },
+    fl_link_allow_keys: true,
     fl_link_install: LINK,
     ...overrides,
   };
@@ -112,26 +122,44 @@ describe("Chords from bass page", () => {
   it("connects to FL Studio by itself and writes chords into the next pattern", async () => {
     render(<ChordsPage notify={notify} />);
     await screen.findByText(t("Connected to FL Studio"));
-    expect(screen.getByText(t("Ready. In FL Studio, open your bass pattern and press"), { exact: false })).toBeTruthy();
+    expect(screen.getByText(t("First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern."))).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: t("Write chords in FL now") }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("fl_link_run"));
     await waitFor(() => expect(notify.mock.calls.at(-1)?.[0]).toContain("Bass Chords"));
   });
 
-  it("records a new shortcut", async () => {
+  it("pauses the current shortcut while recording and saves the new one", async () => {
     render(<ChordsPage notify={notify} />);
-    const recorder = await screen.findByRole("button", { name: t("Change the shortcut") });
-    await userEvent.click(recorder);
-    await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
+    await userEvent.click(await screen.findByRole("button", { name: t("Change the shortcut") }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("fl_link_pause_shortcut", { paused: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "˚", code: "KeyK", altKey: true }));
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("chords_save_link_settings", expect.objectContaining({ settings: expect.objectContaining({ shortcut: "CommandOrControl+Alt+J" }) })),
+      expect(call).toHaveBeenCalledWith("chords_save_link_settings", expect.objectContaining({ settings: expect.objectContaining({ shortcut: "Alt+K" }) })),
     );
   });
 
-  it("says plainly when this FL version cannot run the link", async () => {
-    backend({ fl_link_ping: { ...CONNECTED, fl: { api: 30, ilmcp: false, functions: [] } } });
+  it("switches between a new pattern every press and overwriting", async () => {
     render(<ChordsPage notify={notify} />);
-    await screen.findByText(/R9 Bass to Chords/, { selector: ".link-warn" });
+    await screen.findByText(t("Connected to FL Studio"));
+    await userEvent.click(screen.getByRole("switch", { name: t("New pattern every press") }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("chords_save_link_settings", expect.objectContaining({ settings: expect.objectContaining({ newPattern: false }) })),
+    );
+  });
+
+  it("picks the chords instrument from FL's channels", async () => {
+    render(<ChordsPage notify={notify} />);
+    await screen.findByText(t("Connected to FL Studio"));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: new RegExp(t("Chords instrument")) }), "Serum Pad");
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("chords_save_link_settings", expect.objectContaining({ settings: expect.objectContaining({ chordChannel: "Serum Pad" }) })),
+    );
+  });
+
+  it("asks to restart FL when the previous Link script is still loaded", async () => {
+    backend({ fl_link_ping: { ...CONNECTED, fl: { api: 44, ilmcp: false, functions: [] } } });
+    render(<ChordsPage notify={notify} />);
+    await screen.findByText(t("FL Studio still runs the previous Link script. Restart FL Studio once to load the new one."), { exact: false });
     expect((screen.getByRole("button", { name: t("Write chords in FL now") }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -350,6 +350,10 @@ pub async fn chords_daws(app: tauri::AppHandle, state: tauri::State<'_, State>) 
     .await
 }
 
+pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    DAWS.iter().find(|d| d.id == "fl-studio").and_then(|daw| locate(daw, app))
+}
+
 fn find_daw(app: &tauri::AppHandle, id: &str) -> Result<(&'static KnownDaw, PathBuf)> {
     let daw = DAWS.iter().find(|d| d.id == id).context("Unknown DAW")?;
     let path = locate(daw, app).with_context(|| format!("{} is not installed", daw.name))?;
@@ -566,7 +570,7 @@ pub struct FlScript {
     path: Option<String>,
 }
 
-fn fl_scripts_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+pub(crate) fn fl_scripts_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     // Documents may live elsewhere (e.g. OneDrive on Windows): ask the system.
     let documents = app.path().document_dir().ok()?;
     Some(documents.join("Image-Line").join("FL Studio").join("Settings").join("Piano roll scripts"))

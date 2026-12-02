@@ -1215,5 +1215,18 @@
   "Still nothing: in FL Studio, Options > MIDI settings, select the \"R9 Chords\" input and set Controller type to \"R9 Chords Link\".": "ถ้ายังไม่ได้: ใน FL Studio ไปที่ Options > MIDI settings เลือก input \"R9 Chords\" แล้วตั้ง Controller type เป็น \"R9 Chords Link\"",
   "Reinstall": "ติดตั้งใหม่",
   "Install": "ติดตั้ง",
-  "Installed for you": "ติดตั้งให้อัตโนมัติแล้ว"
+  "Installed for you": "ติดตั้งให้อัตโนมัติแล้ว",
+  "One key: chords from the bass pattern go into the next pattern": "กดคีย์เดียว คอร์ดจาก Pattern เบสไปอยู่ Pattern ถัดไป",
+  "First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern.": "ครั้งแรกครั้งเดียว: ใน piano roll ของเบส เลือก Tools > Scripts > R9 Chords to Next Pattern",
+  "After that, play your bass and press": "หลังจากนั้น เดินเบสเสร็จแล้วกด",
+  "(or FL's own": "(หรือคีย์ของ FL เอง",
+  ").": ")",
+  "Chords instrument": "เครื่องดนตรีของคอร์ด",
+  "Auto (a pad/keys channel, else the one after the bass)": "อัตโนมัติ (channel ที่ชื่อเหมือน pad/keys หรือ channel ถัดจากเบส)",
+  "Allow R9 to press the key in FL": "อนุญาตให้ R9 กดคีย์ใน FL",
+  "FL Studio still runs the previous Link script. Restart FL Studio once to load the new one.": "FL Studio ยังใช้ Link script ตัวเก่าอยู่ ให้ปิดแล้วเปิด FL Studio ใหม่ 1 ครั้ง",
+  "Turn on R9-CLOUD in System Settings > Privacy & Security > Accessibility.": "เปิดสิทธิ์ให้ R9-CLOUD ที่ ตั้งค่าระบบ > ความเป็นส่วนตัวและความปลอดภัย > การช่วยการเข้าถึง",
+  "New pattern every press": "สร้าง Pattern ใหม่ทุกครั้งที่กด",
+  "Bass Chords, Bass Chords 2, Bass Chords 3…": "Bass Chords, Bass Chords 2, Bass Chords 3…",
+  "Off: each press replaces the chords in Bass Chords.": "ปิดอยู่: กดแต่ละครั้งจะเขียนทับคอร์ดใน Bass Chords"
 }

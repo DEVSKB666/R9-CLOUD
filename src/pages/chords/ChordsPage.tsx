@@ -455,6 +455,10 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
             onPing={() => void link.ping()}
             onInstall={() => void link.install()}
             onShortcut={(accelerator) => void link.setShortcut(accelerator)}
+            onChordChannel={(name) => void link.setChordChannel(name)}
+            onAllowKeys={() => void link.allowKeys()}
+            onNewPattern={(on) => void link.setNewPattern(on)}
+            onPauseShortcut={link.pauseShortcut}
           />
         )}
       </Step>
