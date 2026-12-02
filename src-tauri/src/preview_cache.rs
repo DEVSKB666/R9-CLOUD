@@ -32,6 +32,22 @@ pub fn has_preview(state: &State, id: &str) -> bool {
     cached(state, id).is_some() || known_meta(state, id).is_some()
 }
 
+/// One sound's preview descriptor from the lookup endpoint, remembered like
+/// [`lookup`] does. None when it has no preview or the request fails.
+async fn lookup_one(state: &State, id: &str) -> Option<serde_json::Value> {
+    let response = crate::remote::request(state, "POST", "/v1/previews/lookup", Some(serde_json::json!({"ids": [id]})))
+        .await
+        .ok()?;
+    let preview = response["previews"].get(id).filter(|p| p.is_object())?.clone();
+    let url = url::Url::parse(preview["url"].as_str()?).ok()?;
+    if !valid_url(&url) {
+        return None;
+    }
+    let stored = serde_json::json!({"at": unix_now(), "preview": preview}).to_string();
+    let _ = state.library.set_value(&format!("{META_PREFIX}{id}"), &stored);
+    Some(preview)
+}
+
 fn forget_meta(state: &State, id: &str) {
     let _ = state.library.delete_value(&format!("{META_PREFIX}{id}"));
 }
@@ -164,7 +180,11 @@ async fn download(state: &State, id: &str) -> Result<Option<(PathBuf, Entry)>> {
     // Hover prefetch: use the descriptor already looked up for the rows on screen;
     // a playback grant per hover counted against the server's per-user limit
     // (60/min) and fast scrolling made real plays fail with 429.
-    let preview = match known_meta(state, id) {
+    let known = match known_meta(state, id) {
+        Some(preview) => Some(preview),
+        None => lookup_one(state, id).await,
+    };
+    let preview = match known {
         Some(preview) => preview,
         None => {
             let grant = crate::listen_source::playback_grant(state, id).await?;
@@ -245,10 +265,22 @@ pub enum Streamed {
 /// connection), decode progressively, start the player as soon as the first quarter
 /// second is ready, then grow the buffer. The finished file lands in the disk cache.
 pub async fn stream_and_play(state: &State, id: &str, sink: std::sync::Arc<dyn Sink>) -> Result<Streamed> {
+    stream_preview(state, id, sink, true).await
+}
+
+/// `use_lookup: false` after a stale descriptor: go straight to a fresh grant.
+async fn stream_preview(state: &State, id: &str, sink: std::sync::Arc<dyn Sink>, use_lookup: bool) -> Result<Streamed> {
     use samplevault_library::progressive::{decode_progressive, Growing, Progress};
     let started = std::time::Instant::now();
     // Looked up ahead of time → no API round trip on the click.
-    let known = known_meta(state, id);
+    // Not looked up yet (clicked before the page's lookup finished, or played from a
+    // list that never ran one): the lookup endpoint is a database read, a grant also
+    // verifies the original source and can take seconds.
+    let known = match known_meta(state, id) {
+        Some(preview) => Some(preview),
+        None if use_lookup => lookup_one(state, id).await,
+        None => None,
+    };
     let from_lookup = known.is_some();
     let preview = match known {
         Some(preview) => preview,
@@ -277,7 +309,7 @@ pub async fn stream_and_play(state: &State, id: &str, sink: std::sync::Arc<dyn S
     if from_lookup && response.status().is_client_error() {
         // Stale descriptor (sound re-derived): forget it and use a fresh grant.
         forget_meta(state, id);
-        return Box::pin(stream_and_play(state, id, sink)).await;
+        return Box::pin(stream_preview(state, id, sink, false)).await;
     }
     let mut response = response.error_for_status()?;
     let ttfb_ms = started.elapsed().as_millis();
