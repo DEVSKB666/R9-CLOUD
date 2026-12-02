@@ -38,6 +38,7 @@ import transport
 import ui
 
 KIND_HELLO, KIND_HELLO_REPLY, KIND_RUN_REPLY, KIND_FOCUS = 0x01, 0x02, 0x11, 0x12
+KIND_TRACE, KIND_TRACE_REPLY = 0x14, 0x15
 SUFFIX = " Chords"
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
 REQUEST = os.path.join(LINK_DIR, "request.json")
@@ -46,6 +47,12 @@ STATE = {"job": None, "checked": 0.0, "armed_until": 0.0, "changed": None,
          # Sent by R9-CLOUD with each key press (scripts in FL may not read files).
          "chord_channel": None, "new_pattern": True}
 ARM_SECONDS = 6.0
+TRACE = []  # what happened since the last key press, for R9-CLOUD to explain failures
+
+
+def note(text):
+    TRACE.append("%.2f %s" % (time.time() % 1000, text))
+    del TRACE[:-40]
 
 
 # ---------------------------------------------------------------- SysEx
@@ -157,6 +164,7 @@ def start(request):
     if target_channel is None:
         finish(False, "Add an instrument channel for the chords (any plugin), then run again", needs_channel=True)
         return
+    note("start: pattern %r, bass channel %d -> channel %d" % (bass_name, bass_channel, target_channel))
     STATE["job"] = {"step": "cut", "since": time.time(), "bass_pattern": bass_pattern, "bass_name": bass_name,
                     "bass_channel": bass_channel, "channel": target_channel, "request": request}
 
@@ -171,6 +179,7 @@ def finish(ok, message="", **extra):
             focus_piano_roll()
         except Exception:
             pass
+    note("finish ok=%s %s" % (ok, message))
     reply = {"ok": ok, "message": message}
     reply.update(extra)
     send(KIND_RUN_REPLY, reply)
@@ -181,6 +190,7 @@ def step():
     job = STATE["job"]
     if job is None:
         return
+    note("step " + job["step"])
     if job["step"] == "cut":
         focus_piano_roll()
         press(midi.FPT_Cut)
@@ -223,10 +233,15 @@ def OnSysEx(event):
     event.handled = True
     if kind == KIND_HELLO:
         send(KIND_HELLO_REPLY, hello())
+    elif kind == KIND_TRACE:
+        send(KIND_TRACE_REPLY, {"mode": "cut-paste", "trace": TRACE[-40:], "armed": time.time() < STATE["armed_until"],
+                                "job": (STATE["job"] or {}).get("step")})
     elif kind == KIND_FOCUS:
         # R9-CLOUD is about to press FL's "Run last script again": give the piano
         # roll the keyboard, and expect the chords to appear (the piano roll
         # script cannot write files to tell us, but FL reports the change).
+        del TRACE[:]
+        note("key press from R9-CLOUD %s" % (payload,))
         focus_piano_roll()
         payload = payload or {}
         if "chord_channel" in payload:
@@ -238,6 +253,8 @@ def OnSysEx(event):
 
 
 def OnRefresh(flags):
+    if time.time() < STATE["armed_until"]:
+        note("FL changed flags=%d" % flags)
     if STATE["job"] is None and time.time() < STATE["armed_until"] and flags & midi.HW_Dirty_Patterns:
         STATE["changed"] = time.time()
 

@@ -43,6 +43,8 @@ pub const KIND_HELLO: u8 = 0x01;
 pub const KIND_HELLO_REPLY: u8 = 0x02;
 pub const KIND_RUN_REPLY: u8 = 0x11;
 pub const KIND_FOCUS: u8 = 0x12;
+pub const KIND_TRACE: u8 = 0x14;
+pub const KIND_TRACE_REPLY: u8 = 0x15;
 
 /// SysEx carrying JSON. Non-ASCII characters are written as \u escapes so every
 /// data byte stays below 0x80, as MIDI requires.
@@ -427,13 +429,43 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
     }
     tokio::time::sleep(Duration::from_millis(if bring_fl_forward { 450 } else { 120 })).await;
     keys::press_rerun()?;
-    match wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(8)).await {
-        Some(reply) => Ok(reply),
-        None => bail!(
-            "No chords arrived. In the bass piano roll run Tools > Scripts > R9 Chords to Next Pattern once (FL repeats the last script), then press the key again."
-        ),
+    if let Some(reply) = wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(8)).await {
+        return Ok(reply);
+    }
+    // Ask the Link script what it saw, to say which step failed.
+    let asked = reply_count();
+    let _ = send(app, KIND_TRACE, &json!({}));
+    let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
+    tracing::warn!(?trace, "FL Studio chords did not arrive");
+    bail!("{}", explain_timeout(trace.as_ref()))
+}
+
+/// Why no chords arrived, from the Link script's trace (None: it did not answer).
+pub fn explain_timeout(trace: Option<&Value>) -> String {
+    let rerun = if cfg!(target_os = "macos") { "Cmd+Option+Y" } else { "Ctrl+Alt+Y" };
+    let Some(trace) = trace else {
+        return "FL Studio did not answer: it is still running the old R9 Chords Link script. Quit FL Studio completely and open it again, then press the key.".into();
+    };
+    let lines: Vec<&str> = trace["trace"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let has = |word: &str| lines.iter().any(|l| l.contains(word));
+    let reason = if !has("key press from R9-CLOUD") {
+        "FL Studio did not get the key press signal. Quit FL Studio completely and open it again.".to_string()
+    } else if !has("FL changed") {
+        format!(
+            "R9 pressed {rerun} (FL's Run last script again) but no chords were written. Click in the bass piano roll, choose Tools > Scripts > R9 Chords to Next Pattern once, then press the key again. If chords did appear in the bass piano roll, FL did not tell the Link script."
+        )
+    } else if !has("start:") {
+        "The chords were written in the bass piano roll but FL did not report them as a pattern change, so they were not moved.".to_string()
+    } else {
+        "The chords started moving but did not finish.".to_string()
+    };
+    if lines.is_empty() {
+        reason
+    } else {
+        format!("{reason} Details: {}", lines.join(" | "))
     }
 }
+
 
 /// Called by the global shortcut.
 pub fn on_shortcut(app: &tauri::AppHandle) {
@@ -635,6 +667,18 @@ mod tests {
         let parsed: Value = serde_json::from_str(body).expect("valid JSON inside the raw string");
         assert_eq!(parsed["chord_channel"], "Serum '''Pad\" 2");
         assert_eq!(parsed["options"]["rhythm"], "Follow bass");
+    }
+
+    #[test]
+    fn timeouts_say_which_step_failed() {
+        assert!(explain_timeout(None).contains("old R9 Chords Link"));
+        let only_key = json!({"trace": ["1.00 key press from R9-CLOUD {}"]});
+        let text = explain_timeout(Some(&only_key));
+        assert!(text.contains("no chords were written") && text.contains("Details: 1.00 key press"), "{text}");
+        let changed = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=4"]});
+        assert!(explain_timeout(Some(&changed)).contains("did not report them as a pattern change"));
+        let started = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=1024", "3 start: pattern 'Bass'"]});
+        assert!(explain_timeout(Some(&started)).contains("did not finish"));
     }
 
     #[test]
