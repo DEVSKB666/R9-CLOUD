@@ -1295,5 +1295,8 @@
   "FL Studio is not open.": "FL Studio ไม่ได้เปิดอยู่",
   "Connecting to FL Studio…": "กำลังเชื่อมต่อกับ FL Studio…",
   "R9 updated its link with FL Studio. Close FL Studio and open it again once.": "R9 อัปเดตตัวเชื่อมกับ FL Studio แล้ว ปิดแล้วเปิด FL Studio ใหม่หนึ่งครั้ง",
-  "No song in this project yet. Drop a song in FL's playlist and it shows here.": "โปรเจคนี้ยังไม่มีเพลง ลากเพลงลง playlist ของ FL แล้วจะขึ้นตรงนี้เอง"
+  "No song in this project yet. Drop a song in FL's playlist and it shows here.": "โปรเจคนี้ยังไม่มีเพลง ลากเพลงลง playlist ของ FL แล้วจะขึ้นตรงนี้เอง",
+  "Opening the song": "เปิดเพลง",
+  "Listening for chords": "ฟังคอร์ด",
+  "Finding the beat": "หาจังหวะ"
 }

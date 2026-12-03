@@ -88,6 +88,37 @@ export function songJobFraction(job: SongJob | null): number {
   }
 }
 
+/** Where the step the job is on ends (0..1): the meter may creep up to it
+ *  while the step runs, never past it. */
+export function songJobCeiling(job: SongJob | null): number {
+  if (!job) return 0;
+  const next = job.total ? Math.min(1, ((job.done ?? 0) + 1) / job.total) : 1;
+  switch (job.stage) {
+    case "decoding":
+      return 0.06;
+    case "loading":
+      return 0.08;
+    case "chords":
+      return 0.08 + 0.72 * next;
+    case "beats":
+      return 0.8 + 0.18 * next;
+    case "done":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/** One frame of the meter: catch up fast to what is done, then creep toward
+ *  the end of the running step, slower the closer it gets, so it never
+ *  stops, never goes back and never passes the step. */
+export function creep(shown: number, done: number, ceiling: number, seconds: number): number {
+  if (shown < done) return Math.min(done, shown + (done - shown) * (1 - Math.exp(-seconds / 0.18)) + 0.0005);
+  const goal = done + (Math.max(ceiling, done) - done) * 0.94;
+  if (shown >= goal) return shown;
+  return shown + (goal - shown) * (1 - Math.exp(-seconds / 6));
+}
+
 export function useSongChords(notify: (message: string, error?: boolean) => void) {
   const [status, setStatus] = useState<FeatureStatus | null>(null);
   const [installing, setInstalling] = useState(false);

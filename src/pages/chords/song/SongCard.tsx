@@ -9,6 +9,7 @@ import { GlassSwitch } from "../../../components/glassyui/glass-switch";
 import { ChordRoll } from "../ChordRoll";
 import { useEffects } from "../../../motion/EffectsProvider";
 import { ChordKeys } from "./ChordKeys";
+import { SongProgress } from "./SongProgress";
 import {
   chartKey,
   chordAt,
@@ -29,7 +30,7 @@ import {
   type Guess,
   type SongKey,
 } from "./songChart";
-import { songJobFraction, useSongChords, type OpenProject, type SongJob } from "./useSongChords";
+import { useSongChords, type OpenProject } from "./useSongChords";
 import "./song.css";
 
 const AUDIO = /\.(wav|mp3|flac|aiff?|m4a|ogg|aac|wv)$/i;
@@ -40,21 +41,6 @@ const clock = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
-
-function stageText(job: SongJob): string {
-  switch (job.stage) {
-    case "decoding":
-      return t("Opening the song…");
-    case "loading":
-      return t("Starting the chord AI…");
-    case "chords":
-      return t("Listening for chords…");
-    case "beats":
-      return t("Finding the beat…");
-    default:
-      return "";
-  }
-}
 
 /** Chords from a song: listen with the local AI, check and fix the chart,
  *  put chords and bass into FL Studio. */
@@ -104,7 +90,7 @@ export function SongCard({ options, notify }: { options: OptionInput; notify: (m
       ) : !installed ? (
         <Install song={song} />
       ) : song.job ? (
-        <Listening job={song.job} onCancel={song.cancel} />
+        <SongProgress job={song.job} onCancel={song.cancel} />
       ) : song.chart ? (
         <ChartView key={song.chart.file} chart={song.chart} options={options} song={song} />
       ) : (
@@ -139,21 +125,6 @@ function Install({ song }: { song: Song }) {
   );
 }
 
-function Listening({ job, onCancel }: { job: SongJob; onCancel: () => void }) {
-  const fraction = songJobFraction(job);
-  return (
-    <div className="song-listening" aria-live="polite">
-      <strong>{job.title ?? t("Your song")}</strong>
-      <div className="song-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fraction * 100)}>
-        <span style={{ transform: `scaleX(${fraction})` }} />
-        <small>{stageText(job)}</small>
-      </div>
-      <button className="chords-text-button" onClick={onCancel}>
-        {t("Cancel")}
-      </button>
-    </div>
-  );
-}
 
 /** Why there is nothing to pick, by what FL said. */
 function openProjectNote(open: OpenProject): string {

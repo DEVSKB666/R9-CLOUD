@@ -916,3 +916,131 @@
     animation: none;
   }
 }
+
+/* Listening: a meter that never stops, a light running along it, and the
+   three steps under it. */
+.song-listening {
+  gap: 12px;
+}
+.song-listening-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.song-listening-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+}
+.song-listening-number {
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: var(--signal);
+  font-variant-numeric: tabular-nums;
+}
+.song-progress {
+  position: relative;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--separator);
+  box-shadow: inset 0 1px 2px #0003;
+}
+.song-progress-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  transform: scaleX(0);
+  transform-origin: left;
+  background: linear-gradient(90deg, var(--tone-1, var(--signal)), var(--tone-5, #ff6f91) 55%, var(--tone-6, #69b8ff));
+  background-size: 200% 100%;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--signal) 45%, transparent);
+  will-change: transform;
+  animation: song-progress-hue 4s linear infinite;
+}
+.song-progress-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, #ffffff66 50%, transparent 70%);
+  background-size: 220% 100%;
+  animation: song-progress-sheen 1.6s ease-in-out infinite;
+}
+@keyframes song-progress-hue {
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes song-progress-sheen {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+.song-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--dim);
+  font-size: 0.88rem;
+}
+.song-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: color 0.3s ease;
+}
+.song-step-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  transition: background 0.3s ease, border-color 0.3s ease;
+}
+.song-steps li.is-done {
+  color: var(--pulse);
+}
+.song-steps li.is-done .song-step-dot {
+  background: var(--pulse);
+}
+.song-steps li.is-active {
+  color: var(--paper);
+  font-weight: 600;
+}
+.song-steps li.is-active .song-step-dot {
+  border-color: var(--signal);
+  background: var(--signal);
+  animation: song-step-pulse 1.2s ease-in-out infinite;
+}
+@keyframes song-step-pulse {
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--signal) 25%, transparent);
+  }
+}
+.song-listening.is-still .song-progress-fill,
+.song-listening.is-still .song-progress-sheen,
+.song-listening.is-still .song-step-dot {
+  animation: none;
+}
+.song-listening.is-still .song-progress-sheen {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .song-progress-fill,
+  .song-progress-sheen,
+  .song-steps li.is-active .song-step-dot {
+    animation: none;
+  }
+  .song-progress-sheen {
+    display: none;
+  }
+}
