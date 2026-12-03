@@ -42,6 +42,7 @@ class FakeFL(object):
         self.link = None
         self.quick_source = build.build_quick()
         self.menu_items = 0  # how often the Tools menu opened
+        self.menu_fails = 0  # presses that open no menu (the piano roll was not in front)
         self.clones = 0
 
     def score(self, pattern=None, channel=None):
@@ -72,7 +73,9 @@ class FakeFL(object):
 
         def global_transport(command, value):
             # FPT_Cut / FPT_Paste do nothing in FL 2026's piano roll (measured).
-            if command == 91:  # the focused piano roll's Tools menu
+            if command == 91 and fl.menu_fails:
+                fl.menu_fails -= 1
+            elif command == 91:  # the focused piano roll's Tools menu
                 fl.menu_open = True
                 fl.menu_items += 1
 
@@ -255,6 +258,29 @@ class OneKey(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertLessEqual(ticks, 6)  # clone, pick, wait, pick, wait (+1)
         self.assertIsInstance(reply["elapsed_ms"], int)
+
+    def slow_clock(self):
+        """OnIdle every 0.1 s, as in FL."""
+        clock = types.SimpleNamespace(now=1000.0)
+        def tick():
+            clock.now += 0.1
+            return clock.now
+        self.link["time"] = types.SimpleNamespace(time=tick, sleep=lambda s: None)
+
+    def test_a_menu_that_did_not_open_is_tried_again(self):
+        self.slow_clock()
+        self.fl.menu_fails = 2
+        reply = self.press_key()
+        self.assertTrue(reply["ok"], reply)
+        self.assertGreater(self.fl.score(2, 1).noteCount, 0)
+
+    def test_gives_up_when_the_menu_never_opens(self):
+        self.slow_clock()
+        self.fl.menu_fails = 99
+        reply = self.press_key()
+        self.assertFalse(reply["ok"])
+        self.assertIn("piano roll did not answer", reply["message"])
+        self.assertEqual((self.fl.current, self.fl.selected), (1, 0))  # back on the bass
 
     def test_one_instrument_needs_no_piano_roll_switching(self):
         self.fl.channels = ["Bass"]

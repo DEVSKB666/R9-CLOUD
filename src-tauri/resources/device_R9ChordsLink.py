@@ -58,6 +58,8 @@ CHORD_WORDS = ("chord", "pad", "keys", "piano", "rhodes", "organ", "synth", "plu
 # on FL Studio 2026; HW_Dirty_Patterns on others.
 NOTES_CHANGED = 0x20000 | 1024
 MENU_WAIT = 1.5  # seconds for the Tools menu to open
+MENU_RETRY = 0.35  # no menu yet: show the piano roll again and press once more
+MENU_TRIES = 3
 SCRIPT_WAIT = 8.0  # seconds for the chords script to report its edit
 SETTLE = 0.03  # seconds after FL's edit report before going on
 STATE = {"job": None, "changed": None,
@@ -241,7 +243,18 @@ def open_tools(job, after, now):
     focus_piano_roll()
     press(midi.FPT_ItemMenu)
     note("tools menu (%s)" % after)
-    job.update(step="pick", after=after, since=now)
+    job.update(step="pick", after=after, since=now, tries=1)
+
+
+def retry_tools(job, now):
+    """The menu did not open (the piano roll lost focus, was closed or another
+    FL window was in front): open the piano roll on its channel again and press
+    once more."""
+    close_menu()
+    show_channel(job["bass_channel"] if job["after"] == "packed" else job["channel"])
+    press(midi.FPT_ItemMenu)
+    note("tools menu again (try %d)" % (job["tries"] + 1))
+    job.update(since=now, tries=job["tries"] + 1)
 
 
 def elapsed(job):
@@ -294,8 +307,10 @@ def step():
         open_tools(job, "packed", now)
     elif job["step"] == "pick":
         if not ui.isInPopupMenu():
-            if now - job["since"] > MENU_WAIT:
-                finish(False, "FL did not open the piano roll's Tools menu. Click the bass piano roll, then press the key again.")
+            if job["tries"] < MENU_TRIES and now - job["since"] > MENU_RETRY:
+                retry_tools(job, now)
+            elif now - job["since"] > MENU_WAIT:
+                finish(False, "FL Studio's piano roll did not answer. Open the piano roll of your bass (F7), click inside it, then press the key again.")
             return
         ui.up()  # from no selection, Up selects the last item: the R9 chords script
         job.update(step="wait", since=now)  # FL may report the edit while Enter runs the script

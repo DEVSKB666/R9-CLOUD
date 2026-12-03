@@ -1209,5 +1209,12 @@
   "Previous idea": "แบบก่อนหน้า",
   "Walking bass": "เบสเดิน",
   "No bass notes to work with yet.": "ยังไม่มีโน้ตเบส",
-  "The key's chord on every bass note, never off key": "คอร์ดของคีย์บนโน้ตเบสทุกตัว ไม่หลุดคีย์"
+  "The key's chord on every bass note, never off key": "คอร์ดของคีย์บนโน้ตเบสทุกตัว ไม่หลุดคีย์",
+  "Add an instrument channel for the chords (any plugin), then run again": "เพิ่มช่องเครื่องดนตรีสำหรับคอร์ด (ปลั๊กอินอะไรก็ได้) แล้วกดอีกครั้ง",
+  "FL did not make the new pattern. Press the key again.": "FL ไม่ได้สร้าง pattern ใหม่ กดปุ่มลัดอีกครั้ง",
+  "FL Studio's piano roll did not answer. Open the piano roll of your bass (F7), click inside it, then press the key again.": "Piano roll ของ FL Studio ไม่ตอบสนอง เปิด piano roll ของเบส (F7) คลิกข้างในหนึ่งครั้ง แล้วกดปุ่มลัดอีกครั้ง",
+  "No bass notes in this pattern. Open the piano roll of your bass, then press the key again.": "pattern นี้ไม่มีโน้ตเบส เปิด piano roll ของเบส แล้วกดปุ่มลัดอีกครั้ง",
+  "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.": "piano roll นี้ไม่มีโน้ตเบส เปิด piano roll ของเบส แล้วกดปุ่มลัดอีกครั้ง",
+  "Run it on the bass pattern, not on the chords pattern": "กดบน pattern ของเบส ไม่ใช่ pattern คอร์ด",
+  "The R9 chords script did not run. Click the bass piano roll, then press the key again.": "สคริปต์คอร์ด R9 ไม่ได้ทำงาน คลิก piano roll ของเบส แล้วกดปุ่มลัดอีกครั้ง"
 }
