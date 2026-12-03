@@ -369,3 +369,21 @@ export function chordAt(chords: ChordSpan[], seconds: number): number | null {
   const i = chords.findIndex((c) => seconds >= c.start && seconds < c.end);
   return i >= 0 ? i : null;
 }
+
+const NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII"];
+
+/** A chord's place in the key: its scale degree (1-7, null outside the
+ *  scale or for no chord) and Roman numeral (lower case for minor and
+ *  diminished chords, ° for diminished). */
+export function degreeOf(chord: Pick<ChordSpan, "root" | "quality">, key: SongKey | null): { degree: number | null; numeral: string } {
+  if (chord.root == null || !key) return { degree: null, numeral: "" };
+  const steps = key.mode === "minor" ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+  const index = steps.indexOf((chord.root - key.tonic + 12) % 12);
+  if (index < 0) return { degree: null, numeral: "" };
+  const q = chord.quality ?? "maj";
+  const minor = ["min", "m7", "m9", "dim", "dim7", "m7b5", "mmaj7", "m6", "madd9"].includes(q);
+  const dim = ["dim", "dim7", "m7b5"].includes(q);
+  const base = minor ? NUMERALS[index].toLowerCase() : NUMERALS[index];
+  const tail = q === "7" || q === "m7" || q === "maj7" ? (q === "maj7" ? "maj7" : "7") : "";
+  return { degree: index + 1, numeral: `${base}${dim ? "°" : ""}${tail}` };
+}

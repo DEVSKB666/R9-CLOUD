@@ -47,6 +47,13 @@ export interface FlProject {
   songs: FlSong[];
 }
 
+/** What FL Studio has open, as FL says (see chord_ai_fl_project). */
+export interface OpenProject {
+  status: "closed" | "noLink" | "untitled" | "notFound" | "open";
+  title: string | null;
+  project: FlProject | null;
+}
+
 export interface PlayerStatus {
   playing: boolean;
   position: number;
@@ -90,17 +97,20 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [player, setPlayer] = useState<PlayerStatus | null>(null);
   const [sending, setSending] = useState(false);
-  /** undefined while looking, null when FL has no project file yet. */
-  const [project, setProject] = useState<FlProject | null | undefined>(undefined);
+  /** undefined until FL first answers. */
+  const [project, setProject] = useState<OpenProject | undefined>(undefined);
+  const asking = useRef(false);
   const [rekeying, setRekeying] = useState(false);
   const loadedFile = useRef<string | null>(null);
-
   const refreshProject = useCallback(async () => {
-    setProject(undefined);
+    if (asking.current) return;
+    asking.current = true;
     try {
-      setProject(await call<FlProject | null>("chord_ai_fl_project"));
+      setProject(await call<OpenProject>("chord_ai_fl_project"));
     } catch {
-      setProject(null);
+      setProject({ status: "closed", title: null, project: null });
+    } finally {
+      asking.current = false;
     }
   }, []);
 
@@ -117,7 +127,6 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
     void call<FeatureStatus>("chord_ai_status").then(setStatus).catch(() => setStatus(null));
     void call<SongJob | null>("chord_ai_job").then((running) => running && setJob(running)).catch(() => {});
     void refreshHistory();
-    void refreshProject();
     const progress = listen<SongJob>("chord-ai-progress", (event) => {
       const next = event.payload;
       setJob(next.stage === "done" || next.stage === "cancelled" ? null : next);
@@ -136,7 +145,18 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
       void progress.then((f) => f());
       void transfer.then((f) => f());
     };
-  }, [notify, refreshHistory, refreshProject]);
+  }, [notify, refreshHistory]);
+
+  // What FL has open, live: asked every 3 s while a song is being picked.
+  const picking = isTauri() && !!status?.installed && !job && !chart;
+  useEffect(() => {
+    if (!picking) return;
+    void refreshProject();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshProject();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [picking, refreshProject]);
 
   // The song's position while it plays under the chart.
   useEffect(() => {

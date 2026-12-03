@@ -15,6 +15,7 @@ import {
   chordName,
   chordsForFl,
   chordsInKey,
+  degreeOf,
   EDIT_QUALITIES,
   flTempo,
   keyInfo,
@@ -28,7 +29,7 @@ import {
   type Guess,
   type SongKey,
 } from "./songChart";
-import { songJobFraction, useSongChords, type FlProject, type SongJob } from "./useSongChords";
+import { songJobFraction, useSongChords, type OpenProject, type SongJob } from "./useSongChords";
 import "./song.css";
 
 const AUDIO = /\.(wav|mp3|flac|aiff?|m4a|ogg|aac|wv)$/i;
@@ -154,53 +155,62 @@ function Listening({ job, onCancel }: { job: SongJob; onCancel: () => void }) {
   );
 }
 
-const timeOfDay = (ms: number) => {
-  const d = new Date(ms);
-  const today = new Date();
-  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === today.toDateString() ? time : `${d.getDate()}/${d.getMonth() + 1} ${time}`;
-};
+/** Why there is nothing to pick, by what FL said. */
+function openProjectNote(open: OpenProject): string {
+  switch (open.status) {
+    case "closed":
+      return t("FL Studio is not open. Open FL Studio and your project; its songs show here.");
+    case "noLink":
+      return t("FL Studio is open but R9 Chords Link is not answering. In FL, open Options > MIDI settings and set an input to the R9 Chords Link script.");
+    case "untitled":
+      return t("FL Studio has no saved project open. Open your project, or save this one, and its songs show here.");
+    case "notFound":
+      return t("FL Studio has this project open but it has not been saved yet. Save it in FL and its songs show here.");
+    default:
+      return t("No song in this project yet: put the song's audio in the playlist, save, then look again. On a Mac, allow R9-CLOUD to read the folder the song is in if asked.");
+  }
+}
 
-/** The songs in the project open in FL Studio. */
-function FlProjectSongs({ project, onPick, onRefresh }: { project: FlProject | null | undefined; onPick: (path: string) => void; onRefresh: () => void }) {
+/** The songs in the project open in FL Studio, as FL says, live. */
+function FlProjectSongs({ open, onPick, onRefresh }: { open: OpenProject | undefined; onPick: (path: string) => void; onRefresh: () => void }) {
+  const project = open?.status === "open" ? open.project : null;
+  const live = open && open.status !== "closed" && open.status !== "noLink";
   return (
-    <section className="song-projects" aria-labelledby="song-projects-title">
+    <section className="song-projects" aria-labelledby="song-projects-title" aria-live="polite">
       <div className="song-projects-head">
-        <h3 id="song-projects-title">{t("Songs in the project open in FL")}</h3>
+        <h3 id="song-projects-title">
+          <span className={`song-live ${live ? "is-on" : ""}`} aria-hidden="true" />
+          {t("Songs in the project open in FL")}
+        </h3>
         <button className="icon-button" aria-label={t("Look again")} onClick={onRefresh}>
           <RefreshCw size={14} />
         </button>
       </div>
-      {project === undefined ? (
-        <p className="song-projects-note">{t("Looking at the project open in FL…")}</p>
-      ) : project === null ? (
-        <p className="song-projects-note">{t("FL Studio has not saved this project yet. Save it once (or wait for FL's autosave), then look again.")}</p>
+      {open === undefined ? (
+        <p className="song-projects-note">{t("Asking FL Studio…")}</p>
+      ) : !project || project.songs.length === 0 ? (
+        <p className="song-projects-note">
+          {open.status === "notFound" && open.title ? `${open.title}: ` : ""}
+          {openProjectNote(open)}
+        </p>
       ) : (
-        <div className="song-project is-latest">
+        <div className="song-project">
           <div className="song-project-name">
             <strong title={project.file}>{project.name}</strong>
-            <small>
-              {project.autosave ? t("autosaved") : t("saved")} {timeOfDay(project.modified)}
-            </small>
+            <small>{t("open in FL now")}</small>
           </div>
-          {project.songs.length === 0 ? (
-            <p className="song-projects-note">
-              {t("No song in this project yet: put the song's audio in the playlist, save, then look again. On a Mac, allow R9-CLOUD to read the folder the song is in if asked.")}
-            </p>
-          ) : (
-            <ul>
-              {project.songs.map((s) => (
-                <li key={s.path}>
-                  <button className="song-project-song" onClick={() => onPick(s.path)} title={s.path}>
-                    <AudioLines size={15} aria-hidden="true" />
-                    <span>{s.name}</span>
-                    <small>{clock(s.seconds)}</small>
-                    <em>{t("Find chords")}</em>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <ul>
+            {project.songs.map((s) => (
+              <li key={s.path}>
+                <button className="song-project-song" onClick={() => onPick(s.path)} title={s.path}>
+                  <AudioLines size={15} aria-hidden="true" />
+                  <span>{s.name}</span>
+                  <small>{clock(s.seconds)}</small>
+                  <em>{t("Find chords")}</em>
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>
@@ -210,7 +220,7 @@ function FlProjectSongs({ project, onPick, onRefresh }: { project: FlProject | n
 function Start({ song, dropping }: { song: Song; dropping: boolean }) {
   return (
     <div className="song-start">
-      <FlProjectSongs project={song.project} onPick={(path) => void song.start(path)} onRefresh={() => void song.refreshProject()} />
+      <FlProjectSongs open={song.project} onPick={(path) => void song.start(path)} onRefresh={() => void song.refreshProject()} />
       <button className={`song-drop ${dropping ? "is-over" : ""}`} onClick={() => void song.pickAndStart()}>
         <FileAudio size={18} aria-hidden="true" />
         <span>
@@ -243,11 +253,19 @@ function Start({ song, dropping }: { song: Song; dropping: boolean }) {
   );
 }
 
+/** The colour class of a chord: its degree in the key, or outside it. */
+function tone(chord: { root: number | null; quality: string | null }, key: SongKey | null): string {
+  if (chord.root == null) return "tone-none";
+  const { degree } = degreeOf(chord, key);
+  return degree ? `tone-${degree}` : "tone-out";
+}
+
 const KEYS_TO_PICK = Array.from({ length: 24 }, (_, i) => keyInfo(i % 12, i >= 12));
 
 /** The song's key, large: change it to hold the chords to another key. Its
  *  scale, the tempo, and the chords the AI wants checked. */
 function KeyBar({ chart, songKey, toCheck, rekeying, onRekey, onCheck }: { chart: Chart; songKey: SongKey | null; toCheck: number; rekeying: boolean; onRekey: (tonic: number, minor: boolean) => void; onCheck: () => void }) {
+  const { level } = useEffects();
   const grid = chart.transcript.grid;
   const tempo = flTempo(chart.transcript);
   const value = songKey ? `${songKey.tonic}:${songKey.mode === "minor" ? 1 : 0}` : "";
@@ -256,9 +274,19 @@ function KeyBar({ chart, songKey, toCheck, rekeying, onRekey, onCheck }: { chart
       <div className="song-key">
         <span className="song-key-label">{t("Key")}</span>
         <label className="song-key-pick">
-          <span className="song-key-name" aria-hidden="true">
-            {songKey?.name ?? "–"}
-          </span>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={songKey?.name ?? "none"}
+              className="song-key-name"
+              aria-hidden="true"
+              initial={level === "off" ? false : { opacity: 0, y: level === "full" ? 10 : 0 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={level === "off" ? undefined : { opacity: 0, y: level === "full" ? -10 : 0 }}
+              transition={{ duration: level === "full" ? 0.22 : 0.1 }}
+            >
+              {songKey?.name ?? "–"}
+            </motion.span>
+          </AnimatePresence>
           <select
             aria-label={t("Hold the chords to another key")}
             value={value}
@@ -278,7 +306,7 @@ function KeyBar({ chart, songKey, toCheck, rekeying, onRekey, onCheck }: { chart
         {songKey && (
           <ol className="song-scale-notes" aria-label={`${t("Scale")} ${songKey.name}`}>
             {songKey.notes.map((n, i) => (
-              <li key={n} className={i === 0 ? "is-tonic" : ""}>
+              <li key={n} className={`tone-${i + 1} ${i === 0 ? "is-tonic" : ""}`}>
                 {n}
               </li>
             ))}
@@ -390,6 +418,9 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
         {bars.map((bar, i) => (
           <BarCell
             key={bar.number}
+            index={i}
+            songKey={key}
+            motionLevel={level}
             bar={bar}
             current={i === current}
             outside={i < from || i > to}
@@ -442,8 +473,10 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
                 .map((g, i) => {
                   const outside = edited.heard != null && sameChord(g, edited.heard);
                   return (
-                    <button key={g.label + i} role="radio" aria-checked={sameChord(g, edited)} className={`song-suggest-chord ${outside ? "is-outside" : ""}`} onClick={() => setGuess(g)}>
-                      <strong>{chordName(g, flats)}</strong>
+                    <button key={g.label + i} role="radio" aria-checked={sameChord(g, edited)} className={`song-suggest-chord ${tone(g, key)} ${outside ? "is-outside" : ""}`} onClick={() => setGuess(g)}>
+                      <strong>
+                        {chordName(g, flats)} <em>{degreeOf(g, key).numeral}</em>
+                      </strong>
                       <small>{i === 0 ? t("now") : outside ? t("AI heard, out of key") : t("in the key")}</small>
                     </button>
                   );
@@ -452,7 +485,7 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
             {inKey.length > 0 && (
               <div className="chords-chips" role="radiogroup" aria-label={key ? `${t("Chords in")} ${key.name}` : t("Chords in the key")}>
                 {inKey.map((g) => (
-                  <button key={g.label} role="radio" aria-checked={sameChord(g, edited)} className="chords-chip" onClick={() => setGuess(g)}>
+                  <button key={g.label} role="radio" aria-checked={sameChord(g, edited)} className={`chords-chip song-key-chip ${tone(g, key)}`} onClick={() => setGuess(g)}>
                     {chordName(g, flats)}
                   </button>
                 ))}
@@ -484,7 +517,7 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
         )}
       </AnimatePresence>
 
-      <div className="song-picture">
+      <div className={`song-picture ${shown == null ? "" : tone(chart.transcript.chords[shown], key)}`}>
         <ChordKeys
           span={shown == null ? null : chart.transcript.chords[shown]}
           songKey={key}
@@ -547,6 +580,9 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
 
 function BarCell({
   bar,
+  index,
+  songKey,
+  motionLevel,
   current,
   outside,
   editing,
@@ -555,6 +591,9 @@ function BarCell({
   onPlay,
 }: {
   bar: Bar;
+  index: number;
+  songKey: SongKey | null;
+  motionLevel: string;
   current: boolean;
   outside: boolean;
   editing: number | null;
@@ -562,8 +601,17 @@ function BarCell({
   onEdit: (index: number) => void;
   onPlay: () => void;
 }) {
+  const full = motionLevel === "full";
   return (
-    <li className={`song-bar ${current ? "is-current" : ""} ${outside ? "is-outside" : ""}`}>
+    <motion.li
+      className={`song-bar ${current ? "is-current" : ""} ${outside ? "is-outside" : ""}`}
+      initial={full ? { opacity: 0, y: 8 } : false}
+      animate={{ opacity: 1, y: 0 }}
+      transition={full ? { duration: 0.32, delay: Math.min(index, 24) * 0.018, ease: [0.2, 0.8, 0.2, 1] } : { duration: 0 }}
+    >
+      {current && motionLevel !== "off" && (
+        <motion.span layoutId="song-playhead" className="song-playhead" aria-hidden="true" transition={{ type: "spring", stiffness: 500, damping: 40 }} />
+      )}
       <button className="song-bar-number" onClick={onPlay} aria-label={`${t("Play from bar")} ${bar.number}`}>
         {bar.number}
       </button>
@@ -574,20 +622,34 @@ function BarCell({
           </span>
         ) : (
           bar.chords.map((c) => {
-            const check = unsure(chords[c.index]);
+            const span = chords[c.index];
+            const check = unsure(span);
+            const { numeral } = degreeOf(span, songKey);
             return (
               <button
                 key={c.index}
-                className={`song-chord ${c.carried ? "is-carried" : ""} ${check ? "is-unsure" : ""} ${editing === c.index ? "is-editing" : ""}`}
+                className={`song-chord ${tone(span, songKey)} ${c.carried ? "is-carried" : ""} ${check ? "is-unsure" : ""} ${editing === c.index ? "is-editing" : ""}`}
                 onClick={() => onEdit(c.index)}
                 aria-label={`${t("Change chord")} ${c.name}${check ? `, ${t("check this chord")}` : ""}`}
               >
-                {c.name}
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span
+                    key={c.name}
+                    className="song-chord-name"
+                    initial={full ? { opacity: 0, scale: 0.7 } : false}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={full ? { opacity: 0, scale: 0.7 } : undefined}
+                    transition={{ type: "spring", stiffness: 520, damping: 30 }}
+                  >
+                    {c.name}
+                  </motion.span>
+                </AnimatePresence>
+                {numeral && <small className="song-chord-numeral">{numeral}</small>}
               </button>
             );
           })
         )}
       </div>
-    </li>
+    </motion.li>
   );
 }

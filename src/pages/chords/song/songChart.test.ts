@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runFromChords } from "../../../lib/chords/engine";
-import { beatAt, chartKey, chordAt, chordName, chordsForFl, chordsInKey, fillBeats, flTempo, keyInfo, meter, secondsAt, songKey, timeline, toBars, unsure, withChord, withGuess, type ChordSpan, type Transcript } from "./songChart";
+import { beatAt, chartKey, degreeOf, chordAt, chordName, chordsForFl, chordsInKey, fillBeats, flTempo, keyInfo, meter, secondsAt, songKey, timeline, toBars, unsure, withChord, withGuess, type ChordSpan, type Transcript } from "./songChart";
 
 /** 120 bpm, a bar every 2 s from 0.5 s, chords Am F C G one bar each, twice. */
 function song(): Transcript {
@@ -143,5 +143,15 @@ describe("song chord chart", () => {
     const fixed = withGuess([flagged], 0, flagged.heard!);
     expect(fixed[0]).toMatchObject({ root: 2, quality: "maj", confidence: 1, heard: null });
     expect(unsure(withChord([flagged], 0, 0, "maj")[0])).toBe(false);
+  });
+
+  it("names each chord's place in the key", () => {
+    const c = keyInfo(0, false);
+    expect(degreeOf({ root: 0, quality: "maj" }, c)).toEqual({ degree: 1, numeral: "I" });
+    expect(degreeOf({ root: 9, quality: "min" }, c)).toEqual({ degree: 6, numeral: "vi" });
+    expect(degreeOf({ root: 7, quality: "7" }, c)).toEqual({ degree: 5, numeral: "V7" });
+    expect(degreeOf({ root: 11, quality: "dim" }, c).numeral).toBe("vii°");
+    expect(degreeOf({ root: 1, quality: "maj" }, c).degree).toBeNull();
+    expect(degreeOf({ root: 4, quality: "maj" }, keyInfo(9, true))).toEqual({ degree: 5, numeral: "V" });
   });
 });

@@ -1288,5 +1288,11 @@
   "in the key": "ในคีย์",
   "now": "ตอนนี้",
   "outside": "นอกคีย์",
-  "steady": "จังหวะคงที่"
+  "steady": "จังหวะคงที่",
+  "FL Studio is not open. Open FL Studio and your project; its songs show here.": "FL Studio ไม่ได้เปิดอยู่ เปิด FL Studio และโปรเจคของคุณ แล้วเพลงในโปรเจคจะขึ้นตรงนี้",
+  "FL Studio is open but R9 Chords Link is not answering. In FL, open Options > MIDI settings and set an input to the R9 Chords Link script.": "FL Studio เปิดอยู่ แต่ R9 Chords Link ไม่ตอบ ใน FL ไปที่ Options > MIDI settings แล้วตั้ง input เป็นสคริปต์ R9 Chords Link",
+  "FL Studio has no saved project open. Open your project, or save this one, and its songs show here.": "FL Studio ยังไม่ได้เปิดโปรเจคที่บันทึกไว้ เปิดโปรเจคของคุณ หรือ Save โปรเจคนี้ แล้วเพลงจะขึ้นตรงนี้",
+  "FL Studio has this project open but it has not been saved yet. Save it in FL and its songs show here.": "FL Studio เปิดโปรเจคนี้อยู่แต่ยังไม่เคย Save กด Save ใน FL แล้วเพลงจะขึ้นตรงนี้",
+  "Asking FL Studio…": "กำลังถาม FL Studio…",
+  "open in FL now": "เปิดอยู่ใน FL ตอนนี้"
 }

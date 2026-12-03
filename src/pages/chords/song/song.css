@@ -737,3 +737,182 @@
     transition: none;
   }
 }
+
+/* Each chord wears the colour of its degree in the key, the same in the
+   chart, the suggestions, the scale and on the piano: I amber, ii teal,
+   iii lavender, IV green, V rose, vi sky, vii magenta; outside the key grey. */
+.song-card {
+  --tone-1: #ffb23f;
+  --tone-2: #5fe3c8;
+  --tone-3: #b9a6ff;
+  --tone-4: #7ee07f;
+  --tone-5: #ff6f91;
+  --tone-6: #69b8ff;
+  --tone-7: #e58cf5;
+  --tone-out: #a19cb8;
+}
+:root[data-theme="light"] .song-card {
+  --tone-1: #b86a00;
+  --tone-2: #0b8a72;
+  --tone-3: #6a4fd6;
+  --tone-4: #2f8f3a;
+  --tone-5: #c8325a;
+  --tone-6: #1f6fc4;
+  --tone-7: #a23cb8;
+  --tone-out: #6c6690;
+}
+.tone-1 { --tone: var(--tone-1); }
+.tone-2 { --tone: var(--tone-2); }
+.tone-3 { --tone: var(--tone-3); }
+.tone-4 { --tone: var(--tone-4); }
+.tone-5 { --tone: var(--tone-5); }
+.tone-6 { --tone: var(--tone-6); }
+.tone-7 { --tone: var(--tone-7); }
+.tone-out { --tone: var(--tone-out); }
+
+.song-chord[class*="tone-"]:not(.tone-none) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  padding: 3px 7px 3px 9px;
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+  box-shadow: inset 3px 0 0 var(--tone);
+  color: var(--tone);
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.song-chord[class*="tone-"]:not(.tone-none):hover {
+  background: color-mix(in srgb, var(--tone) 24%, transparent);
+  border-color: transparent;
+}
+.song-chord.tone-out {
+  border: 1px dashed var(--tone-out);
+}
+.song-chord.is-carried {
+  background: color-mix(in srgb, var(--tone, transparent) 6%, transparent);
+}
+.song-chord.is-editing {
+  border: 1px solid var(--tone, var(--signal));
+  background: color-mix(in srgb, var(--tone, var(--signal)) 28%, transparent);
+  color: var(--tone, var(--signal));
+}
+.song-chord-name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+}
+.song-chord-numeral {
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.1;
+  opacity: 0.75;
+}
+
+/* The playhead slides from bar to bar while the song plays. */
+.song-playhead {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--signal) 22%, transparent), color-mix(in srgb, var(--signal) 8%, transparent));
+  box-shadow: inset 0 -2px 0 var(--signal), 0 0 18px color-mix(in srgb, var(--signal) 30%, transparent);
+  pointer-events: none;
+}
+.song-bar > :not(.song-playhead) {
+  position: relative;
+  z-index: 1;
+}
+.song-bar.is-current {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Scale tiles in their degree colours, the tonic filled. */
+.song-scale-notes li[class*="tone-"] {
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+  color: var(--tone);
+  box-shadow: inset 0 -2px 0 var(--tone);
+}
+.song-scale-notes li.is-tonic {
+  background: var(--tone-1);
+  color: #1b1306;
+}
+
+/* Suggestions and in-key chips in their colours. */
+.song-suggest-chord[class*="tone-"] {
+  border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+  color: var(--tone);
+}
+.song-suggest-chord[class*="tone-"][aria-checked="true"] {
+  background: color-mix(in srgb, var(--tone) 22%, transparent);
+  border-color: var(--tone);
+}
+.song-suggest-chord strong em {
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  font-style: normal;
+  opacity: 0.75;
+}
+.song-key-chip[class*="tone-"] {
+  color: var(--tone) !important;
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--tone) 70%, transparent);
+}
+.song-key-chip[aria-checked="true"] {
+  background: color-mix(in srgb, var(--tone) 22%, transparent) !important;
+}
+
+/* The piano lights the chord in its colour. */
+.song-picture[class*="tone-"] .key-white.is-on,
+.song-picture[class*="tone-"] .key-black.is-on {
+  fill: var(--tone);
+}
+.song-picture[class*="tone-"] .song-keys figcaption strong {
+  color: var(--tone);
+}
+.key-white,
+.key-black {
+  transition: fill 0.18s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .song-chord[class*="tone-"],
+  .key-white,
+  .key-black {
+    transition: none;
+  }
+}
+
+/* A live dot: lit while FL answers. */
+.song-projects h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.song-live {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.song-live.is-on {
+  background: var(--pulse);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse) 60%, transparent);
+  animation: song-live 2s ease-out infinite;
+}
+@keyframes song-live {
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .song-live.is-on {
+    animation: none;
+  }
+}
