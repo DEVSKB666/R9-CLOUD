@@ -460,6 +460,7 @@ class OneKey(unittest.TestCase):
         self.assertTrue(any("FL changed" in line for line in trace), trace)
 
     def test_hello_lists_the_channels_for_the_app(self):
+        self.fl.types[0] = 4  # "Bass" is an audio clip here
         self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x01]) + b"{}" + bytes([0xF7])))
         hello = replies(self.fl, 0x02)[-1]
         self.assertEqual(hello["mode"], "menu")
@@ -467,6 +468,7 @@ class OneKey(unittest.TestCase):
         # the open project, for "chords from a song"
         self.assertEqual(hello["title"], "ขึ้นใจ.flp - FL Studio 2025")
         self.assertEqual(hello["changed"], 1)
+        self.assertEqual(hello["clips"], ["Bass"])
 
     def test_header_lets_fl_pick_the_script_for_the_port(self):
         head = build.build_link().splitlines()[:3]

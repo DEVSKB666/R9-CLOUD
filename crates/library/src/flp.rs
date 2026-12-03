@@ -121,6 +121,44 @@ pub fn songs(project: &Path, home: &Path, min_seconds: f64) -> Result<Vec<Song>>
     Ok(out)
 }
 
+/// Audio file paths anywhere in reg.xml (FL's browser and sample MRU lists).
+pub fn audio_paths(reg_xml: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for piece in reg_xml.split("</Value>") {
+        let Some(open) = piece.rfind('>') else { continue };
+        let text = unescape(&piece[open + 1..]);
+        let audio = Path::new(&text)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()));
+        if audio && text.starts_with('/') && !out.contains(&PathBuf::from(&text)) {
+            out.push(PathBuf::from(text));
+        }
+    }
+    out
+}
+
+/// A channel name as FL gives it for a file ("Song", "Song #2", "Song.wav")
+/// back to the file's stem.
+pub fn clip_stem(name: &str) -> String {
+    let mut name = name.trim();
+    if let Some((base, n)) = name.rsplit_once(" #") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            name = base;
+        }
+    }
+    if let Some((base, ext)) = name.rsplit_once('.') {
+        if AUDIO.contains(&ext.to_ascii_lowercase().as_str()) {
+            name = base;
+        }
+    }
+    name.to_string()
+}
+
+pub fn is_audio(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Project paths in FL's recent list, newest first: the `MRU` values under
 /// the newest `FL Studio NN` key of reg.xml (each FL version keeps its own;
 /// other MRU lists there hold audio files).
@@ -262,6 +300,16 @@ mod tests {
         for path in sample_paths(&bytes).unwrap() {
             eprintln!("{path}");
         }
+    }
+
+    #[test]
+    fn clip_names_and_audio_paths() {
+        assert_eq!(clip_stem("Jillian Rossi - On My Own"), "Jillian Rossi - On My Own");
+        assert_eq!(clip_stem("Song #2"), "Song");
+        assert_eq!(clip_stem("Song.flac"), "Song");
+        assert_eq!(clip_stem("Mix v1.2"), "Mix v1.2");
+        let xml = r#"<Key Name="MRU"><Value Name="0" Type="2">/a/Song.flac</Value><Value Name="1" Type="2">/a/b.flp</Value><Value Name="2" Type="2">/a/A &amp; B.wav</Value></Key>"#;
+        assert_eq!(audio_paths(xml), vec![PathBuf::from("/a/Song.flac"), PathBuf::from("/a/A & B.wav")]);
     }
 
     #[test]

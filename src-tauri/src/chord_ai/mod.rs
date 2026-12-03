@@ -466,10 +466,10 @@ fn modified_ms(path: &Path) -> u64 {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenProject {
-    /// "closed": FL is not open. "noLink": FL is open but its R9 Link script
-    /// does not answer. "untitled": FL has no saved project open. "notFound":
-    /// FL names a project whose file is not in its recent list or autosaves.
-    /// "open": `project` is the open project.
+    /// "closed": FL is not open. "connecting": FL is open and its R9 Link
+    /// script has not answered yet. "restart": FL runs an older Link script
+    /// (it loads the new one when it starts again). "open": `project` is the
+    /// open project, its songs from the audio clips in it now.
     pub status: &'static str,
     /// FL's window title, as FL gave it.
     pub title: Option<String>,
@@ -521,29 +521,81 @@ fn project_file(home: &Path, name: &str) -> Option<PathBuf> {
         .max_by_key(|p| modified_ms(p))
 }
 
+/// Where an audio clip's file is: the clip names it (FL names a channel
+/// after its file), so it is the file of that name among the saved project's
+/// samples, FL's own lists of audio files, or (Spotlight) anywhere on the Mac.
+fn clip_file(name: &str, home: &Path, project: Option<&Path>) -> Option<PathBuf> {
+    static FOUND: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    let found = FOUND.get_or_init(Default::default);
+    let stem = samplevault_library::flp::clip_stem(name);
+    if let Some(path) = found.lock().ok()?.get(&stem).cloned() {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let matches = |p: &Path| samplevault_library::flp::is_audio(p) && p.file_stem().is_some_and(|s| s.to_string_lossy() == stem.as_str());
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(project) = project {
+        if let Ok(bytes) = std::fs::read(project) {
+            if let Ok(paths) = samplevault_library::flp::sample_paths(&bytes) {
+                candidates.extend(paths.iter().map(|p| samplevault_library::flp::resolve(p, home)));
+            }
+        }
+    }
+    if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
+        candidates.extend(samplevault_library::flp::audio_paths(&xml));
+    }
+    let mut path = candidates.into_iter().find(|p| matches(p) && p.is_file());
+    if path.is_none() && cfg!(target_os = "macos") {
+        let query = format!("kMDItemFSName == \"{}.*\"c", stem.replace('\\', "\\\\").replace('"', "\\\""));
+        if let Ok(out) = std::process::Command::new("/usr/bin/mdfind").arg(query).output() {
+            let mut hits: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout).lines().map(PathBuf::from).filter(|p| matches(p) && p.is_file()).collect();
+            hits.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
+            path = hits.into_iter().next();
+        }
+    }
+    let path = path?;
+    found.lock().ok()?.insert(stem, path.clone());
+    Some(path)
+}
+
 async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
     let Some(reply) = crate::fl_link::ask_open_project(app).await else {
-        let status = if fl_is_running() { "noLink" } else { "closed" };
+        let status = if fl_is_running() { "connecting" } else { "closed" };
         return OpenProject { status, title: None, project: None };
     };
     let title = reply["title"].as_str().map(str::to_string);
-    let Some(name) = title.as_deref().and_then(title_project) else {
-        return OpenProject { status: "untitled", title, project: None };
+    let Some(clips) = reply["clips"].as_array().cloned() else {
+        // The Link script FL loaded is from before clips; FL loads the new one when it starts again.
+        return OpenProject { status: "restart", title, project: None };
     };
-    let found = crate::blocking(move || {
-        Ok(project_file(&home, &name).map(|path| {
-            let (name, autosave) = project_name(&path);
-            let songs = samplevault_library::flp::songs(&path, &home, 30.0).unwrap_or_default();
-            FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs }
-        }))
+    let clips: Vec<String> = clips.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
+    let name = title.as_deref().and_then(title_project);
+    let project = crate::blocking(move || {
+        let file = name.as_deref().and_then(|n| project_file(&home, n));
+        let mut songs: Vec<samplevault_library::flp::Song> = Vec::new();
+        for clip in &clips {
+            let Some(path) = clip_file(clip, &home, file.as_deref()) else { continue };
+            if songs.iter().any(|s| Path::new(&s.path) == path) {
+                continue;
+            }
+            let Some(seconds) = samplevault_library::flp::audio_seconds(&path) else { continue };
+            if seconds >= 30.0 {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                songs.push(samplevault_library::flp::Song { path: path.to_string_lossy().into_owned(), name, seconds });
+            }
+        }
+        Ok(FlProject {
+            name: name.unwrap_or_else(|| "Untitled".into()),
+            file: file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+            modified: 0,
+            autosave: false,
+            songs,
+        })
     })
     .await
-    .ok()
-    .flatten();
-    match found {
-        Some(project) => OpenProject { status: "open", title, project: Some(project) },
-        None => OpenProject { status: "notFound", title, project: None },
-    }
+    .ok();
+    OpenProject { status: "open", title, project }
 }
 
 #[tauri::command]

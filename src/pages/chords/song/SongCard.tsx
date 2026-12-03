@@ -159,22 +159,20 @@ function Listening({ job, onCancel }: { job: SongJob; onCancel: () => void }) {
 function openProjectNote(open: OpenProject): string {
   switch (open.status) {
     case "closed":
-      return t("FL Studio is not open. Open FL Studio and your project; its songs show here.");
-    case "noLink":
-      return t("FL Studio is open but R9 Chords Link is not answering. In FL, open Options > MIDI settings and set an input to the R9 Chords Link script.");
-    case "untitled":
-      return t("FL Studio has no saved project open. Open your project, or save this one, and its songs show here.");
-    case "notFound":
-      return t("FL Studio has this project open but it has not been saved yet. Save it in FL and its songs show here.");
+      return t("FL Studio is not open.");
+    case "connecting":
+      return t("Connecting to FL Studio…");
+    case "restart":
+      return t("R9 updated its link with FL Studio. Close FL Studio and open it again once.");
     default:
-      return t("No song in this project yet: put the song's audio in the playlist, save, then look again. On a Mac, allow R9-CLOUD to read the folder the song is in if asked.");
+      return t("No song in this project yet. Drop a song in FL's playlist and it shows here.");
   }
 }
 
 /** The songs in the project open in FL Studio, as FL says, live. */
 function FlProjectSongs({ open, onPick, onRefresh }: { open: OpenProject | undefined; onPick: (path: string) => void; onRefresh: () => void }) {
   const project = open?.status === "open" ? open.project : null;
-  const live = open && open.status !== "closed" && open.status !== "noLink";
+  const live = open?.status === "open";
   return (
     <section className="song-projects" aria-labelledby="song-projects-title" aria-live="polite">
       <div className="song-projects-head">
@@ -190,7 +188,6 @@ function FlProjectSongs({ open, onPick, onRefresh }: { open: OpenProject | undef
         <p className="song-projects-note">{t("Asking FL Studio…")}</p>
       ) : !project || project.songs.length === 0 ? (
         <p className="song-projects-note">
-          {open.status === "notFound" && open.title ? `${open.title}: ` : ""}
           {openProjectNote(open)}
         </p>
       ) : (

@@ -49,7 +49,7 @@ export interface FlProject {
 
 /** What FL Studio has open, as FL says (see chord_ai_fl_project). */
 export interface OpenProject {
-  status: "closed" | "noLink" | "untitled" | "notFound" | "open";
+  status: "closed" | "connecting" | "restart" | "open";
   title: string | null;
   project: FlProject | null;
 }

@@ -54,6 +54,7 @@ KIND_IMPORT = 0x16  # chords from a song: a new pattern with the chords (and bas
 BASS_WORDS = ("bass", "808", "sub")
 SUFFIX = " Chords"
 CT_GEN_PLUG, CT_LAYER = 2, 3  # channels.getChannelType: plugin instrument, layer
+CT_SAMPLER, CT_AUDIO_CLIP = 0, 4  # channels.getChannelType: sampler, audio clip
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
 CHORD_WORDS = ("chord", "pad", "keys", "piano", "rhodes", "organ", "synth", "pluck", "string")
 # What FL reports when a piano roll script edits notes: HW_Dirty_Undo (0x20000)
@@ -119,7 +120,22 @@ def project_state():
         changed = general.getChangedFlag()
     except Exception:
         changed = None
-    return {"title": title, "changed": changed}
+    return {"title": title, "changed": changed, "clips": audio_channels()}
+
+
+def audio_channels():
+    """Names of the channels that play audio files (audio clips and samplers),
+    live from FL: a song dropped in the playlist shows here before any save.
+    FL names them after their file."""
+    out = []
+    for i in range(channels.channelCount()):
+        try:
+            kind = channels.getChannelType(i)
+        except Exception:
+            continue
+        if kind in (CT_SAMPLER, CT_AUDIO_CLIP):
+            out.append(channels.getChannelName(i))
+    return out
 
 
 def hello():
