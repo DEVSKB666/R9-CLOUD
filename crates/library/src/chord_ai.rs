@@ -176,7 +176,7 @@ pub fn transcribe(
     let beat_times = peaks(&logits.iter().map(|f| f[0]).collect::<Vec<_>>());
     let downbeats = snap(&peaks(&logits.iter().map(|f| f[1]).collect::<Vec<_>>()), &beat_times);
     let grid = fit_grid(&beat_times, &downbeats);
-    let (chords, key) = decode_song(&probs, &info.heads, vocab, None, &chord_beats(&grid, &beat_times, mono.len() as f64 / SAMPLE_RATE as f64));
+    let (chords, key) = decode_song(&probs, &info.heads, vocab, None, &chord_beats(&grid, &beat_times, mono.len() as f64 / SAMPLE_RATE as f64), grid.per_bar as usize);
     let transcript = Transcript {
         duration: mono.len() as f64 / SAMPLE_RATE as f64,
         bpm: grid.bpm,
@@ -195,7 +195,7 @@ pub fn transcribe(
 ///
 /// With `beats` (seconds), chords change only on a beat: the frames between
 /// two beats vote together, as songs change chord on the beat.
-pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key: Option<Key>, beats: &[f64]) -> (Vec<ChordSpan>, Option<Key>) {
+pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key: Option<Key>, beats: &[f64], per_bar: usize) -> (Vec<ChordSpan>, Option<Key>) {
     let width: usize = heads.iter().sum();
     let frames = probs.len() / width;
     if frames == 0 || vocab.is_empty() {
@@ -204,7 +204,10 @@ pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key:
     let obs = observations(probs, width, heads, vocab);
     let m = vocab.len();
     let bounds = segments(beats, frames);
-    let seg_obs = sum_segments(&obs, m, &bounds);
+    let mut seg_obs = sum_segments(&obs, m, &bounds);
+    if !beats.is_empty() && per_bar > 0 {
+        seg_obs = with_repeats(&seg_obs, m, &beat_features(probs, width, heads, &bounds), per_bar);
+    }
     let decode = |allowed: Option<&[bool]>| expand(&viterbi(&seg_obs, m, allowed), &bounds, frames);
     let free = decode(None);
     let free_spans = spans(&free, vocab);
@@ -589,6 +592,80 @@ fn segments(beats: &[f64], frames: usize) -> Vec<usize> {
     bounds
 }
 
+/// What each beat sounds like to the model, for finding repeats: the mean
+/// of its triad and bass probabilities, scaled to length 1.
+fn beat_features(probs: &[f32], width: usize, heads: &[usize; 6], bounds: &[usize]) -> Vec<Vec<f32>> {
+    let size = heads[0] + heads[1];
+    bounds
+        .windows(2)
+        .map(|w| {
+            let mut f = vec![0.0f32; size];
+            for t in w[0]..w[1] {
+                for (k, v) in f.iter_mut().enumerate() {
+                    *v += probs[t * width + k];
+                }
+            }
+            let norm = f.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+            f.iter_mut().for_each(|v| *v /= norm);
+            f
+        })
+        .collect()
+}
+
+/// How close two beats' surroundings must be (mean cosine over two bars
+/// either side) to count as the same place in a repeat of the song's part.
+const REPEAT_SIMILAR: f32 = 0.9;
+const REPEAT_MOST: usize = 8;
+
+/// The song's repeats vote together: each beat's evidence is averaged with
+/// the same beat in the parts that repeat it (a chorus with each other
+/// chorus), weighted by how alike their surroundings sound, so a repeat the
+/// model hears less clearly gets the chord the clearer ones show. A beat
+/// unlike any other keeps its own evidence.
+fn with_repeats(seg_obs: &[f32], m: usize, features: &[Vec<f32>], per_bar: usize) -> Vec<f32> {
+    let n = features.len();
+    let reach = 2 * per_bar;
+    let cos = |a: usize, b: usize| features[a].iter().zip(&features[b]).map(|(x, y)| x * y).sum::<f32>();
+    let mut out = seg_obs.to_vec();
+    for i in 0..n {
+        let mut votes: Vec<(f32, usize)> = Vec::new();
+        let mut lag = per_bar;
+        while lag < n {
+            for j in [i.checked_sub(lag), Some(i + lag).filter(|&j| j < n)].into_iter().flatten() {
+                let (mut sum, mut count) = (0.0f32, 0usize);
+                for k in 0..=2 * reach {
+                    let (Some(a), Some(b)) = ((i + k).checked_sub(reach), (j + k).checked_sub(reach)) else { continue };
+                    if a < n && b < n {
+                        sum += cos(a, b);
+                        count += 1;
+                    }
+                }
+                if count > reach {
+                    let similar = sum / count as f32;
+                    if similar >= REPEAT_SIMILAR {
+                        votes.push(((similar - REPEAT_SIMILAR) / (1.0 - REPEAT_SIMILAR), j));
+                    }
+                }
+            }
+            lag += per_bar;
+        }
+        votes.sort_by(|a, b| b.0.total_cmp(&a.0));
+        votes.truncate(REPEAT_MOST);
+        let total: f32 = 1.0 + votes.iter().map(|v| v.0).sum::<f32>();
+        if votes.is_empty() {
+            continue;
+        }
+        for c in 0..m {
+            let mut v = seg_obs[i * m + c];
+            for &(w, j) in &votes {
+                v += w * seg_obs[j * m + c];
+            }
+            out[i * m + c] = v / total;
+        }
+    }
+    out
+}
+
 /// Each stretch's log probability per chord: the sum over its frames.
 fn sum_segments(obs: &[f32], m: usize, bounds: &[usize]) -> Vec<f32> {
     let mut out = vec![0.0f32; (bounds.len() - 1) * m];
@@ -919,6 +996,33 @@ mod tests {
         eprintln!("grid {:?} key {:?}", t.grid, t.key);
     }
 
+    /// R9_CHART=chart.json R9_CHORDS_DIR=model cargo test -p samplevault-library --lib chord_ai::tests::repeats -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn repeats_on_a_saved_chart() {
+        let chart_path = std::path::PathBuf::from(std::env::var("R9_CHART").expect("R9_CHART"));
+        let chart: serde_json::Value = serde_json::from_slice(&std::fs::read(&chart_path).unwrap()).unwrap();
+        let t: Transcript = serde_json::from_value(chart["transcript"].clone()).unwrap();
+        let (info, vocab) = load_vocab(std::path::Path::new(&std::env::var("R9_CHORDS_DIR").unwrap())).unwrap();
+        let probs = read_probs(&chart_path.with_extension("probs"), info.heads.iter().sum()).unwrap();
+        let grid = t.grid.unwrap();
+        let beats = chord_beats(&grid, &t.beats, t.duration);
+        let spb = 60.0 / grid.bpm;
+        for per_bar in [0usize, 4] {
+            let (chords, key) = decode_song(&probs, &info.heads, &vocab, t.key, &beats, per_bar);
+            // label per bar-beat, and changes off the bar line
+            let off: Vec<String> = chords.iter().filter(|c| c.start > 0.0).filter_map(|c| {
+                let beat = ((c.start - grid.offset) / spb).round() as i64;
+                (beat.rem_euclid(grid.per_bar as i64) != 0).then(|| format!("{:.1}:{}", c.start, c.label))
+            }).collect();
+            let mut labels = std::collections::BTreeMap::<String, usize>::new();
+            for c in &chords { *labels.entry(c.label.clone()).or_default() += 1; }
+            eprintln!("repeats {} key {:?}: {} chords, {} off the bar line {:?}", per_bar > 0, key, chords.len(), off.len(), &off[..off.len().min(12)]);
+            eprintln!("  {:?}", labels);
+            eprintln!("  {}", chords.iter().take(60).map(|c| format!("{:.1}:{}", c.start, c.label)).collect::<Vec<_>>().join(" "));
+        }
+    }
+
     fn dirs_runtime() -> std::path::PathBuf {
         std::path::PathBuf::from(std::env::var("HOME").unwrap())
             .join("Library/Application Support/studio.samplevault.desktop/optional-features/stems/runtime")
@@ -1040,9 +1144,9 @@ mod tests {
                 row[head] = 0.9;
             }
         }
-        let (free, _) = decode_song(&probs, &heads, &vocab[..], Some(Key { tonic: 2, minor: false }), &[]);
+        let (free, _) = decode_song(&probs, &heads, &vocab[..], Some(Key { tonic: 2, minor: false }), &[], 0);
         assert!(free.iter().any(|c| c.label == "D:maj"));
-        let (locked, key) = decode_song(&probs, &heads, &vocab[..], None, &[]);
+        let (locked, key) = decode_song(&probs, &heads, &vocab[..], None, &[], 0);
         assert_eq!(key, Some(Key { tonic: 0, minor: false }));
         assert!(locked.iter().all(|c| c.label != "D:maj"), "{locked:?}");
         let flagged = locked.iter().find(|c| c.heard.is_some()).expect("a flagged chord");
@@ -1061,13 +1165,36 @@ mod tests {
         frames.extend(vec![2usize; 43]);
         let probs = probs(&frames);
         let beat = 40.0 * 512.0 / 22050.0;
-        let (spans, _) = decode_song(&probs, &[73, 13, 4, 4, 3, 3], &vocab(), Some(Key { tonic: 0, minor: false }), &[beat]);
+        let (spans, _) = decode_song(&probs, &[73, 13, 4, 4, 3, 3], &vocab(), Some(Key { tonic: 0, minor: false }), &[beat], 4);
         let am = spans.iter().find(|c| c.label == "A:min").unwrap();
         assert!((am.start - beat).abs() < 1e-9, "{}", am.start);
         let grid = Grid { bpm: 120.0, offset: 0.2, per_bar: 4, steady: true };
         assert_eq!(chord_beats(&grid, &[], 1.3), vec![0.2, 0.7, 1.2]);
         let loose = Grid { steady: false, ..grid };
         assert_eq!(chord_beats(&loose, &[0.0, 0.5, 1.0, 2.5], 3.0), vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]);
+    }
+
+    #[test]
+    fn repeats_vote_together() {
+        // A two-chord, eight-beat loop heard 6 times; in one repeat the model
+        // hears beat 3 as the other chord. The repeats outvote it.
+        let m = 2;
+        let mut feats = Vec::new();
+        let mut obs = Vec::new();
+        for rep in 0..6 {
+            for beat in 0..8 {
+                let chord = if beat < 4 { 0 } else { 1 };
+                let heard = if rep == 2 && beat == 3 { 1 - chord } else { chord };
+                feats.push(if chord == 0 { vec![1.0f32, 0.0] } else { vec![0.0, 1.0] });
+                obs.extend(if heard == 0 { [-1.0f32, -3.0] } else { [-3.0, -1.0] });
+            }
+        }
+        let out = with_repeats(&obs, m, &feats, 4);
+        let i = 2 * 8 + 3;
+        assert!(out[i * m] > out[i * m + 1], "{:?}", &out[i * m..i * m + 2]);
+        // a beat unlike any other keeps its evidence
+        let lone = with_repeats(&obs[..8 * m], m, &feats[..8], 4);
+        assert_eq!(lone[..], obs[..8 * m]);
     }
 
     #[test]

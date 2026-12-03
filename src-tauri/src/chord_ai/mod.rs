@@ -398,7 +398,7 @@ pub async fn chord_ai_rekey(state: tauri::State<'_, State>, file: String, key: K
         let t = &chart.transcript;
         let grid = t.grid.unwrap_or_else(|| ai::fit_grid(&t.beats, &t.downbeats));
         let beats = ai::chord_beats(&grid, &t.beats, t.duration);
-        let (chords, key) = ai::decode_song(&probs, &info.heads, &vocab, Some(key), &beats);
+        let (chords, key) = ai::decode_song(&probs, &info.heads, &vocab, Some(key), &beats, grid.per_bar as usize);
         chart.transcript.chords = chords;
         chart.transcript.key = key;
         chart.edited = false;
