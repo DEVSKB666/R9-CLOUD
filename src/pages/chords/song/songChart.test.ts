@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runFromChords } from "../../../lib/chords/engine";
-import { beatAt, chordAt, chordName, songKey, chordsForFl, meter, secondsAt, toBars, withChord, type ChordSpan, type Transcript } from "./songChart";
+import { beatAt, chartKey, chordAt, chordName, chordsForFl, chordsInKey, fillBeats, flTempo, keyInfo, meter, secondsAt, songKey, timeline, toBars, unsure, withChord, withGuess, type ChordSpan, type Transcript } from "./songChart";
 
 /** 120 bpm, a bar every 2 s from 0.5 s, chords Am F C G one bar each, twice. */
 function song(): Transcript {
@@ -79,5 +79,69 @@ describe("song chord chart", () => {
     expect(songKey(bm)?.name).toBe("B minor");
     expect(songKey([])).toBeNull();
     expect(chordAt(pop, 5)).toBe(1);
+  });
+
+  /** Everything (Dabin): 160 BPM, a downbeat at 0.3 s, C F Am G a bar each. */
+  function steady(): Transcript {
+    const spb = 60 / 160;
+    const roots: [number, string][] = [[0, "maj"], [5, "maj"], [9, "min"], [7, "maj"]];
+    const chords: ChordSpan[] = [];
+    for (let bar = 0; bar < 64; bar++) {
+      const [root, quality] = roots[bar % 4];
+      // the model's chord changes land up to 60 ms off the beat
+      chords.push({ start: 0.3 + bar * 4 * spb + 0.04, end: 0.3 + (bar + 1) * 4 * spb + 0.04, label: "", root, quality, bass: null });
+    }
+    // a breakdown: the beat model found no beats from 30 s to 40 s
+    const beats = Array.from({ length: 400 }, (_, k) => 0.3 + k * spb).filter((t) => t < 30 || t > 40);
+    return { duration: 97, bpm: 160, beats, downbeats: [], chords, grid: { bpm: 160, offset: 0.3, perBar: 4, steady: true }, key: { tonic: 0, minor: false } };
+  }
+
+  it("lays bars on the steady grid, through a breakdown", () => {
+    const t = steady();
+    const time = timeline(t);
+    expect(time.steady).toBe(true);
+    expect(time.zero).toBeCloseTo(-0.8);
+    const bars = toBars(t);
+    // bar 1 is the 0.8 beats before the first downbeat (long enough to keep)
+    expect(bars[0].start).toBe(0);
+    expect(bars[1].start).toBeCloseTo(0.3);
+    // every bar after the breakdown still holds its own chord
+    const names = bars.slice(1, 65).map((b) => b.chords.find((c) => !c.carried)?.name);
+    expect(names.every((n, i) => n === ["C", "F", "Am", "G"][i % 4])).toBe(true);
+  });
+
+  it("gives FL beats from the song's start, on the grid", () => {
+    const t = steady();
+    const bars = toBars(t);
+    const all = chordsForFl(t, bars, 0, bars.length - 1);
+    // the first chord starts on the first downbeat: 0.3 s = 0.8 beats into the clip
+    expect(all[0][0]).toBeCloseTo(0.8);
+    expect(all[0][1]).toBeCloseTo(4.8);
+    // bar 40 (after the breakdown) starts 39 bars later, exactly
+    expect(all[39][0]).toBeCloseTo(0.8 + 39 * 4);
+    expect(flTempo(t)).toBe(160);
+    // from a later bar: from that bar's downbeat
+    const loop = chordsForFl(t, bars, 9, 12);
+    expect(loop[0].slice(0, 3)).toEqual([0, 4, 0]);
+    expect(loop.length).toBe(4);
+  });
+
+  it("puts back the beats a breakdown leaves out", () => {
+    expect(fillBeats([0, 0.5, 1, 2.5, 3])).toEqual([0, 0.5, 1, 1.5, 2, 2.5, 3]);
+  });
+
+  it("knows the key, its chords and the chords to check", () => {
+    const t = steady();
+    expect(chartKey(t)?.name).toBe("C major");
+    expect(keyInfo(2, true).notes).toEqual(["D", "E", "F", "G", "A", "Bb", "C"]);
+    const names = chordsInKey(keyInfo(9, true)).map((g) => chordName(g));
+    expect(names).toEqual(expect.arrayContaining(["Am", "C", "Dm", "E", "E7", "F", "G", "Bdim"]));
+    expect(names).not.toContain("D");
+    const flagged: ChordSpan = { ...t.chords[0], confidence: 0.3, heard: { label: "D:maj", root: 2, quality: "maj", bass: null } };
+    expect(unsure(flagged)).toBe(true);
+    expect(unsure(t.chords[0])).toBe(false);
+    const fixed = withGuess([flagged], 0, flagged.heard!);
+    expect(fixed[0]).toMatchObject({ root: 2, quality: "maj", confidence: 1, heard: null });
+    expect(unsure(withChord([flagged], 0, 0, "maj")[0])).toBe(false);
   });
 });

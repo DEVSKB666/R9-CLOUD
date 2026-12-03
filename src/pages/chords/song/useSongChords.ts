@@ -32,6 +32,21 @@ export interface HistoryItem {
   duration: number;
 }
 
+export interface FlSong {
+  path: string;
+  name: string;
+  seconds: number;
+}
+
+export interface FlProject {
+  name: string;
+  file: string;
+  /** Milliseconds since 1970. */
+  modified: number;
+  autosave: boolean;
+  songs: FlSong[];
+}
+
 export interface PlayerStatus {
   playing: boolean;
   position: number;
@@ -75,7 +90,19 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [player, setPlayer] = useState<PlayerStatus | null>(null);
   const [sending, setSending] = useState(false);
+  /** undefined while looking, null when FL has no project file yet. */
+  const [project, setProject] = useState<FlProject | null | undefined>(undefined);
+  const [rekeying, setRekeying] = useState(false);
   const loadedFile = useRef<string | null>(null);
+
+  const refreshProject = useCallback(async () => {
+    setProject(undefined);
+    try {
+      setProject(await call<FlProject | null>("chord_ai_fl_project"));
+    } catch {
+      setProject(null);
+    }
+  }, []);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -90,6 +117,7 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
     void call<FeatureStatus>("chord_ai_status").then(setStatus).catch(() => setStatus(null));
     void call<SongJob | null>("chord_ai_job").then((running) => running && setJob(running)).catch(() => {});
     void refreshHistory();
+    void refreshProject();
     const progress = listen<SongJob>("chord-ai-progress", (event) => {
       const next = event.payload;
       setJob(next.stage === "done" || next.stage === "cancelled" ? null : next);
@@ -108,7 +136,7 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
       void progress.then((f) => f());
       void transfer.then((f) => f());
     };
-  }, [notify, refreshHistory]);
+  }, [notify, refreshHistory, refreshProject]);
 
   // The song's position while it plays under the chart.
   useEffect(() => {
@@ -214,6 +242,22 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
     [chart, notify],
   );
 
+  /** Decode the chart again, held to another key. */
+  const rekey = useCallback(
+    async (tonic: number, minor: boolean) => {
+      if (!chart) return;
+      setRekeying(true);
+      try {
+        setChart(await call<Chart>("chord_ai_rekey", { file: chart.file, key: { tonic, minor } }));
+      } catch (e) {
+        notify(errorMessage(e), true);
+      } finally {
+        setRekeying(false);
+      }
+    },
+    [chart, notify],
+  );
+
   /** Play/pause the song; `at` (seconds) seeks first. */
   const play = useCallback(
     async (at?: number) => {
@@ -271,6 +315,10 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
     history,
     player,
     sending,
+    project,
+    rekeying,
+    refreshProject,
+    rekey,
     install,
     start,
     pickAndStart,

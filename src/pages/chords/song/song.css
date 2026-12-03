@@ -47,10 +47,9 @@
 
 .song-drop {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 22px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
   border-radius: var(--r-card);
   border: 1px dashed var(--line);
   background: transparent;
@@ -68,9 +67,13 @@
   outline: 2px solid var(--signal);
   outline-offset: 2px;
 }
+.song-drop span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .song-drop strong {
-  font-family: var(--font-display);
-  font-size: 1.15rem;
+  font-weight: 600;
 }
 .song-drop small {
   color: var(--fog);
@@ -389,31 +392,348 @@
 .key-scale.is-dark {
   fill: #c9c4e8;
 }
-.song-scale {
+
+/* Songs in the FL projects worked on last: the first way in. */
+.song-projects,
+.song-history-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
-.song-scale ol {
+.song-projects-head {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+.song-projects h3,
+.song-history-box h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--paper);
+}
+.song-projects-note {
+  margin: 0;
+  max-width: 64ch;
+  color: var(--fog);
+  line-height: 1.55;
+}
+.song-project {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 8px;
+  border: 1px solid color-mix(in srgb, var(--signal) 45%, var(--line));
+  border-radius: var(--r-card);
+}
+.song-project ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.song-scale li {
+.song-project-name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.song-project-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.song-project-name small {
+  flex: none;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.song-project-song {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--paper);
+  text-align: left;
+  cursor: pointer;
+}
+.song-project-song svg {
+  flex: none;
+  color: var(--dim);
+}
+.song-project-song span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.song-project-song small {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.song-project-song em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--signal);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.song-project-song:hover,
+.song-project-song:focus-visible {
+  background: var(--signal-soft);
+}
+.song-project-song:hover em,
+.song-project-song:focus-visible em {
+  opacity: 1;
+}
+.song-project-song:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
+}
+
+/* The key: the loud thing. Its name is a select (change it to hold the
+   chords to another key), its scale a run of notes beside the tempo. */
+.song-keybar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 14px 28px;
+  padding: 16px 18px;
+  border-radius: var(--r-card);
+  background: linear-gradient(135deg, var(--signal-soft), transparent 60%);
+  border: 1px solid color-mix(in srgb, var(--signal) 30%, var(--line));
+}
+@media (max-width: 760px) {
+  .song-keybar {
+    grid-template-columns: 1fr;
+  }
+}
+.song-key,
+.song-tempo {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+.song-key-label {
+  color: var(--fog);
+  font-size: 0.82rem;
+}
+.song-key-pick {
+  position: relative;
+  align-self: flex-start;
+  border-radius: var(--r-control);
+}
+.song-key-name {
+  display: block;
+  padding-right: 22px;
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 3.4vw, 2.8rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--signal);
+}
+.song-key-name::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 0.45em;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.7;
+}
+.song-key-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.song-key-pick:focus-within {
+  outline: 2px solid var(--signal);
+  outline-offset: 4px;
+}
+.song-key-pick:has(select:disabled) {
+  opacity: 0.6;
+}
+.song-scale-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.song-scale-notes li {
   display: grid;
   place-items: center;
-  min-width: 34px;
-  height: 34px;
-  padding: 0 4px;
-  border-radius: var(--r-control);
-  border: 1px solid var(--line);
+  min-width: 32px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--separator);
   color: var(--paper);
   font-family: var(--font-display);
   font-weight: 600;
 }
-.song-scale li.is-tonic {
-  border-color: var(--signal);
+.song-scale-notes li.is-tonic {
+  background: var(--signal);
+  color: #1b1306;
+}
+.song-tempo strong {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 1.9rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.song-tempo strong small {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--fog);
+}
+.song-tempo-note {
+  color: var(--dim);
+  font-size: 0.82rem;
+}
+.song-tempo-note.is-moving {
   color: var(--signal);
+}
+.song-check {
+  display: flex;
+  align-items: flex-end;
+}
+.song-check-button {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 6px;
+  border: 1px dashed var(--signal);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--paper);
+  font-weight: 600;
+  cursor: pointer;
+}
+.song-check-button:hover {
+  background: var(--signal-soft);
+}
+.song-check-button:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.song-check-count {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--signal);
+  color: #1b1306;
+  font-variant-numeric: tabular-nums;
+}
+.song-check-done {
+  color: var(--pulse);
+  font-weight: 600;
+}
+
+/* A chord the AI is not sure of: a dashed amber edge and a dot. */
+.song-chord.is-unsure {
+  position: relative;
+  border: 1px dashed color-mix(in srgb, var(--signal) 75%, transparent);
+}
+.song-chord.is-unsure::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+.song-chord.is-unsure.is-editing {
+  border-style: solid;
+}
+
+.song-editor-why {
+  margin: 0;
+  color: var(--fog);
+  line-height: 1.5;
+}
+.song-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.song-suggest-chord {
+  display: flex;
+  min-width: 92px;
+  min-height: 56px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--paper);
+  text-align: left;
+  cursor: pointer;
+}
+.song-suggest-chord strong {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  line-height: 1.1;
+}
+.song-suggest-chord small {
+  color: var(--dim);
+  font-size: 0.76rem;
+}
+.song-suggest-chord:hover {
+  border-color: var(--signal);
+}
+.song-suggest-chord[aria-checked="true"] {
+  border-color: var(--signal);
+  background: var(--signal-soft);
+}
+.song-suggest-chord.is-outside {
+  border-style: dashed;
+}
+.song-suggest-chord:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.song-editor-more summary {
+  width: max-content;
+  color: var(--fog);
+  cursor: pointer;
+}
+.song-editor-more[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .song-project-song em {
+    transition: none;
+  }
 }

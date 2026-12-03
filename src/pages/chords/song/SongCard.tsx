@@ -1,14 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { AudioLines, Download, FileAudio, Pause, Play, Send, Trash2, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { AudioLines, Download, FileAudio, Pause, Play, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { t } from "../../../lib/i18n";
 import { Options, runFromChords, type OptionInput } from "../../../lib/chords/engine";
 import { pcName } from "../../../lib/chords/theory";
 import { GlassSwitch } from "../../../components/glassyui/glass-switch";
 import { ChordRoll } from "../ChordRoll";
+import { useEffects } from "../../../motion/EffectsProvider";
 import { ChordKeys } from "./ChordKeys";
-import { chordAt, chordName, chordsForFl, EDIT_QUALITIES, songKey, toBars, withChord, type Bar, type Chart } from "./songChart";
-import { songJobFraction, useSongChords, type SongJob } from "./useSongChords";
+import {
+  chartKey,
+  chordAt,
+  chordName,
+  chordsForFl,
+  chordsInKey,
+  EDIT_QUALITIES,
+  flTempo,
+  keyInfo,
+  timeline,
+  toBars,
+  unsure,
+  withChord,
+  withGuess,
+  type Bar,
+  type Chart,
+  type Guess,
+  type SongKey,
+} from "./songChart";
+import { songJobFraction, useSongChords, type FlProject, type SongJob } from "./useSongChords";
 import "./song.css";
 
 const AUDIO = /\.(wav|mp3|flac|aiff?|m4a|ogg|aac|wv)$/i;
@@ -39,7 +59,6 @@ function stageText(job: SongJob): string {
  *  put chords and bass into FL Studio. */
 export function SongCard({ options, notify }: { options: OptionInput; notify: (message: string, error?: boolean) => void }) {
   const song = useSongChords(notify);
-  const key = useMemo(() => (song.chart ? songKey(song.chart.transcript.chords) : null), [song.chart]);
   const [dropping, setDropping] = useState(false);
   const installed = !!song.status?.installed;
 
@@ -78,24 +97,6 @@ export function SongCard({ options, notify }: { options: OptionInput; notify: (m
       <header className="chords-card-head">
         <AudioLines size={16} aria-hidden="true" />
         <h2 id="song-card-title">{t("Chords from a song")}</h2>
-        {song.chart && (
-          <dl className="chords-facts">
-            {key && (
-              <div>
-                <dt>{t("Key")}</dt>
-                <dd>{key.name}</dd>
-              </div>
-            )}
-            <div>
-              <dt>{t("Tempo")}</dt>
-              <dd>{Math.round(song.chart.transcript.bpm)} BPM</dd>
-            </div>
-            <div>
-              <dt>{t("Length")}</dt>
-              <dd>{clock(song.chart.transcript.duration)}</dd>
-            </div>
-          </dl>
-        )}
       </header>
       {!song.status ? null : !song.status.supported ? (
         <p className="chords-empty">{t("Chords from a song works on Mac and 64-bit Windows.")}</p>
@@ -153,39 +154,168 @@ function Listening({ job, onCancel }: { job: SongJob; onCancel: () => void }) {
   );
 }
 
+const timeOfDay = (ms: number) => {
+  const d = new Date(ms);
+  const today = new Date();
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === today.toDateString() ? time : `${d.getDate()}/${d.getMonth() + 1} ${time}`;
+};
+
+/** The songs in the project open in FL Studio. */
+function FlProjectSongs({ project, onPick, onRefresh }: { project: FlProject | null | undefined; onPick: (path: string) => void; onRefresh: () => void }) {
+  return (
+    <section className="song-projects" aria-labelledby="song-projects-title">
+      <div className="song-projects-head">
+        <h3 id="song-projects-title">{t("Songs in the project open in FL")}</h3>
+        <button className="icon-button" aria-label={t("Look again")} onClick={onRefresh}>
+          <RefreshCw size={14} />
+        </button>
+      </div>
+      {project === undefined ? (
+        <p className="song-projects-note">{t("Looking at the project open in FL…")}</p>
+      ) : project === null ? (
+        <p className="song-projects-note">{t("FL Studio has not saved this project yet. Save it once (or wait for FL's autosave), then look again.")}</p>
+      ) : (
+        <div className="song-project is-latest">
+          <div className="song-project-name">
+            <strong title={project.file}>{project.name}</strong>
+            <small>
+              {project.autosave ? t("autosaved") : t("saved")} {timeOfDay(project.modified)}
+            </small>
+          </div>
+          {project.songs.length === 0 ? (
+            <p className="song-projects-note">
+              {t("No song in this project yet: put the song's audio in the playlist, save, then look again. On a Mac, allow R9-CLOUD to read the folder the song is in if asked.")}
+            </p>
+          ) : (
+            <ul>
+              {project.songs.map((s) => (
+                <li key={s.path}>
+                  <button className="song-project-song" onClick={() => onPick(s.path)} title={s.path}>
+                    <AudioLines size={15} aria-hidden="true" />
+                    <span>{s.name}</span>
+                    <small>{clock(s.seconds)}</small>
+                    <em>{t("Find chords")}</em>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Start({ song, dropping }: { song: Song; dropping: boolean }) {
   return (
     <div className="song-start">
+      <FlProjectSongs project={song.project} onPick={(path) => void song.start(path)} onRefresh={() => void song.refreshProject()} />
       <button className={`song-drop ${dropping ? "is-over" : ""}`} onClick={() => void song.pickAndStart()}>
-        <FileAudio size={22} aria-hidden="true" />
-        <strong>{dropping ? t("Drop to listen") : t("Choose a song")}</strong>
-        <small>{t("or drop an audio file here. A 4-minute song takes about half a minute.")}</small>
+        <FileAudio size={18} aria-hidden="true" />
+        <span>
+          <strong>{dropping ? t("Drop to listen") : t("Another song")}</strong>
+          <small>{t("Choose an audio file or drop one here. A 4-minute song takes about half a minute.")}</small>
+        </span>
       </button>
-      <small className="song-credit">{t("Chord AI: Music X Lab (ISMIR 2019) and Beat This! (JKU Linz), MIT licence. Runs on this computer.")}</small>
       {song.history.length > 0 && (
-        <ul className="song-history" aria-label={t("Songs you listened to")}>
-          {song.history.slice(0, 6).map((item) => (
-            <li key={item.file}>
-              <button className="song-history-open" onClick={() => void song.open(item.file)}>
-                <strong>{item.title}</strong>
-                <small>
-                  {Math.round(item.bpm)} BPM · {clock(item.duration)}
-                </small>
-              </button>
-              <button className="icon-button" aria-label={`${t("Delete")} ${item.title}`} onClick={() => void song.remove(item.file)}>
-                <Trash2 size={14} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <section className="song-history-box" aria-labelledby="song-history-title">
+          <h3 id="song-history-title">{t("Songs you listened to")}</h3>
+          <ul className="song-history">
+            {song.history.slice(0, 6).map((item) => (
+              <li key={item.file}>
+                <button className="song-history-open" onClick={() => void song.open(item.file)}>
+                  <strong>{item.title}</strong>
+                  <small>
+                    {Math.round(item.bpm * 10) / 10} BPM, {clock(item.duration)}
+                  </small>
+                </button>
+                <button className="icon-button" aria-label={`${t("Delete")} ${item.title}`} onClick={() => void song.remove(item.file)}>
+                  <Trash2 size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
+      <small className="song-credit">{t("Chord AI: Music X Lab (ISMIR 2019) and Beat This! (JKU Linz), MIT licence. Runs on this computer.")}</small>
+    </div>
+  );
+}
+
+const KEYS_TO_PICK = Array.from({ length: 24 }, (_, i) => keyInfo(i % 12, i >= 12));
+
+/** The song's key, large: change it to hold the chords to another key. Its
+ *  scale, the tempo, and the chords the AI wants checked. */
+function KeyBar({ chart, songKey, toCheck, rekeying, onRekey, onCheck }: { chart: Chart; songKey: SongKey | null; toCheck: number; rekeying: boolean; onRekey: (tonic: number, minor: boolean) => void; onCheck: () => void }) {
+  const grid = chart.transcript.grid;
+  const tempo = flTempo(chart.transcript);
+  const value = songKey ? `${songKey.tonic}:${songKey.mode === "minor" ? 1 : 0}` : "";
+  return (
+    <div className="song-keybar">
+      <div className="song-key">
+        <span className="song-key-label">{t("Key")}</span>
+        <label className="song-key-pick">
+          <span className="song-key-name" aria-hidden="true">
+            {songKey?.name ?? "–"}
+          </span>
+          <select
+            aria-label={t("Hold the chords to another key")}
+            value={value}
+            disabled={rekeying}
+            onChange={(e) => {
+              const [tonic, minor] = e.target.value.split(":").map(Number);
+              onRekey(tonic, minor === 1);
+            }}
+          >
+            {KEYS_TO_PICK.map((k) => (
+              <option key={`${k.tonic}:${k.mode}`} value={`${k.tonic}:${k.mode === "minor" ? 1 : 0}`}>
+                {k.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {songKey && (
+          <ol className="song-scale-notes" aria-label={`${t("Scale")} ${songKey.name}`}>
+            {songKey.notes.map((n, i) => (
+              <li key={n} className={i === 0 ? "is-tonic" : ""}>
+                {n}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+      <div className="song-tempo">
+        <span className="song-key-label">{t("Tempo")}</span>
+        <strong>
+          {tempo}
+          <small>BPM</small>
+        </strong>
+        <span className={`song-tempo-note ${grid && !grid.steady ? "is-moving" : ""}`}>
+          {grid && !grid.steady ? t("The tempo moves in this song; FL's notes follow it on average.") : `${grid?.perBar ?? 4}/4, ${t("steady")}`}
+        </span>
+      </div>
+      <div className="song-check">
+        {toCheck > 0 ? (
+          <button className="song-check-button" onClick={onCheck}>
+            <span className="song-check-count">{toCheck}</span>
+            <span>{toCheck === 1 ? t("chord to check") : t("chords to check")}</span>
+          </button>
+        ) : (
+          <span className="song-check-done">{t("All chords sure")}</span>
+        )}
+      </div>
     </div>
   );
 }
 
 function ChartView({ chart, options, song }: { chart: Chart; options: OptionInput; song: Song }) {
-  const key = useMemo(() => songKey(chart.transcript.chords), [chart.transcript.chords]);
+  const { level } = useEffects();
+  const key = useMemo(() => chartKey(chart.transcript), [chart.transcript]);
   const flats = key?.flats ?? false;
+  const time = useMemo(() => timeline(chart.transcript), [chart.transcript]);
+  const toCheck = useMemo(() => chart.transcript.chords.map((c, i) => (unsure(c) ? i : -1)).filter((i) => i >= 0), [chart.transcript.chords]);
+  const inKey = useMemo(() => (key ? chordsInKey(key) : []), [key]);
   const bars = useMemo(() => toBars(chart.transcript, flats), [chart.transcript, flats]);
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState(Math.max(0, bars.length - 1));
@@ -221,9 +351,25 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
     if (editing == null) return;
     void song.save(withChord(chart.transcript.chords, editing, root, quality));
   };
+  const setGuess = (guess: Guess) => {
+    if (editing == null) return;
+    void song.save(withGuess(chart.transcript.chords, editing, guess));
+  };
+  /** Open the next chord to check after the one being edited, in view. */
+  const checkNext = () => {
+    const next = toCheck.find((i) => i > (editing ?? -1)) ?? toCheck[0];
+    if (next == null) return setEditing(null);
+    setEditing(next);
+    const barIndex = bars.findIndex((b) => b.chords.some((c) => c.index === next));
+    const box = list.current;
+    const cell = box?.children[barIndex] as HTMLElement | undefined;
+    if (box && cell) box.scrollTop = cell.offsetTop - box.clientHeight / 3;
+  };
+  const sameChord = (a: Guess, b: Guess) => a.root === b.root && a.quality === b.quality && (a.bass ?? null) === (b.bass ?? null);
 
   return (
     <div className="song-chart">
+      <KeyBar chart={chart} songKey={key} toCheck={toCheck.length} rekeying={song.rekeying} onRekey={(tonic, minor) => void song.rekey(tonic, minor)} onCheck={checkNext} />
       <div className="song-title-row">
         <button className="chords-play" onClick={() => void (playing ? song.pause() : song.play())} aria-label={playing ? t("Pause") : t("Play the song")}>
           {playing ? <Pause size={18} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
@@ -248,44 +394,95 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
             current={i === current}
             outside={i < from || i > to}
             editing={editing}
+            chords={chart.transcript.chords}
             onEdit={setEditing}
             onPlay={() => void song.play(bar.start)}
           />
         ))}
       </ol>
 
-      {edited && editing != null && (
-        <div className="song-editor" role="group" aria-label={t("Change chord")}>
-          <div className="song-editor-head">
-            <strong>{chordName(edited, flats)}</strong>
-            <small>
-              {clock(edited.start)} – {clock(edited.end)}
-            </small>
-            <button className="chords-text-button" onClick={() => setEditing(null)}>
-              {t("Done")}
-            </button>
-          </div>
-          <div className="chords-chips" role="radiogroup" aria-label={t("Root")}>
-            {Array.from({ length: 12 }, (_, pc) => (
-              <button key={pc} role="radio" aria-checked={edited.root === pc} className="chords-chip" onClick={() => setChord(pc, edited.quality ?? "maj")}>
-                {pcName(pc, flats)}
+      <AnimatePresence initial={false}>
+        {edited && editing != null && (
+          <motion.div
+            key="editor"
+            className="song-editor"
+            role="group"
+            aria-label={t("Change chord")}
+            initial={level === "off" ? false : { opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: level === "full" ? 0.2 : 0.01 } }}
+            exit={level === "off" ? undefined : { opacity: 0, y: -4, transition: { duration: 0.12 } }}
+          >
+            <div className="song-editor-head">
+              <strong>{chordName(edited, flats)}</strong>
+              <small>
+                {t("Bar")} {(bars.find((b) => b.chords.some((c) => c.index === editing))?.number ?? "")}, {clock(edited.start)}–{clock(edited.end)}
+              </small>
+              <button className="chords-text-button" onClick={() => void song.play(edited.start)}>
+                {t("Listen")}
               </button>
-            ))}
-            <button role="radio" aria-checked={edited.root == null} className="chords-chip" onClick={() => setChord(null, null)}>
-              N.C.
-            </button>
-          </div>
-          {edited.root != null && (
-            <div className="chords-chips" role="radiogroup" aria-label={t("Chord type")}>
-              {EDIT_QUALITIES.map((q) => (
-                <button key={q} role="radio" aria-checked={edited.quality === q} className="chords-chip" onClick={() => setChord(edited.root, q)}>
-                  {chordName({ root: edited.root, quality: q, bass: null }, flats)}
+              {toCheck.length > 0 && (
+                <button className="chords-text-button" onClick={checkNext}>
+                  {t("Next to check")}
                 </button>
-              ))}
+              )}
+              <button className="chords-text-button" onClick={() => setEditing(null)}>
+                {t("Done")}
+              </button>
             </div>
-          )}
-        </div>
-      )}
+            {unsure(edited) && (
+              <p className="song-editor-why">
+                {edited.heard
+                  ? `${t("Not sure here: the AI also hears")} ${chordName(edited.heard, flats)}${key ? ` (${t("outside")} ${key.name})` : ""}.`
+                  : t("Not sure here: the AI hears a mix of chords. Listen and pick the one that fits.")}
+              </p>
+            )}
+            <div className="song-suggest" role="radiogroup" aria-label={t("Likeliest chords")}>
+              {[{ label: edited.label, root: edited.root, quality: edited.quality, bass: edited.bass }, ...(edited.options ?? []), ...(edited.heard ? [edited.heard] : [])]
+                .filter((g, i, all) => all.findIndex((o) => sameChord(o, g)) === i)
+                .map((g, i) => {
+                  const outside = edited.heard != null && sameChord(g, edited.heard);
+                  return (
+                    <button key={g.label + i} role="radio" aria-checked={sameChord(g, edited)} className={`song-suggest-chord ${outside ? "is-outside" : ""}`} onClick={() => setGuess(g)}>
+                      <strong>{chordName(g, flats)}</strong>
+                      <small>{i === 0 ? t("now") : outside ? t("AI heard, out of key") : t("in the key")}</small>
+                    </button>
+                  );
+                })}
+            </div>
+            {inKey.length > 0 && (
+              <div className="chords-chips" role="radiogroup" aria-label={key ? `${t("Chords in")} ${key.name}` : t("Chords in the key")}>
+                {inKey.map((g) => (
+                  <button key={g.label} role="radio" aria-checked={sameChord(g, edited)} className="chords-chip" onClick={() => setGuess(g)}>
+                    {chordName(g, flats)}
+                  </button>
+                ))}
+              </div>
+            )}
+            <details className="song-editor-more">
+              <summary>{t("Any chord")}</summary>
+              <div className="chords-chips" role="radiogroup" aria-label={t("Root")}>
+                {Array.from({ length: 12 }, (_, pc) => (
+                  <button key={pc} role="radio" aria-checked={edited.root === pc} className="chords-chip" onClick={() => setChord(pc, edited.quality ?? "maj")}>
+                    {pcName(pc, flats)}
+                  </button>
+                ))}
+                <button role="radio" aria-checked={edited.root == null} className="chords-chip" onClick={() => setChord(null, null)}>
+                  N.C.
+                </button>
+              </div>
+              {edited.root != null && (
+                <div className="chords-chips" role="radiogroup" aria-label={t("Chord type")}>
+                  {EDIT_QUALITIES.map((q) => (
+                    <button key={q} role="radio" aria-checked={edited.quality === q && edited.bass == null} className="chords-chip" onClick={() => setChord(edited.root, q)}>
+                      {chordName({ root: edited.root, quality: q, bass: null }, flats)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </details>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="song-picture">
         <ChordKeys
@@ -294,20 +491,6 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
           flats={flats}
           caption={editing != null ? t("Chord you picked") : playing ? t("Playing now") : t("Click a chord to see it")}
         />
-        {key && (
-          <div className="song-scale">
-            <span className="chords-label">
-              {t("Scale")} {key.name}
-            </span>
-            <ol>
-              {key.notes.map((n, i) => (
-                <li key={n} className={i === 0 ? "is-tonic" : ""}>
-                  {n}
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
       </div>
 
       <div className="song-fl">
@@ -334,18 +517,24 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
           </label>
           <label className="song-toggle">
             <span>
-              {t("Set FL's tempo")} ({Math.round(chart.transcript.bpm)})
+              {t("Set FL's tempo")} ({flTempo(chart.transcript)})
             </span>
             <GlassSwitch checked={withTempo} onCheckedChange={setWithTempo} aria-label={t("Set FL's tempo")} />
           </label>
         </div>
         <ChordRoll result={preview} progress={-1} />
         <div className="song-send">
-          <small>{t("Uses your chord style below: voicing, rhythm and register.")}</small>
+          <small>
+            {from === 0
+              ? t("Place the pattern where the song's audio clip starts: the chords line up with it.")
+              : `${t("The pattern starts at the song's bar")} ${bars[from]?.number ?? ""}.`}{" "}
+            {t("Uses your chord style below: voicing, rhythm and register.")}
+            {!time.steady ? ` ${t("The tempo moves in this song; FL's notes follow it on average.")}` : ""}
+          </small>
           <button
             className="button primary"
             disabled={song.sending || !forFl.length}
-            onClick={() => void song.putInFl(forFl, withBass, withTempo ? Math.round(chart.transcript.bpm * 10) / 10 : null)}
+            onClick={() => void song.putInFl(forFl, withBass, withTempo ? flTempo(chart.transcript) : null)}
           >
             <Send size={15} />
             {song.sending ? t("Putting in FL…") : t("Put in FL")}
@@ -356,7 +545,23 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
   );
 }
 
-function BarCell({ bar, current, outside, editing, onEdit, onPlay }: { bar: Bar; current: boolean; outside: boolean; editing: number | null; onEdit: (index: number) => void; onPlay: () => void }) {
+function BarCell({
+  bar,
+  current,
+  outside,
+  editing,
+  chords,
+  onEdit,
+  onPlay,
+}: {
+  bar: Bar;
+  current: boolean;
+  outside: boolean;
+  editing: number | null;
+  chords: Chart["transcript"]["chords"];
+  onEdit: (index: number) => void;
+  onPlay: () => void;
+}) {
   return (
     <li className={`song-bar ${current ? "is-current" : ""} ${outside ? "is-outside" : ""}`}>
       <button className="song-bar-number" onClick={onPlay} aria-label={`${t("Play from bar")} ${bar.number}`}>
@@ -368,16 +573,19 @@ function BarCell({ bar, current, outside, editing, onEdit, onPlay }: { bar: Bar;
             ·
           </span>
         ) : (
-          bar.chords.map((c) => (
-            <button
-              key={c.index}
-              className={`song-chord ${c.carried ? "is-carried" : ""} ${editing === c.index ? "is-editing" : ""}`}
-              onClick={() => onEdit(c.index)}
-              aria-label={`${t("Change chord")} ${c.name}`}
-            >
-              {c.name}
-            </button>
-          ))
+          bar.chords.map((c) => {
+            const check = unsure(chords[c.index]);
+            return (
+              <button
+                key={c.index}
+                className={`song-chord ${c.carried ? "is-carried" : ""} ${check ? "is-unsure" : ""} ${editing === c.index ? "is-editing" : ""}`}
+                onClick={() => onEdit(c.index)}
+                aria-label={`${t("Change chord")} ${c.name}${check ? `, ${t("check this chord")}` : ""}`}
+              >
+                {c.name}
+              </button>
+            );
+          })
         )}
       </div>
     </li>

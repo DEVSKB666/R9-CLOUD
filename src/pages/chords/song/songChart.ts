@@ -5,6 +5,14 @@
 import type { KnownChord } from "../../../lib/chords/engine";
 import { chordPcs, pcName, QUALITIES, scalePcs, usesFlats } from "../../../lib/chords/theory";
 
+/** Another chord a span could be. */
+export interface Guess {
+  label: string;
+  root: number | null;
+  quality: string | null;
+  bass: number | null;
+}
+
 /** One chord span as the Rust side saves it (seconds). */
 export interface ChordSpan {
   start: number;
@@ -13,6 +21,21 @@ export interface ChordSpan {
   root: number | null;
   quality: string | null;
   bass: number | null;
+  /** Share of the span where the model, free of the key, hears this chord. */
+  confidence?: number;
+  /** What the model hears most there when free of the key (another chord). */
+  heard?: Guess | null;
+  /** The next likeliest chords in the key. */
+  options?: Guess[];
+}
+
+/** Beat k at offset + k * 60 / bpm; bars start where k % perBar == 0. */
+export interface Grid {
+  bpm: number;
+  offset: number;
+  perBar: number;
+  /** False when the tempo moves: the chart follows the detected beats. */
+  steady: boolean;
 }
 
 export interface Transcript {
@@ -21,6 +44,8 @@ export interface Transcript {
   beats: number[];
   downbeats: number[];
   chords: ChordSpan[];
+  grid?: Grid | null;
+  key?: { tonic: number; minor: boolean } | null;
 }
 
 export interface Chart {
@@ -45,6 +70,22 @@ const median = (values: number[]) => {
 export function beatLength(beats: number[]): number {
   const gaps = beats.slice(1).map((b, i) => b - beats[i]).filter((g) => g > 0);
   return median(gaps) || 0.5;
+}
+
+/** The detected beats with the ones a quiet stretch (a breakdown) left out
+ *  put back, evenly, so every beat counts. */
+export function fillBeats(beats: number[]): number[] {
+  const step = beatLength(beats);
+  const out: number[] = [];
+  beats.forEach((b, i) => {
+    const prev = beats[i - 1];
+    if (prev != null) {
+      const missing = Math.round((b - prev) / step) - 1;
+      for (let k = 1; k <= missing; k++) out.push(prev + ((b - prev) * k) / (missing + 1));
+    }
+    out.push(b);
+  });
+  return out;
 }
 
 /** A time in beats (0 = the first beat), straight between detected beats and
@@ -91,6 +132,35 @@ export function meter(transcript: Transcript): { perBar: number; first: number }
   return { perBar, first: phase === 0 ? 0 : phase - perBar };
 }
 
+/** Seconds and beats both ways, the bars' length and where bar 1 starts
+ *  (in beats): on the steady grid when the song has one, else on its beats. */
+export interface Timeline {
+  beatAt: (seconds: number) => number;
+  secondsAt: (beat: number) => number;
+  perBar: number;
+  first: number;
+  /** The beat that is the song's time 0 (for FL, the start of the clip). */
+  zero: number;
+  steady: boolean;
+}
+
+export function timeline(transcript: Transcript): Timeline {
+  const grid = transcript.grid;
+  if (grid && grid.steady && grid.bpm > 0) {
+    const spb = 60 / grid.bpm;
+    const beatAtGrid = (s: number) => (s - grid.offset) / spb;
+    const zero = beatAtGrid(0);
+    const perBar = grid.perBar || 4;
+    // The bar that holds time 0, unless only a sliver of it is in the song.
+    let first = Math.floor(zero / perBar) * perBar;
+    if (first + perBar - zero < 0.5) first += perBar;
+    return { beatAt: beatAtGrid, secondsAt: (b) => grid.offset + b * spb, perBar, first, zero, steady: true };
+  }
+  const beats = fillBeats(transcript.beats);
+  const { perBar, first } = meter({ ...transcript, beats });
+  return { beatAt: (s) => beatAt(s, beats), secondsAt: (b) => secondsAt(b, beats), perBar, first, zero: beatAt(0, beats), steady: false };
+}
+
 export interface BarChord {
   /** Index into transcript.chords. */
   index: number;
@@ -133,58 +203,66 @@ export function prefersFlats(chords: ChordSpan[]): boolean {
 
 /** The chart as bars, each with the chords that sound in it. */
 export function toBars(transcript: Transcript, flats = prefersFlats(transcript.chords)): Bar[] {
-  const { beats, chords, duration } = transcript;
-  const { perBar, first } = meter(transcript);
-  const total = beatAt(duration, beats);
+  const { chords, duration } = transcript;
+  const time = timeline(transcript);
+  const { perBar, first } = time;
+  const total = time.beatAt(duration);
   const bars: Bar[] = [];
   for (let beat = first, number = 1; beat < total; beat += perBar, number++) {
-    const start = Math.max(0, secondsAt(beat, beats));
-    const end = Math.min(duration, secondsAt(beat + perBar, beats));
+    const start = Math.max(0, time.secondsAt(beat));
+    const end = Math.min(duration, time.secondsAt(beat + perBar));
     if (end <= start) continue;
     const inBar: BarChord[] = [];
     chords.forEach((c, index) => {
       if (c.end <= start + 0.05 || c.start >= end - 0.05) return;
-      const at = Math.max(0, Math.round((beatAt(c.start, beats) - beat) * 2) / 2);
+      const at = Math.max(0, Math.round((time.beatAt(c.start) - beat) * 2) / 2);
       if (at >= perBar) return;
       inBar.push({ index, name: chordName(c, flats), at, carried: c.start < start - 0.05 });
     });
     // A chord shorter than half a beat inside a bar only clutters the chart.
     const kept = inBar.filter((c, i) => {
       const span = chords[c.index];
-      return inBar.length === 1 || c.carried || beatAt(span.end, beats) - beatAt(span.start, beats) >= 0.5 || i === 0;
+      return inBar.length === 1 || c.carried || time.beatAt(span.end) - time.beatAt(span.start) >= 0.5 || i === 0;
     });
     bars.push({ number, beat, start, end, chords: kept });
   }
   return bars;
 }
 
-/** The chords between two bars, in beats from the first bar's start and
- *  snapped to the beat, as FL's script takes them. No chord leaves a gap. */
+/** The chords between two bars, as FL's script takes them: in beats, each
+ *  edge on the song's beat. From bar 1 they count from the song's start (the
+ *  start of its audio clip in FL), else from the chosen bar. No chord leaves
+ *  a gap. */
 export function chordsForFl(transcript: Transcript, bars: Bar[], from: number, to: number): KnownChord[] {
   if (!bars.length) return [];
+  const time = timeline(transcript);
   const a = bars[Math.max(0, Math.min(from, bars.length - 1))];
   const b = bars[Math.max(0, Math.min(to, bars.length - 1))];
-  const begin = a.beat;
-  const finish = b.beat + (b === bars[bars.length - 1] ? beatAt(transcript.duration, transcript.beats) - b.beat : beatsIn(bars, to));
+  const origin = from <= 0 ? time.zero : a.beat;
+  const lowest = from <= 0 ? -Infinity : a.beat;
+  const finish = b === bars[bars.length - 1] ? time.beatAt(transcript.duration) : b.beat + time.perBar;
+  const round = (x: number) => Math.round(x * 1e6) / 1e6;
   const out: KnownChord[] = [];
   for (const c of transcript.chords) {
     if (c.root == null || !c.quality) continue;
-    const s = Math.max(begin, Math.round(beatAt(c.start, transcript.beats)));
-    const e = Math.min(finish, Math.round(beatAt(c.end, transcript.beats)));
+    const s = Math.max(lowest, Math.round(time.beatAt(c.start)));
+    const e = Math.min(finish, Math.round(time.beatAt(c.end)));
     if (e - s < 1) continue;
+    const start = round(Math.max(0, s - origin));
+    const end = round(e - origin);
     const last = out[out.length - 1];
-    if (last && last[2] === c.root && last[3] === c.quality && last[4] === (c.bass ?? null) && last[1] === s - begin) {
-      last[1] = e - begin; // the same chord again: one longer chord
+    if (last && last[2] === c.root && last[3] === c.quality && last[4] === (c.bass ?? null) && last[1] === start) {
+      last[1] = end; // the same chord again: one longer chord
       continue;
     }
-    out.push([s - begin, e - begin, c.root, c.quality, c.bass ?? null]);
+    out.push([start, end, c.root, c.quality, c.bass ?? null]);
   }
   return out;
 }
 
-function beatsIn(bars: Bar[], index: number): number {
-  const next = bars[index + 1];
-  return next ? next.beat - bars[index].beat : 4;
+/** The FL tempo for the chart: the grid's, to a tenth of a BPM. */
+export function flTempo(transcript: Transcript): number {
+  return Math.round((transcript.grid?.bpm ?? transcript.bpm) * 10) / 10;
 }
 
 /** A Harte-style label for an edited chord, as the model writes them. */
@@ -197,7 +275,20 @@ export function labelFor(root: number | null, quality: string | null): string {
 
 /** Replace one chord of the chart (an edit in the app). */
 export function withChord(chords: ChordSpan[], index: number, root: number | null, quality: string | null): ChordSpan[] {
-  return chords.map((c, i) => (i === index ? { ...c, root, quality: root == null ? null : quality, bass: null, label: labelFor(root, quality) } : c));
+  return chords.map((c, i) =>
+    i === index ? { ...c, root, quality: root == null ? null : quality, bass: null, label: labelFor(root, quality), confidence: 1, heard: null } : c,
+  );
+}
+
+/** A suggested chord (Guess) put in place, its bass kept. */
+export function withGuess(chords: ChordSpan[], index: number, guess: Guess): ChordSpan[] {
+  return chords.map((c, i) => (i === index ? { ...c, root: guess.root, quality: guess.quality, bass: guess.bass, label: guess.label, confidence: 1, heard: null } : c));
+}
+
+/** A chord the AI is not sure of: the model, free of the key, hears another
+ *  chord for much of it. */
+export function unsure(c: ChordSpan): boolean {
+  return c.root != null && (c.heard != null || (c.confidence ?? 1) < 0.6);
 }
 
 export interface SongKey {
@@ -238,10 +329,39 @@ export function songKey(chords: ChordSpan[]): SongKey | null {
       if (!best || score > best.score + 1e-9) best = { tonic, mode, score };
     }
   }
-  const { tonic, mode } = best!;
+  return keyInfo(best!.tonic, best!.mode === "minor");
+}
+
+/** A key with its name and scale spelled. */
+export function keyInfo(tonic: number, minor: boolean): SongKey {
+  const mode = minor ? "minor" : "major";
   const flats = usesFlats(tonic, mode);
-  const steps = mode === "major" ? [0, 2, 4, 5, 7, 9, 11] : [0, 2, 3, 5, 7, 8, 10];
+  const steps = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
   return { tonic, mode, flats, name: `${pcName(tonic, flats)} ${mode}`, notes: steps.map((s) => pcName(tonic + s, flats)) };
+}
+
+/** The chart's key: the one the chords were held to, else read from them. */
+export function chartKey(transcript: Transcript): SongKey | null {
+  return transcript.key ? keyInfo(transcript.key.tonic, transcript.key.minor) : songKey(transcript.chords);
+}
+
+/** The chords that belong to a key, as the chart editor offers them: the
+ *  scale's triads and sevenths (a minor key adds the major V and V7). */
+export function chordsInKey(key: SongKey): Guess[] {
+  const steps = key.mode === "minor" ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
+  const scale = new Set(steps.map((s) => (key.tonic + s) % 12));
+  const out: Guess[] = [];
+  for (const quality of ["maj", "min", "dim", "7", "maj7", "m7", "m7b5", "sus2", "sus4"]) {
+    for (const s of steps) {
+      const root = (key.tonic + s) % 12;
+      if (QUALITIES[quality][0].every((i) => scale.has((root + i) % 12))) out.push({ label: labelFor(root, quality), root, quality, bass: null });
+    }
+  }
+  if (key.mode === "minor") {
+    const five = (key.tonic + 7) % 12;
+    out.push({ label: labelFor(five, "maj"), root: five, quality: "maj", bass: null }, { label: labelFor(five, "7"), root: five, quality: "7", bass: null });
+  }
+  return out;
 }
 
 /** The chord sounding at a time (seconds), or null. */

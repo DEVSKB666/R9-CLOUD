@@ -459,45 +459,29 @@ fn modified_ms(path: &Path) -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The FL projects last worked on (FL's recent list and its autosaves), newest
-/// first, each with its songs: audio files of 30 seconds or more.
-fn fl_projects(home: &Path) -> Vec<FlProject> {
+/// The project open in FL Studio: the project file FL wrote last (it
+/// autosaves the open project every few minutes, and saves write it too),
+/// from its recent list and its autosaves. Its songs are audio files of 30
+/// seconds or more; a project without one comes back with no songs.
+fn open_fl_project(home: &Path) -> Option<FlProject> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
-        candidates.extend(samplevault_library::flp::recent_projects(&xml).into_iter().take(8));
+        candidates.extend(samplevault_library::flp::recent_projects(&xml).into_iter().take(3));
     }
     let backups = home.join("Documents/Image-Line/FL Studio/Projects/Backup");
     if let Ok(entries) = std::fs::read_dir(&backups) {
-        let mut saved: Vec<PathBuf> =
-            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))).collect();
-        saved.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
-        candidates.extend(saved.into_iter().take(6));
+        candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     }
-    candidates.retain(|p| p.is_file());
-    candidates.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
-    let mut out: Vec<FlProject> = Vec::new();
-    for path in candidates {
-        let (name, autosave) = project_name(&path);
-        // The newest file of a project stands for it (an autosave or the save).
-        if out.iter().any(|p| p.name == name) {
-            continue;
-        }
-        let Ok(songs) = samplevault_library::flp::songs(&path, home, 30.0) else { continue };
-        if songs.is_empty() {
-            continue;
-        }
-        out.push(FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs });
-        if out.len() == 6 {
-            break;
-        }
-    }
-    out
+    let path = candidates.into_iter().filter(|p| p.is_file()).max_by_key(|p| modified_ms(p))?;
+    let (name, autosave) = project_name(&path);
+    let songs = samplevault_library::flp::songs(&path, home, 30.0).unwrap_or_default();
+    Some(FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs })
 }
 
 #[tauri::command]
-pub async fn chord_ai_fl_projects(app: tauri::AppHandle) -> Response<Vec<FlProject>> {
+pub async fn chord_ai_fl_project(app: tauri::AppHandle) -> Response<Option<FlProject>> {
     let home = app.path().home_dir().map_err(err)?;
-    crate::blocking(move || Ok(fl_projects(&home))).await
+    crate::blocking(move || Ok(open_fl_project(&home))).await
 }
 
 #[cfg(test)]
