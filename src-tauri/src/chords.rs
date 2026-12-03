@@ -1,8 +1,16 @@
 //! Where FL Studio lives on this computer: the app itself (to find its MIDI
 //! script folders) and its user settings. The chords are made inside FL Studio
-//! by the Link scripts (see fl_link.rs); this module only finds folders.
+//! by the Link scripts (see fl_link.rs); this module only finds folders and
+//! FL Studio's own app icon for the page.
 
-use std::path::{Path, PathBuf};
+use crate::{Response, State};
+use anyhow::{bail, ensure, Context, Result};
+use base64::Engine;
+use std::{
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    process::Command,
+};
 use tauri::Manager;
 
 /// The piano roll script earlier versions installed (a dialog in Tools > Scripts).
@@ -116,6 +124,106 @@ fn locate(daw: &KnownDaw, app: &tauri::AppHandle) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn icon_cache(state: &State, app_path: &Path) -> PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    app_path.hash(&mut hasher);
+    if let Ok(meta) = std::fs::metadata(app_path) {
+        if let Ok(modified) = meta.modified() {
+            modified.hash(&mut hasher);
+        }
+    }
+    state.library.config.data_dir.join("daw-icons").join(format!("{:016x}.png", hasher.finish()))
+}
+
+/// The app's own icon file on macOS (from Info.plist, else any .icns).
+#[cfg(target_os = "macos")]
+fn mac_icns(app_path: &Path) -> Option<PathBuf> {
+    let resources = app_path.join("Contents/Resources");
+    let plist = app_path.join("Contents/Info.plist");
+    let named = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleIconFile"])
+        .arg(&plist)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(name) = named {
+        let file = if name.to_ascii_lowercase().ends_with(".icns") { name } else { format!("{name}.icns") };
+        let candidate = resources.join(file);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let mut icns: Vec<PathBuf> = std::fs::read_dir(&resources)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "icns"))
+        .collect();
+    icns.sort_by_key(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("appicon")));
+    icns.into_iter().next()
+}
+
+/// Render the app's icon to a 128 px PNG with tools every system already has.
+fn extract_icon(app_path: &Path, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out.parent().context("icon folder")?)?;
+    #[cfg(target_os = "macos")]
+    {
+        let icns = mac_icns(app_path).context("No app icon")?;
+        let status = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "-Z", "128"])
+            .arg(&icns)
+            .arg("--out")
+            .arg(out)
+            .output()?;
+        ensure!(status.status.success() && out.is_file(), "sips could not convert the icon");
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Paths travel in environment variables, never inside the script text.
+        let script = "Add-Type -AssemblyName System.Drawing; \
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:R9_ICON_SOURCE); \
+            $bitmap = $icon.ToBitmap(); \
+            $bitmap.Save($env:R9_ICON_OUT, [System.Drawing.Imaging.ImageFormat]::Png)";
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+            .env("R9_ICON_SOURCE", app_path)
+            .env("R9_ICON_OUT", out)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        ensure!(status.status.success() && out.is_file(), "Could not read the app icon");
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (app_path, out);
+        bail!("Icons are not supported on this system")
+    }
+}
+
+fn icon_data_url(state: &State, app_path: &Path) -> Option<String> {
+    let cached = icon_cache(state, app_path);
+    if !cached.is_file() {
+        if let Err(error) = extract_icon(app_path, &cached) {
+            tracing::debug!(%error, path = %app_path.display(), "DAW icon unavailable");
+            return None;
+        }
+    }
+    let bytes = std::fs::read(&cached).ok()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// FL Studio's own app icon as a PNG data URL (None: not installed or unreadable).
+#[tauri::command]
+pub async fn chords_fl_icon(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Option<String>> {
+    let state = state.inner().clone();
+    crate::blocking(move || Ok(fl_studio_path(&app).and_then(|path| icon_data_url(&state, &path)))).await
 }
 
 pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {

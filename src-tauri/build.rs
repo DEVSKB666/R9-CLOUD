@@ -49,6 +49,7 @@ fn main() {
             "stems_export",
             "stems_delete",
             "start_stem_drag",
+            "chords_fl_icon",
             "fl_link_status",
             "fl_link_ping",
             "fl_link_run",

@@ -138,6 +138,8 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
   const [history, setHistory] = useState<RunRecord[]>(loadHistory);
   const [savedAt, setSavedAt] = useState(0);
   const saved = useRef<string>("");
+  const latest = useRef<LinkStatus | null>(null);
+  latest.current = status;
 
   const refresh = useCallback(async () => {
     if (!isTauri()) return;
@@ -198,8 +200,10 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     const first = saved.current === ""; // on open: sync quietly
     const timer = window.setTimeout(() => {
       saved.current = key;
+      // The shortcut or instrument may have changed meanwhile: send the latest.
+      const now = latest.current ?? status;
       void call<LinkStatus>("chords_save_link_settings", {
-        settings: { shortcut: status.shortcut, options: scriptOptions, chordChannel: status.chordChannel } satisfies LinkSettings,
+        settings: { shortcut: now.shortcut, options: scriptOptions, chordChannel: now.chordChannel } satisfies LinkSettings,
       })
         .then((next) => {
           setStatus(next);
@@ -208,7 +212,9 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
         .catch((e) => notify(errorMessage(e), true));
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [options, status, notify]);
+    // Only option changes save here; status is read through `latest`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options, status === null, notify]);
 
   const save = useCallback(
     async (patch: Partial<LinkSettings>) => {

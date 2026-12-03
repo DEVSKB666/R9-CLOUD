@@ -63,6 +63,7 @@
     "allow-stem-player-control",
     "allow-stem-player-track",
     "allow-stem-player-status",
+    "allow-chords-fl-icon",
     "allow-fl-link-status",
     "allow-fl-link-ping",
     "allow-fl-link-run",

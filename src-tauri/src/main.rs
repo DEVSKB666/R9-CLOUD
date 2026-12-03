@@ -720,6 +720,7 @@ fn main() {
             stems::stems_export,
             stems::stems_delete,
             stems::start_stem_drag,
+            chords::chords_fl_icon,
             fl_link::fl_link_status,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,

@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { motion, useAnimationControls } from "motion/react";
 import { AlertTriangle, LoaderCircle, Piano, Wand2 } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
+import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
+import { DawBadge } from "./Glyphs";
 import { useEffects } from "../../motion/EffectsProvider";
 import { acceleratorFromEvent, clashesWithFl, shortcutLabel, type LinkStatus, type RunRecord } from "./useFlLink";
 
@@ -110,9 +113,21 @@ export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChanne
   const pressed = last?.ok ? last.at : 0;
   const { level } = useEffects();
   const madeName = last?.ok ? last.pattern_name : null;
+  const [flIcon, setFlIcon] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    void call<string | null>("chords_fl_icon")
+      .then((icon) => alive && setFlIcon(icon))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   return (
     <section className="fl-console" aria-labelledby="fl-console-title">
       <header className="fl-console-head">
+        <span className="fl-daw-icon">{flIcon ? <img src={flIcon} alt="" width={32} height={32} /> : <DawBadge />}</span>
         <h2 id="fl-console-title">{t("One key in FL Studio")}</h2>
         <span className={`fl-status is-${state.tone}`} role="status">
           <i aria-hidden="true" />
