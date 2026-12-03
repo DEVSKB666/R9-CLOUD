@@ -1,0 +1,414 @@
+//! "Chords from a song": the optional chord/beat models (on the stems
+//! runtime), background transcription jobs, and the saved chord charts in
+//! `<vault>/Chords/<song>.json`.
+
+use crate::stems::assets::{self as stem_assets, Asset};
+use crate::{err, Response, State};
+use anyhow::{ensure, Context, Result};
+use samplevault_library::{
+    chord_ai::{Models, Transcript, MODEL_FILES},
+    stems_torch::library_file_name,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+};
+use tauri::Emitter;
+
+/// `R9_CHORDS_MANIFEST` overrides it (an http(s) URL or a local path).
+const MANIFEST_URL: &str =
+    "https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/chords-v1/chords-manifest.json";
+const AUDIO_EXTENSIONS: [&str; 9] = ["wav", "mp3", "flac", "aif", "aiff", "m4a", "ogg", "aac", "wv"];
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: u32,
+    /// Keyed by file name, see [`MODEL_FILES`].
+    files: HashMap<String, Asset>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Installed {
+    files: HashMap<String, String>,
+}
+
+fn root(state: &State) -> PathBuf {
+    state.library.config.data_dir.join("optional-features").join("chords")
+}
+
+fn model_dir(state: &State) -> PathBuf {
+    root(state).join("model")
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    pub installed: bool,
+    pub runtime: bool,
+    pub model: bool,
+    pub supported: bool,
+}
+
+fn status(state: &State) -> Status {
+    let stems = stem_assets::status(state);
+    let runtime = stem_assets::runtime_dir(state).join(library_file_name()).is_file();
+    let model = MODEL_FILES.iter().all(|f| model_dir(state).join(f).is_file());
+    Status { installed: runtime && model, runtime, model, supported: stems.supported }
+}
+
+async fn manifest(state: &State) -> Result<Manifest> {
+    let source = std::env::var("R9_CHORDS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
+    let text = if source.starts_with("http://") || source.starts_with("https://") {
+        state
+            .http
+            .get(&source)
+            .send()
+            .await
+            .context("Cannot reach the download server")?
+            .error_for_status()
+            .context("Chords from a song is not available for download yet")?
+            .text()
+            .await?
+    } else {
+        tokio::fs::read_to_string(&source).await?
+    };
+    let manifest: Manifest = serde_json::from_str(&text).context("Download manifest is damaged")?;
+    ensure!(manifest.version == 1, "Please update R9-CLOUD to install this feature");
+    for name in MODEL_FILES {
+        ensure!(manifest.files.contains_key(name), "Download manifest is missing {name}");
+    }
+    Ok(manifest)
+}
+
+async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
+    let manifest = manifest(state).await?;
+    let path = root(state).join("installed.json");
+    let mut installed: Installed = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    tokio::fs::create_dir_all(model_dir(state)).await?;
+    for name in MODEL_FILES {
+        let asset = &manifest.files[name];
+        let target = model_dir(state).join(name);
+        if target.is_file() && installed.files.get(name) == Some(&asset.sha256) {
+            continue;
+        }
+        stem_assets::fetch(app, state, "chords-model", asset, &target).await?;
+        installed.files.insert(name.to_string(), asset.sha256.clone());
+        std::fs::write(&path, serde_json::to_vec(&installed)?)?;
+    }
+    // A new model replaces the loaded one on the next job.
+    *models().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    stem_assets::install_runtime(app, state).await?;
+    Ok(status(state))
+}
+
+fn models() -> &'static Mutex<Option<Models>> {
+    static MODELS: OnceLock<Mutex<Option<Models>>> = OnceLock::new();
+    MODELS.get_or_init(|| Mutex::new(None))
+}
+
+fn job() -> &'static Mutex<Option<(String, Arc<AtomicBool>)>> {
+    static JOB: OnceLock<Mutex<Option<(String, Arc<AtomicBool>)>>> = OnceLock::new();
+    JOB.get_or_init(|| Mutex::new(None))
+}
+
+fn last_progress() -> &'static Mutex<Option<Value>> {
+    static LAST: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(None))
+}
+
+fn emit(app: &tauri::AppHandle, payload: Value) {
+    let terminal = matches!(payload["stage"].as_str(), Some("done" | "error" | "cancelled"));
+    if let Ok(mut last) = last_progress().lock() {
+        *last = if terminal { None } else { Some(payload.clone()) };
+    }
+    let _ = app.emit("chord-ai-progress", payload);
+}
+
+fn charts_root(state: &State) -> PathBuf {
+    state
+        .library
+        .vault_root()
+        .unwrap_or_else(|_| state.library.config.music_dir.clone())
+        .join("Chords")
+}
+
+/// Only chart files inside `<vault>/Chords` may be opened, saved or deleted.
+fn guard(state: &State, path: &Path) -> Result<PathBuf> {
+    let root = charts_root(state);
+    std::fs::create_dir_all(&root)?;
+    let root = root.canonicalize()?;
+    let path = path.canonicalize().context("Chord chart not found")?;
+    ensure!(
+        path.starts_with(&root) && path.extension().is_some_and(|e| e == "json"),
+        "This file is outside the chords folder"
+    );
+    Ok(path)
+}
+
+fn file_label(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let out: String = cleaned.trim().trim_matches('.').chars().take(80).collect();
+    if out.is_empty() {
+        "Song".into()
+    } else {
+        out
+    }
+}
+
+fn unique_file(root: &Path, base: &str) -> PathBuf {
+    let mut candidate = root.join(format!("{base}.json"));
+    let mut n = 2;
+    while candidate.exists() {
+        candidate = root.join(format!("{base} ({n}).json"));
+        n += 1;
+    }
+    candidate
+}
+
+/// A saved chart: the transcript plus where it came from.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chart {
+    pub title: String,
+    pub source: String,
+    pub created: String,
+    /// Set by the app once the user edits chords.
+    #[serde(default)]
+    pub edited: bool,
+    pub transcript: Transcript,
+    /// Filled in when read: where the chart lives.
+    #[serde(default, skip_deserializing)]
+    pub file: String,
+}
+
+fn read_chart(path: &Path) -> Result<Chart> {
+    let mut chart: Chart =
+        serde_json::from_slice(&std::fs::read(path)?).context("This chord chart is damaged")?;
+    chart.file = path.to_string_lossy().into_owned();
+    Ok(chart)
+}
+
+fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cancel: &AtomicBool) -> Result<Chart> {
+    let title = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let send = |stage: &str, done: usize, total: usize| {
+        emit(app, json!({"jobId": id, "stage": stage, "done": done, "total": total, "title": title}));
+    };
+    send("decoding", 0, 1);
+    let mono = samplevault_library::chord_ai::load_mono(source)?;
+    ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+    send("loading", 0, 1);
+    let mut guard = models().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(Models::load(&stem_assets::runtime_dir(state), &model_dir(state), true)?);
+    }
+    let m = guard.as_mut().expect("models loaded");
+    let transcript = samplevault_library::chord_ai::transcribe(
+        &mono,
+        &mut m.chords,
+        &mut m.beats,
+        &m.info,
+        &m.vocab,
+        &mut |stage, done, total| send(stage, done, total),
+        cancel,
+    )?;
+    drop(guard);
+    let root = charts_root(state);
+    std::fs::create_dir_all(&root)?;
+    let path = unique_file(&root, &file_label(&title));
+    let chart = Chart {
+        title,
+        source: source.to_string_lossy().into_owned(),
+        created: chrono::Utc::now().to_rfc3339(),
+        edited: false,
+        transcript,
+        file: String::new(),
+    };
+    std::fs::write(&path, serde_json::to_vec_pretty(&chart)?)?;
+    read_chart(&path)
+}
+
+#[tauri::command]
+pub fn chord_ai_status(state: tauri::State<'_, State>) -> Status {
+    status(&state)
+}
+
+#[tauri::command]
+pub async fn chord_ai_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Status> {
+    install(&app, &state).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn chord_ai_pick_file() -> Response<Option<String>> {
+    Ok(rfd::AsyncFileDialog::new()
+        .set_title("Choose a song")
+        .add_filter("Audio", &AUDIO_EXTENSIONS)
+        .pick_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn chord_ai_start(app: tauri::AppHandle, state: tauri::State<'_, State>, path: String) -> Response<String> {
+    let source = PathBuf::from(&path);
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !source.is_file() || !AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("Choose an audio file (WAV, MP3, FLAC, AIFF, M4A, OGG)".into());
+    }
+    if !status(&state).installed {
+        return Err("Install chords from a song first".into());
+    }
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut current = job().lock().map_err(err)?;
+        if current.is_some() {
+            return Err("A song is already being listened to".into());
+        }
+        *current = Some((job_id.clone(), cancel.clone()));
+    }
+    let state = state.inner().clone();
+    let id = job_id.clone();
+    std::thread::Builder::new()
+        .name("r9-chord-ai-job".into())
+        .spawn(move || {
+            let result = run_job(&app, &state, &id, &source, &cancel);
+            *job().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match result {
+                Ok(chart) => emit(&app, json!({"jobId": id, "stage": "done", "result": chart})),
+                Err(_) if cancel.load(Ordering::Relaxed) => emit(&app, json!({"jobId": id, "stage": "cancelled"})),
+                Err(e) => emit(&app, json!({"jobId": id, "stage": "error", "error": format!("{e:#}")})),
+            }
+        })
+        .map_err(err)?;
+    Ok(job_id)
+}
+
+#[tauri::command]
+pub fn chord_ai_cancel(job_id: String) {
+    if let Ok(current) = job().lock() {
+        if let Some((id, cancel)) = current.as_ref() {
+            if *id == job_id {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn chord_ai_job() -> Option<Value> {
+    last_progress().lock().ok().and_then(|l| l.clone())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub file: String,
+    pub title: String,
+    pub created: String,
+    pub bpm: f64,
+    pub duration: f64,
+}
+
+#[tauri::command]
+pub async fn chord_ai_history(state: tauri::State<'_, State>) -> Response<Vec<HistoryItem>> {
+    let root = charts_root(&state);
+    crate::blocking(move || {
+        let mut items = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return Ok(items);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            if let Ok(chart) = read_chart(&path) {
+                items.push(HistoryItem {
+                    file: chart.file,
+                    title: chart.title,
+                    created: chart.created,
+                    bpm: chart.transcript.bpm,
+                    duration: chart.transcript.duration,
+                });
+            }
+        }
+        items.sort_by(|a, b| b.created.cmp(&a.created));
+        Ok(items)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chord_ai_open(state: tauri::State<'_, State>, file: String) -> Response<Chart> {
+    let path = guard(&state, Path::new(&file)).map_err(err)?;
+    crate::blocking(move || read_chart(&path)).await
+}
+
+/// Save the user's edits (chords only; the source and beats stay).
+#[tauri::command]
+pub async fn chord_ai_save(
+    state: tauri::State<'_, State>,
+    file: String,
+    chords: Vec<samplevault_library::chord_ai::ChordSpan>,
+) -> Response<Chart> {
+    let path = guard(&state, Path::new(&file)).map_err(err)?;
+    crate::blocking(move || {
+        let mut chart = read_chart(&path)?;
+        chart.transcript.chords = chords;
+        chart.edited = true;
+        std::fs::write(&path, serde_json::to_vec_pretty(&chart)?)?;
+        read_chart(&path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chord_ai_delete(state: tauri::State<'_, State>, file: String) -> Response<()> {
+    let path = guard(&state, Path::new(&file)).map_err(err)?;
+    std::fs::remove_file(path).map_err(err)
+}
+
+/// Play the chart's song in the multitrack player (controls and position
+/// through the stem player commands).
+#[tauri::command]
+pub async fn chord_ai_play(
+    state: tauri::State<'_, State>,
+    file: String,
+) -> Response<crate::stems::player::Status> {
+    let path = guard(&state, Path::new(&file)).map_err(err)?;
+    let chart = crate::blocking(move || read_chart(&path)).await?;
+    let source = PathBuf::from(&chart.source);
+    if !source.is_file() {
+        return Err("The song file was moved or deleted".into());
+    }
+    crate::stems::load_song(&state, source).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_safe_file_names() {
+        assert_eq!(file_label("a/b:c?"), "a_b_c_");
+        assert_eq!(file_label("  ..  "), "Song");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Song.json"), "{}").unwrap();
+        assert_eq!(unique_file(dir.path(), "Song"), dir.path().join("Song (2).json"));
+    }
+}

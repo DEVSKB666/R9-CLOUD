@@ -83,7 +83,7 @@ pub fn status(state: &State) -> Status {
     }
 }
 
-fn emit(app: &tauri::AppHandle, id: &str, stage: &str, received: u64, total: u64) {
+pub(crate) fn emit(app: &tauri::AppHandle, id: &str, stage: &str, received: u64, total: u64) {
     let _ = app.emit(
         "transfer-progress",
         json!({"id": id, "state": stage, "received": received, "total": total}),
@@ -119,7 +119,7 @@ fn read_installed(state: &State) -> Installed {
 }
 
 /// Resumable, hash-verified download of one asset into `target`.
-async fn fetch(
+pub(crate) async fn fetch(
     app: &tauri::AppHandle,
     state: &State,
     id: &str,
@@ -258,11 +258,42 @@ pub async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
     }
     emit(app, "stems-model", "ready", manifest.model.size, manifest.model.size);
 
+    install_runtime_from(app, state, &runtime, &mut installed).await?;
+    std::fs::write(root.join("installed.json"), serde_json::to_vec(&installed)?)?;
+    Ok(status(state))
+}
+
+/// Install only the runtime (other features, e.g. chords, share it).
+pub async fn install_runtime(app: &tauri::AppHandle, state: &State) -> Result<()> {
+    if runtime_dir(state).join(library_file_name()).is_file() {
+        return Ok(());
+    }
+    let manifest = manifest(state).await?;
+    let key = platform();
+    let runtime = manifest
+        .runtimes
+        .get(&key)
+        .with_context(|| format!("The AI runtime is not available for {key} yet"))?
+        .clone();
+    let mut installed = read_installed(state);
+    tokio::fs::create_dir_all(root(state)).await?;
+    install_runtime_from(app, state, &runtime, &mut installed).await?;
+    std::fs::write(root(state).join("installed.json"), serde_json::to_vec(&installed)?)?;
+    Ok(())
+}
+
+async fn install_runtime_from(
+    app: &tauri::AppHandle,
+    state: &State,
+    runtime: &Asset,
+    installed: &mut Installed,
+) -> Result<()> {
+    let root = root(state);
     let runtime_ok = runtime_dir(state).join(library_file_name()).is_file()
         && installed.runtime_sha256.as_deref() == Some(runtime.sha256.as_str());
     if !runtime_ok {
         let zip = root.join("runtime.zip");
-        fetch(app, state, "stems-runtime", &runtime, &zip).await?;
+        fetch(app, state, "stems-runtime", runtime, &zip).await?;
         emit(app, "stems-runtime", "preparing", runtime.size, runtime.size);
         let dir = runtime_dir(state);
         tauri::async_runtime::spawn_blocking(move || {
@@ -274,8 +305,7 @@ pub async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
         installed.runtime_sha256 = Some(runtime.sha256.clone());
     }
     emit(app, "stems-runtime", "ready", runtime.size, runtime.size);
-    std::fs::write(root.join("installed.json"), serde_json::to_vec(&installed)?)?;
-    Ok(status(state))
+    Ok(())
 }
 
 #[cfg(test)]

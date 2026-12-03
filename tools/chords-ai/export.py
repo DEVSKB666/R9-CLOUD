@@ -128,6 +128,8 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--base-url", help="where the files will be published (default: local paths, "
+                        "for R9_CHORDS_MANIFEST=<out>/chords-manifest.json while developing)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(0)
@@ -158,6 +160,12 @@ def main():
     for name in ("chords.ts.pt", "beats.ts.pt", "chord_list.json"):
         info[name] = {"sha256": sha(args.out / name), "size": (args.out / name).stat().st_size}
     (args.out / "info.json").write_text(json.dumps(info, indent=2))
+    files = {}
+    for name in ("chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json"):
+        path = (args.out / name).resolve()
+        url = args.base_url.rstrip("/") + "/" + name if args.base_url else str(path)
+        files[name] = {"url": url, "sha256": sha(path), "size": path.stat().st_size}
+    (args.out / "chords-manifest.json").write_text(json.dumps({"version": 1, "files": files}, indent=2))
     print(json.dumps(info, indent=2))
 
 

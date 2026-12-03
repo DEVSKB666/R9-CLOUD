@@ -1,8 +1,8 @@
 //! Stem separation: optional-feature install, background jobs, results in the
 //! vault (`<vault>/Stems/<song>/`), drag/export, and the multitrack player.
 
-mod assets;
-mod player;
+pub(crate) mod assets;
+pub(crate) mod player;
 
 use crate::{err, Response, State};
 use anyhow::{ensure, Context, Result};
@@ -537,6 +537,13 @@ pub async fn start_stem_drag(
     })
     .map_err(err)?;
     rx.await.map_err(err)?
+}
+
+/// Load one song the user chose (not a stem) into the multitrack player;
+/// the chords page plays the song under its chord chart.
+pub(crate) async fn load_song(state: &State, path: PathBuf) -> Response<player::Status> {
+    state.player.control("pause", None).ok();
+    crate::blocking(move || player().load(vec![path])).await
 }
 
 #[tauri::command]

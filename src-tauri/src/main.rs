@@ -16,6 +16,7 @@ mod chords;
 mod fl_devices;
 mod fl_link;
 mod stems;
+mod chord_ai;
 use samplevault_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
     SearchResult, Settings,
@@ -708,6 +709,17 @@ fn main() {
             cancel_google_sign_in,
             sign_out,
             get_session,
+            chord_ai::chord_ai_status,
+            chord_ai::chord_ai_install,
+            chord_ai::chord_ai_pick_file,
+            chord_ai::chord_ai_start,
+            chord_ai::chord_ai_cancel,
+            chord_ai::chord_ai_job,
+            chord_ai::chord_ai_history,
+            chord_ai::chord_ai_open,
+            chord_ai::chord_ai_save,
+            chord_ai::chord_ai_delete,
+            chord_ai::chord_ai_play,
             stems::stems_status,
             stems::stems_job,
             stems::stems_install,
