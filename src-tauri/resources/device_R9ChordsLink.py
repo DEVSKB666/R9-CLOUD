@@ -43,6 +43,7 @@ import ui
 KIND_HELLO, KIND_HELLO_REPLY, KIND_RUN_REPLY, KIND_RUN = 0x01, 0x02, 0x11, 0x12
 KIND_TRACE, KIND_TRACE_REPLY = 0x14, 0x15
 SUFFIX = " Chords"
+CT_GEN_PLUG, CT_LAYER = 2, 3  # channels.getChannelType: plugin instrument, layer
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
 CHORD_WORDS = ("chord", "pad", "keys", "piano", "rhodes", "organ", "synth", "pluck", "string")
 # What FL reports when a piano roll script edits notes: HW_Dirty_Undo (0x20000)
@@ -117,9 +118,19 @@ def next_free_name(name):
     return "%s %d" % (name, n)
 
 
+def is_instrument(index):
+    """A plugin channel (not a sampler such as a drum sample)."""
+    try:
+        return channels.getChannelType(index) in (CT_GEN_PLUG, CT_LAYER)
+    except Exception:
+        return True
+
+
 def chords_channel(bass_channel):
     """The instrument for the chords: the one picked in R9-CLOUD, else a channel
-    named like a chords instrument, else the channel after the bass."""
+    named like a chords instrument, else the next plugin channel after the bass,
+    else the bass's own instrument (FL scripts cannot add channels). Never a
+    drum sample."""
     names = channel_names()
     wanted = STATE["chord_channel"] if STATE["chord_channel"] is not None else settings().get("chord_channel")
     wanted = (wanted or "").strip()
@@ -130,8 +141,11 @@ def chords_channel(bass_channel):
     for i, name in enumerate(names):
         if i != bass_channel and any(word in name.lower() for word in CHORD_WORDS):
             return i
-    if bass_channel + 1 < len(names):
-        return bass_channel + 1
+    for i in range(bass_channel + 1, len(names)):
+        if is_instrument(i):
+            return i
+    if 0 <= bass_channel < len(names):
+        return bass_channel
     return None
 
 

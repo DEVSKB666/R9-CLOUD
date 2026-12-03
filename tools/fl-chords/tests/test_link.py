@@ -26,6 +26,7 @@ class FakeFL(object):
         self.pattern_names = {1: "Bass"}
         self.current = 1
         self.channels = list(channel_names)
+        self.types = {}  # channel index -> FL channel type (default: plugin)
         self.selected = 0
         self.scores = {}
         self.sent = []
@@ -99,6 +100,7 @@ class FakeFL(object):
         channels = types.ModuleType("channels")
         channels.channelCount = lambda: len(fl.channels)
         channels.getChannelName = lambda i: fl.channels[i]
+        channels.getChannelType = lambda i: fl.types.get(i, 2)
         channels.selectedChannel = lambda: fl.selected
         channels.selectOneChannel = lambda i: setattr(fl, "selected", i)
 
@@ -276,11 +278,27 @@ class OneKey(unittest.TestCase):
         self.assertFalse(reply["ok"])
         self.assertEqual(self.fl.menu_items, 0)
 
-    def test_needs_some_instrument_besides_the_bass(self):
-        self.fl.channels = ["Bass"]
+    def test_a_project_with_only_drums_and_the_bass_uses_the_bass_instrument(self):
+        # Like a new beat: four drum samples and the bass synth last.
+        self.fl.channels = ["808 Kick", "808 Clap", "808 HiHat", "808 Snare", "808 Astronomic"]
+        self.fl.types = {0: 0, 1: 0, 2: 0, 3: 0}
+        self.fl.selected = 4
+        for pitch, time, length in bars(A - 12, F - 12, C, G - 12):
+            note = fake_flpianoroll.Note()
+            note.number, note.time, note.length = pitch, time, length
+            self.fl.score(1, 4).addNote(note)
         reply = self.press_key()
-        self.assertFalse(reply["ok"])
-        self.assertTrue(reply.get("needs_channel"))
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["channel"], "808 Astronomic")
+        self.assertEqual(reply["pattern_name"], "Bass Chords")
+        self.assertTrue(self.fl.score(reply["pattern"], 4).notes, "chords pasted in the new pattern")
+
+    def test_drum_samples_are_never_the_chords_instrument(self):
+        self.fl.channels = ["Bass", "Kick", "Lead"]
+        self.fl.types = {1: 0}
+        reply = self.press_key()
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["channel"], "Lead")
 
     def test_trace_explains_the_last_press(self):
         self.press_key()
