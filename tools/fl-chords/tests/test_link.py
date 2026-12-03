@@ -1,10 +1,12 @@
-"""The one-key flow end to end against a simulated FL Studio 2026: R9-CLOUD
-sends RUN; "R9 Chords Link" (MIDI script) opens the piano roll's Tools menu,
-presses Up (the last script: ours) and Enter, which runs "♫ R9 Chords to Next
-Pattern" (piano roll script): it writes the chords next to the bass, selected.
-FL reports the edit; the Link script cuts them, moves to "<bass> Chords" on the
-chords instrument and pastes them. Scores belong to (pattern, channel) pairs and
-Cut/Paste act on the focused piano roll, as in FL. The two scripts share nothing."""
+"""The one-key flow end to end against a simulated FL Studio 2026, with what
+was measured in the real one: R9-CLOUD sends RUN; "R9 Chords Link" (MIDI
+script) clones the bass pattern, clears the other channels there, and runs
+"♫ R9 Chords to Next Pattern" (piano roll script) twice from the piano roll's
+Tools menu (Up picks the last script, Enter runs it): on the bass channel it
+swaps the bass for markers holding the chords, on the chords channel it writes
+them. Scores belong to (pattern, channel) pairs, markers to patterns, the piano
+roll follows the selected channel only when opened again, and FL's Cut/Paste do
+nothing when a MIDI script sends them. The two scripts share nothing."""
 
 import json
 import os
@@ -29,6 +31,9 @@ class FakeFL(object):
         self.types = {}  # channel index -> FL channel type (default: plugin)
         self.selected = 0
         self.scores = {}
+        self.markers = {}  # pattern -> markers, seen by every channel's piano roll
+        self.roll_channel = 0  # the channel the piano roll shows
+        self.roll_hidden = False
         self.sent = []
         self.clipboard = []
         self.menu_open = False
@@ -36,12 +41,17 @@ class FakeFL(object):
         self.link = None
         self.quick_source = build.build_quick()
         self.menu_items = 0  # how often the Tools menu opened
+        self.clones = 0
 
     def score(self, pattern=None, channel=None):
         key = (self.current if pattern is None else pattern, self.selected if channel is None else channel)
         if key not in self.scores:
             self.scores[key] = fake_flpianoroll.Score()
+        self.scores[key].markers = self.markers.setdefault(key[0], [])
         return self.scores[key]
+
+    def step_of(self, note):
+        return note.time // 24  # 16th notes at PPQ 96
 
     def modules(self):
         fl = self
@@ -60,14 +70,8 @@ class FakeFL(object):
         device.midiOutSysex = lambda data: fl.sent.append(bytes(data))
 
         def global_transport(command, value):
-            score = fl.score()
-            if command == 50:  # Cut: the selected notes of the focused piano roll
-                fl.clipboard = [n.clone() for n in score.notes if n.selected]
-                score.notes = [n for n in score.notes if not n.selected]
-            elif command == 52:  # Paste where they were
-                for n in fl.clipboard:
-                    score.addNote(n.clone())
-            elif command == 91:  # the focused piano roll's Tools menu
+            # FPT_Cut / FPT_Paste do nothing in FL 2026's piano roll (measured).
+            if command == 91:  # the focused piano roll's Tools menu
                 fl.menu_open = True
                 fl.menu_items += 1
 
@@ -81,21 +85,24 @@ class FakeFL(object):
         patterns.setPatternName = lambda i, name: fl.pattern_names.__setitem__(i, name)
         patterns.jumpToPattern = lambda i: setattr(fl, "current", i)
 
-        def clear(i):
-            for key in list(fl.scores):
-                if key[0] == i:
-                    fl.scores[key].notes = []
+        patterns.getPatternLength = lambda i: 16
 
-        patterns.clearPattern = clear
+        def clone(i):
+            # The copy goes right after the pattern and becomes the current one.
+            shift = lambda p: p + 1 if p > i else p
+            fl.pattern_names = {shift(p): n for p, n in fl.pattern_names.items()}
+            fl.scores = {(shift(p), c): sc for (p, c), sc in fl.scores.items()}
+            fl.markers = {shift(p): m for p, m in fl.markers.items()}
+            fl.pattern_names[i + 1] = "Pattern %d" % (i + 1)
+            for (p, c), sc in list(fl.scores.items()):
+                if p == i:
+                    copy = fl.score(i + 1, c)
+                    copy.notes = [n.clone() for n in sc.notes]
+            fl.markers[i + 1] = [m for m in fl.markers.get(i, [])]
+            fl.current = i + 1
+            fl.clones += 1
 
-        def find_empty(flags):
-            i = fl.current + 1
-            while i in fl.pattern_names:
-                i += 1
-            fl.pattern_names[i] = "Pattern %d" % i
-            fl.current = i
-
-        patterns.findFirstNextEmptyPat = find_empty
+        patterns.clonePattern = clone
 
         channels = types.ModuleType("channels")
         channels.channelCount = lambda: len(fl.channels)
@@ -103,9 +110,27 @@ class FakeFL(object):
         channels.getChannelType = lambda i: fl.types.get(i, 2)
         channels.selectedChannel = lambda: fl.selected
         channels.selectOneChannel = lambda i: setattr(fl, "selected", i)
+        channels.getGridBit = lambda c, s: int(any(fl.step_of(n) == s for n in fl.score(fl.current, c).notes))
+
+        def set_grid_bit(c, s, value):
+            score = fl.score(fl.current, c)
+            if not value:
+                score.notes = [n for n in score.notes if fl.step_of(n) != s]
+
+        channels.setGridBit = set_grid_bit
 
         ui = types.ModuleType("ui")
-        ui.showWindow = lambda wid: None
+        def show(wid):
+            if wid == 3 and fl.roll_hidden:  # opened again: it shows the selected channel
+                fl.roll_hidden = False
+                fl.roll_channel = fl.selected
+
+        def hide(wid):
+            if wid == 3:
+                fl.roll_hidden = True
+
+        ui.showWindow = show
+        ui.hideWindow = hide
         ui.setFocused = lambda wid: setattr(fl, "focused_form", wid) if fl.focused_form != -1 else None
         ui.getFocusedFormID = lambda: fl.focused_form
         ui.isInPopupMenu = lambda: fl.menu_open
@@ -118,7 +143,7 @@ class FakeFL(object):
             fl.menu_open = False
             assert getattr(fl, "picked", None) == "last"
             fl.picked = None
-            fake_flpianoroll.score = fl.score()
+            fake_flpianoroll.score = fl.score(fl.current, fl.roll_channel)
             sys.modules["flpianoroll"].score = fake_flpianoroll.score
             messages = []
             saved = fake_flpianoroll.Utils.ShowMessage
@@ -169,6 +194,7 @@ class OneKey(unittest.TestCase):
         os.environ["R9_LINK_DIR"] = self.tmp.name
         self.fl = FakeFL()
         self.put_bass(self.fl)
+        self.embed()
         self.link = exec_with(self.fl.modules(), build.build_link(), "device_R9ChordsLink")
         self.fl.link = self.link
 
@@ -184,7 +210,9 @@ class OneKey(unittest.TestCase):
             fl.score(1, 0).addNote(note)
 
     def embed(self, **settings):
-        """What R9-CLOUD does: write its settings into the piano roll script."""
+        """What R9-CLOUD does: write its settings into the piano roll script,
+        armed for a while by the key press."""
+        settings.setdefault("armed_until", 4e9)
         self.fl.quick_source = build.build_quick().replace(
             "R9_SETTINGS = None  # R9-CLOUD writes the saved settings here",
             "R9_SETTINGS = json.loads(r\'\'\'%s\'\'\')" % json.dumps(settings))
@@ -194,7 +222,7 @@ class OneKey(unittest.TestCase):
         payload.setdefault("menu_ok", True)
         body = json.dumps(payload).encode("ascii")
         self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x12]) + body + bytes([0xF7])))
-        for _ in range(12):
+        for _ in range(40):
             self.link["OnIdle"]()
         return replies(self.fl, 0x11)[-1]
 
@@ -206,9 +234,11 @@ class OneKey(unittest.TestCase):
         chords = self.fl.score(2, 1)
         self.assertGreater(chords.noteCount, 0)
         self.assertTrue(all(n.color == CHORD_COLOR for n in chords.notes))
-        self.assertEqual(self.fl.score(1, 0).noteCount, 4)  # only the bass is left in the bass pattern
-        self.assertEqual((self.fl.current, self.fl.selected), (1, 0))  # back on the bass
-        self.assertEqual(self.fl.menu_items, 1)
+        self.assertEqual(self.fl.score(1, 0).noteCount, 4)  # the bass pattern is untouched
+        self.assertEqual(self.fl.score(2, 0).noteCount, 0)  # no bass in the chords pattern
+        self.assertEqual(self.fl.markers[2], [])  # the markers that carried the chords are gone
+        self.assertEqual((self.fl.current, self.fl.selected, self.fl.roll_channel), (1, 0, 0))  # back on the bass
+        self.assertEqual(self.fl.menu_items, 2)
         self.assertFalse(self.fl.menu_open)
 
     def test_settings_written_into_the_script_are_used(self):
@@ -225,7 +255,8 @@ class OneKey(unittest.TestCase):
         reply = self.press_key()
         self.assertFalse(reply["ok"])
         self.assertTrue(reply.get("no_bass"))
-        self.assertEqual(sorted(self.fl.pattern_names), [1])  # no pattern made, nothing cut
+        self.assertEqual(sorted(self.fl.pattern_names), [1])  # no pattern made
+        self.assertEqual(self.fl.menu_items, 0)
 
     def test_refuses_when_another_script_sorts_after_ours(self):
         reply = self.press_key(menu_ok=False, menu_problem="\"zzz\" comes after it")
@@ -237,20 +268,21 @@ class OneKey(unittest.TestCase):
         body = json.dumps({"menu_ok": True}).encode("ascii")
         for _ in range(2):
             self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x12]) + body + bytes([0xF7])))
-        for _ in range(12):
+        for _ in range(40):
             self.link["OnIdle"]()
-        self.assertEqual(self.fl.menu_items, 1)
+        self.assertEqual(self.fl.clones, 1)
         self.assertEqual(len(replies(self.fl, 0x11)), 1)
 
     def test_each_press_makes_a_new_pattern_by_default(self):
         first = self.press_key()
         second = self.press_key()
         third = self.press_key()
-        self.assertEqual([r["pattern_name"] for r in (first, second, third)],
-                         ["Bass Chords", "Bass Chords 2", "Bass Chords 3"])
-        self.assertEqual(len({r["pattern"] for r in (first, second, third)}), 3)
-        for r in (first, second, third):
-            self.assertGreater(self.fl.score(r["pattern"], 1).noteCount, 0)
+        names = ["Bass Chords", "Bass Chords 2", "Bass Chords 3"]
+        self.assertEqual([r["pattern_name"] for r in (first, second, third)], names)
+        by_name = {n: p for p, n in self.fl.pattern_names.items()}
+        for name in names:  # each new one goes right after the bass
+            self.assertGreater(self.fl.score(by_name[name], 1).noteCount, 0, name)
+            self.assertEqual(self.fl.score(by_name[name], 0).noteCount, 0, name)
         self.assertEqual(self.fl.score(1, 0).noteCount, 4)
 
     def test_chords_channel_comes_with_the_key_press(self):
@@ -259,13 +291,31 @@ class OneKey(unittest.TestCase):
         self.assertEqual(reply["channel"], "Serum")
         self.assertGreater(self.fl.score(reply["pattern"], 2).noteCount, 0)
 
-    def test_overwrite_mode_replaces_the_chords(self):
-        first = self.press_key(new_pattern=False)
-        count = self.fl.score(first["pattern"], 1).noteCount
-        second = self.press_key(new_pattern=False)
-        self.assertEqual(second["pattern"], first["pattern"])
-        self.assertEqual(self.fl.score(first["pattern"], 1).noteCount, count)
-        self.assertEqual(sorted(self.fl.pattern_names), [1, 2])
+    def test_other_instruments_in_the_bass_pattern_are_not_copied(self):
+        drum = fake_flpianoroll.Note()
+        drum.number, drum.time, drum.length = 36, 0, 24
+        self.fl.channels = ["Bass", "Keys", "Kick"]
+        self.fl.types = {2: 0}
+        self.fl.score(1, 2).addNote(drum)
+        reply = self.press_key()
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.fl.score(2, 2).noteCount, 0)
+        self.assertEqual(self.fl.score(1, 2).noteCount, 1)  # still in the bass pattern
+
+    def test_running_the_script_by_hand_changes_nothing(self):
+        self.embed(armed_until=0)
+        score = self.fl.score(1, 0)
+        sys.modules["flpianoroll"].score = fake_flpianoroll.score = score
+        messages = []
+        saved = fake_flpianoroll.Utils.ShowMessage
+        fake_flpianoroll.Utils.ShowMessage = messages.append
+        try:
+            exec_with({}, self.fl.quick_source, "by hand")
+        finally:
+            fake_flpianoroll.Utils.ShowMessage = saved
+        self.assertEqual(score.noteCount, 4)
+        self.assertEqual(score.markerCount, 0)
+        self.assertIn("shortcut", messages[0])
 
     def test_a_chords_like_channel_is_found_without_settings(self):
         self.fl.channels = ["Bass", "Kick", "Warm Pad"]
@@ -291,7 +341,9 @@ class OneKey(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["channel"], "808 Astronomic")
         self.assertEqual(reply["pattern_name"], "Bass Chords")
-        self.assertTrue(self.fl.score(reply["pattern"], 4).notes, "chords pasted in the new pattern")
+        chords = self.fl.score(reply["pattern"], 4).notes
+        self.assertTrue(chords, "chords in the new pattern")
+        self.assertTrue(all(n.color == CHORD_COLOR for n in chords))  # the bass itself is gone there
 
     def test_drum_samples_are_never_the_chords_instrument(self):
         self.fl.channels = ["Bass", "Kick", "Lead"]
@@ -323,6 +375,7 @@ class OneKey(unittest.TestCase):
         self.assertNotIn("def createDialog", source)
         self.assertNotIn("def apply(", source)
         self.assertNotIn("request.json", source)
+        self.assertNotIn("FPT_Cut", build.build_link())  # FL ignores Cut/Paste from MIDI scripts
 
 
 if __name__ == "__main__":
