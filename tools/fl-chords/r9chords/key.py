@@ -1,15 +1,23 @@
 """Key detection for a bassline.
 
 Order of trust: the user's explicit choice, then the scale set in FL Studio's
-piano roll (snap to scale), then Krumhansl-Kessler correlation over the bass
-(ported from crates/library/src/audio.rs, fed with note durations instead of FFT
-peaks).
+piano roll (snap to scale), then a bass model learned from real songs: how long
+the bass stays on each note of a major or minor key, and which note it starts
+on (POP909, 700 songs, MIT; tools/fl-chords/keymodel.py). On 209 other songs it
+finds the right scale for 83% of 8-bar basslines, against 67% before.
 """
+
+import math
 
 from .theory import SCALES
 
-KK_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
-KK_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+# Share of bass time on each step above the tonic, and of the first bass note.
+BASS_MAJOR = (0.2443, 0.0074, 0.0921, 0.0042, 0.0868, 0.1508, 0.0093, 0.2113, 0.0099, 0.1433, 0.0119, 0.0285)
+BASS_MINOR = (0.3046, 0.0064, 0.0223, 0.103, 0.0047, 0.1173, 0.0032, 0.1496, 0.1192, 0.0106, 0.1527, 0.0065)
+FIRST_MAJOR = (0.6996, 0.0049, 0.0077, 0.0049, 0.0207, 0.1265, 0.0049, 0.0439, 0.0049, 0.0723, 0.0049, 0.0049)
+FIRST_MINOR = (0.6595, 0.0049, 0.0049, 0.1185, 0.0049, 0.0334, 0.0049, 0.0334, 0.1064, 0.0049, 0.0182, 0.0061)
+PRIOR_MAJOR = 0.54
+SHARPNESS = 30.0  # how much the bass histogram counts against the first note
 MODE_ORDER = ("major", "minor", "dorian", "mixolydian", "phrygian", "harmonic minor", "lydian")
 
 
@@ -26,18 +34,6 @@ class Key(object):
         return "Key(%d %s)" % (self.tonic, self.mode)
 
 
-def _pearson(xs, ys):
-    n = len(xs)
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-    sxx = sum((x - mx) ** 2 for x in xs)
-    syy = sum((y - my) ** 2 for y in ys)
-    if sxx <= 0 or syy <= 0:
-        return 0.0
-    return sxy / (sxx * syy) ** 0.5
-
-
 def bass_histogram(notes, beat_ticks, metric):
     """12 pitch-class weights: duration in beats x metric weight of the onset."""
     hist = [0.0] * 12
@@ -47,34 +43,30 @@ def bass_histogram(notes, beat_ticks, metric):
 
 
 def detect(notes, beat_ticks, metric):
+    """The most likely major or minor key for this bass (log-likelihood under
+    the learned bass profiles). confident: that key's notes get 90% or more of
+    the probability (a major key and its relative minor share them)."""
     hist = bass_histogram(notes, beat_ticks, metric)
-    if not notes or sum(hist) <= 0:
+    total = sum(hist)
+    if not notes or total <= 0:
         return Key(0, "major", confident=False)
+    share = [h / total for h in hist]
     first = notes[0].pitch % 12
-    last = notes[-1].pitch % 12
     scores = []
     for tonic in range(12):
-        for mode, profile in (("major", KK_MAJOR), ("minor", KK_MINOR)):
-            rotated = [profile[(pc - tonic) % 12] for pc in range(12)]
-            score = _pearson(hist, rotated)
-            if first == tonic:
-                score += 0.06
-            if last == tonic:
-                score += 0.06
-            scores.append((score, tonic, mode))
-    scores.sort(key=lambda s: (-s[0], s[1], s[2]))
-    best, second = scores[0], scores[1]
-    confident = best[0] >= 0.65 and best[0] - second[0] >= 0.08
-    if confident:
-        return Key(best[1], best[2], True)
-    # Ambiguous (often a major key and its relative minor, Camelot neighbours):
-    # a bassline usually states the tonic first, otherwise trust the heaviest root.
-    close = [s for s in scores if best[0] - s[0] <= 0.1]
-    for score, tonic, mode in close:
-        if tonic == first:
-            return Key(tonic, mode, False)
-    tonic, mode = max(close, key=lambda s: (hist[s[1]], s[0]))[1:]
-    return Key(tonic, mode, False)
+        for mode, profile, start, prior in (("major", BASS_MAJOR, FIRST_MAJOR, PRIOR_MAJOR),
+                                            ("minor", BASS_MINOR, FIRST_MINOR, 1.0 - PRIOR_MAJOR)):
+            ll = SHARPNESS * sum(share[pc] * math.log(profile[(pc - tonic) % 12]) for pc in range(12))
+            ll += math.log(start[(first - tonic) % 12]) + math.log(prior)
+            scores.append((ll, tonic, mode))
+    best = scores[0]
+    for s in scores:
+        if s[0] > best[0]:
+            best = s
+    weights = [math.exp(s[0] - best[0]) for s in scores]
+    notes_of = lambda t, m: (t + (3 if m == "minor" else 0)) % 12
+    same = sum(w for w, s in zip(weights, scores) if notes_of(s[1], s[2]) == notes_of(best[1], best[2]))
+    return Key(best[1], best[2], same / sum(weights) >= 0.9)
 
 
 def from_fl_scale(root, helper):

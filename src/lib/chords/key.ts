@@ -1,9 +1,14 @@
 /** Key detection. Port of tools/fl-chords/r9chords/key.py (same order of trust:
- *  the user's choice, FL's snap-to-scale, then Krumhansl-Kessler over the bass). */
+ *  the user's choice, FL's snap-to-scale, then the bass model learned from
+ *  real songs). */
 import { SCALES, mod } from "./theory";
 
-const KK_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-const KK_MINOR = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+const BASS_MAJOR = [0.2443, 0.0074, 0.0921, 0.0042, 0.0868, 0.1508, 0.0093, 0.2113, 0.0099, 0.1433, 0.0119, 0.0285];
+const BASS_MINOR = [0.3046, 0.0064, 0.0223, 0.103, 0.0047, 0.1173, 0.0032, 0.1496, 0.1192, 0.0106, 0.1527, 0.0065];
+const FIRST_MAJOR = [0.6996, 0.0049, 0.0077, 0.0049, 0.0207, 0.1265, 0.0049, 0.0439, 0.0049, 0.0723, 0.0049, 0.0049];
+const FIRST_MINOR = [0.6595, 0.0049, 0.0049, 0.1185, 0.0049, 0.0334, 0.0049, 0.0334, 0.1064, 0.0049, 0.0182, 0.0061];
+const PRIOR_MAJOR = 0.54;
+const SHARPNESS = 30;
 const MODE_ORDER = ["major", "minor", "dorian", "mixolydian", "phrygian", "harmonic minor", "lydian"];
 
 export interface Key {
@@ -25,24 +30,6 @@ export interface NoteLike {
   length: number;
 }
 
-function pearson(xs: number[], ys: number[]) {
-  const n = xs.length;
-  let mx = 0;
-  let my = 0;
-  for (let i = 0; i < n; i++) mx += xs[i];
-  for (let i = 0; i < n; i++) my += ys[i];
-  mx /= n;
-  my /= n;
-  let sxy = 0;
-  let sxx = 0;
-  let syy = 0;
-  for (let i = 0; i < n; i++) sxy += (xs[i] - mx) * (ys[i] - my);
-  for (let i = 0; i < n; i++) sxx += (xs[i] - mx) ** 2;
-  for (let i = 0; i < n; i++) syy += (ys[i] - my) ** 2;
-  if (sxx <= 0 || syy <= 0) return 0;
-  return sxy / (sxx * syy) ** 0.5;
-}
-
 export function bassHistogram(notes: NoteLike[], beatTicks: number, metric: (t: number) => number) {
   const hist = new Array(12).fill(0);
   for (const n of notes) hist[mod(n.pitch, 12)] += (n.length / beatTicks) * (0.5 + metric(n.onset));
@@ -53,33 +40,33 @@ const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
 export function detect(notes: NoteLike[], beatTicks: number, metric: (t: number) => number): Key {
   const hist = bassHistogram(notes, beatTicks, metric);
-  if (!notes.length || sum(hist) <= 0) return makeKey(0, "major", false);
+  const total = sum(hist);
+  if (!notes.length || total <= 0) return makeKey(0, "major", false);
+  const share = hist.map((h) => h / total);
   const first = mod(notes[0].pitch, 12);
-  const last = mod(notes[notes.length - 1].pitch, 12);
   const scores: [number, number, string][] = [];
   for (let tonic = 0; tonic < 12; tonic++) {
-    for (const [mode, profile] of [
-      ["major", KK_MAJOR],
-      ["minor", KK_MINOR],
+    for (const [mode, profile, start, prior] of [
+      ["major", BASS_MAJOR, FIRST_MAJOR, PRIOR_MAJOR],
+      ["minor", BASS_MINOR, FIRST_MINOR, 1 - PRIOR_MAJOR],
     ] as const) {
-      const rotated = Array.from({ length: 12 }, (_, pc) => profile[mod(pc - tonic, 12)]);
-      let score = pearson(hist, rotated);
-      if (first === tonic) score += 0.06;
-      if (last === tonic) score += 0.06;
-      scores.push([score, tonic, mode]);
+      let ll = 0;
+      for (let pc = 0; pc < 12; pc++) ll += share[pc] * Math.log(profile[mod(pc - tonic, 12)]);
+      ll = SHARPNESS * ll + Math.log(start[mod(first - tonic, 12)]) + Math.log(prior);
+      scores.push([ll, tonic, mode]);
     }
   }
-  scores.sort((a, b) => (b[0] - a[0]) || (a[1] - b[1]) || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
-  const [best, second] = scores;
-  const confident = best[0] >= 0.65 && best[0] - second[0] >= 0.08;
-  if (confident) return makeKey(best[1], best[2], true);
-  const close = scores.filter((s) => best[0] - s[0] <= 0.1);
-  for (const [, tonic, mode] of close) if (tonic === first) return makeKey(tonic, mode, false);
-  let pick = close[0];
-  for (const s of close) {
-    if (hist[s[1]] > hist[pick[1]] || (hist[s[1]] === hist[pick[1]] && s[0] > pick[0])) pick = s;
+  let best = scores[0];
+  for (const s of scores) if (s[0] > best[0]) best = s;
+  const notesOf = (t: number, m: string) => (t + (m === "minor" ? 3 : 0)) % 12;
+  let all = 0;
+  let same = 0;
+  for (const s of scores) {
+    const w = Math.exp(s[0] - best[0]);
+    all += w;
+    if (notesOf(s[1], s[2]) === notesOf(best[1], best[2])) same += w;
   }
-  return makeKey(pick[1], pick[2], false);
+  return makeKey(best[1], best[2], same / all >= 0.9);
 }
 
 export function fromFlScale(root: number | null | undefined, helper: string | null | undefined): Key | null {
