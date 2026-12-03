@@ -70,6 +70,7 @@ class FakeFL(object):
         midi.REC_UpdateControl = 0x10000000
         general = types.ModuleType("general")
         general.getVersion = lambda: 44
+        general.getChangedFlag = lambda: 1
         fl.rec_events = []
         general.processRECEvent = lambda event, value, flags: fl.rec_events.append((event, value, flags))
 
@@ -151,6 +152,7 @@ class FakeFL(object):
         ui.setFocused = lambda wid: setattr(fl, "focused_form", wid) if fl.focused_form != -1 else None
         ui.getFocusedFormID = lambda: fl.focused_form
         ui.isInPopupMenu = lambda: fl.menu_open
+        ui.getProgTitle = lambda: "ขึ้นใจ.flp - FL Studio 2025"
         ui.closeAllMenu = lambda: None  # leaves the Tools menu open in FL 2026 (measured)
         ui.escape = lambda: setattr(fl, "menu_open", False)
         ui.up = lambda: setattr(fl, "picked", "last")
@@ -462,6 +464,9 @@ class OneKey(unittest.TestCase):
         hello = replies(self.fl, 0x02)[-1]
         self.assertEqual(hello["mode"], "menu")
         self.assertEqual(hello["channels"], ["Bass", "Keys"])
+        # the open project, for "chords from a song"
+        self.assertEqual(hello["title"], "ขึ้นใจ.flp - FL Studio 2025")
+        self.assertEqual(hello["changed"], 1)
 
     def test_header_lets_fl_pick_the_script_for_the_port(self):
         head = build.build_link().splitlines()[:3]

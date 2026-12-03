@@ -108,9 +108,25 @@ def channel_names():
     return [channels.getChannelName(i) for i in range(channels.channelCount())]
 
 
+def project_state():
+    """The open project as FL shows it: its window title (which names the
+    project) and whether it has changes since the last save."""
+    try:
+        title = ui.getProgTitle()
+    except Exception:
+        title = None
+    try:
+        changed = general.getChangedFlag()
+    except Exception:
+        changed = None
+    return {"title": title, "changed": changed}
+
+
 def hello():
-    return {"api": general.getVersion(), "mode": "menu", "python": sys.version.split()[0],
-            "channels": channel_names(), "pattern": patterns.getPatternName(patterns.patternNumber())}
+    out = {"api": general.getVersion(), "mode": "menu", "python": sys.version.split()[0],
+           "channels": channel_names(), "pattern": patterns.getPatternName(patterns.patternNumber())}
+    out.update(project_state())
+    return out
 
 
 # ---------------------------------------------------------------- choosing

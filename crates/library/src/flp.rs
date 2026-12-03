@@ -121,24 +121,57 @@ pub fn songs(project: &Path, home: &Path, min_seconds: f64) -> Result<Vec<Song>>
     Ok(out)
 }
 
-/// Project paths in FL's recent list (reg.xml `MRU` values, newest first).
+/// Project paths in FL's recent list, newest first: the `MRU` values under
+/// the newest `FL Studio NN` key of reg.xml (each FL version keeps its own;
+/// other MRU lists there hold audio files).
 pub fn recent_projects(reg_xml: &str) -> Vec<PathBuf> {
-    let Some(start) = reg_xml.find("<Key Name=\"MRU\">") else {
-        return Vec::new();
-    };
-    let block = &reg_xml[start..];
-    let block = &block[..block.find("</Key>").unwrap_or(block.len())];
-    let mut out: Vec<PathBuf> = Vec::new();
-    for value in block.split("<Value ").skip(1) {
-        let Some(open) = value.find('>') else { continue };
-        let Some(close) = value.find("</Value>") else { continue };
-        let text = unescape(&value[open + 1..close]);
-        let path = PathBuf::from(text);
-        if !out.contains(&path) {
-            out.push(path);
+    mru(reg_xml).into_iter().max_by_key(|(v, _)| *v).map(|(_, list)| list).unwrap_or_default()
+}
+
+/// Every FL version's recent projects, newest version first.
+pub fn all_recent_projects(reg_xml: &str) -> Vec<PathBuf> {
+    let mut lists = mru(reg_xml);
+    lists.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
+    lists.into_iter().flat_map(|(_, list)| list).collect()
+}
+
+/// The `.flp` values of each `FL Studio NN/MRU` key, by version.
+fn mru(reg_xml: &str) -> Vec<(u32, Vec<PathBuf>)> {
+    let mut stack: Vec<String> = Vec::new();
+    let mut lists: Vec<(u32, Vec<PathBuf>)> = Vec::new();
+    let mut rest = reg_xml;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open..];
+        let Some(close) = rest.find('>') else { break };
+        let tag = &rest[1..close];
+        let after = &rest[close + 1..];
+        if let Some(name) = tag.strip_prefix("Key Name=\"") {
+            if !tag.ends_with('/') {
+                stack.push(unescape(name.split('"').next().unwrap_or_default()));
+            }
+        } else if tag == "/Key" {
+            stack.pop();
+        } else if tag.starts_with("Value ") && !tag.ends_with('/') && stack.last().is_some_and(|k| k == "MRU") {
+            let version = stack
+                .len()
+                .checked_sub(2)
+                .and_then(|i| stack[i].strip_prefix("FL Studio "))
+                .and_then(|v| v.trim().parse::<u32>().ok());
+            let text = unescape(&after[..after.find("</Value>").unwrap_or(0)]);
+            if let Some(version) = version {
+                if text.to_ascii_lowercase().ends_with(".flp") {
+                    let path = PathBuf::from(text);
+                    match lists.iter_mut().find(|(v, _)| *v == version) {
+                        Some((_, list)) if !list.contains(&path) => list.push(path),
+                        Some(_) => {}
+                        None => lists.push((version, vec![path])),
+                    }
+                }
+            }
         }
+        rest = after;
     }
-    out
+    lists
 }
 
 fn unescape(text: &str) -> String {
@@ -233,12 +266,20 @@ mod tests {
 
     #[test]
     fn recent_projects_from_fl_settings() {
-        let xml = r#"<Key Name="Other"><Value Name="0" Type="2">/x.flp</Value></Key>
-            <Key Name="MRU">
+        let xml = r#"<Key Name="Image-Line"><Key Name="Browser"><Key Name="MRU"><Value Name="0" Type="2">/a/song.wav</Value><Value Name="1" Type="2"/></Key></Key>
+            <Key Name="Empty"/>
+            <Key Name="FL Studio 25"><Key Name="MRU">
               <Value Name="0" Type="2">/Users/me/Downloads/โทรจิก/โทรจิก.flp</Value>
+            </Key></Key>
+            <Key Name="FL Studio 26"><Key Name="General"><Value Name="x" Type="2">1</Value></Key><Key Name="MRU">
+              <Value Name="0" Type="2">/Users/me/ขึ้นใจ.flp</Value>
               <Value Name="1" Type="2">/Users/me/A &amp; B.flp</Value>
               <Value Name="2" Type="2">/Users/me/A &amp; B.flp</Value>
-            </Key>"#;
-        assert_eq!(recent_projects(xml), vec![PathBuf::from("/Users/me/Downloads/โทรจิก/โทรจิก.flp"), PathBuf::from("/Users/me/A & B.flp")]);
+              <Value Name="3" Type="2"/>
+            </Key></Key>
+            <Key Name="FL Studio 20"><Key Name="MRU"><Value Name="0" Type="2">/old.flp</Value></Key></Key></Key>"#;
+        assert_eq!(recent_projects(xml), vec![PathBuf::from("/Users/me/ขึ้นใจ.flp"), PathBuf::from("/Users/me/A & B.flp")]);
+        assert_eq!(all_recent_projects(xml).len(), 4);
+        assert_eq!(all_recent_projects(xml)[3], PathBuf::from("/old.flp"));
     }
 }

@@ -462,29 +462,94 @@ fn modified_ms(path: &Path) -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The project open in FL Studio: the project file FL wrote last (it
-/// autosaves the open project every few minutes, and saves write it too),
-/// from its recent list and its autosaves. Its songs are audio files of 30
-/// seconds or more; a project without one comes back with no songs.
-fn open_fl_project(home: &Path) -> Option<FlProject> {
+/// What FL Studio has open, asked of FL itself (never guessed).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenProject {
+    /// "closed": FL is not open. "noLink": FL is open but its R9 Link script
+    /// does not answer. "untitled": FL has no saved project open. "notFound":
+    /// FL names a project whose file is not in its recent list or autosaves.
+    /// "open": `project` is the open project.
+    pub status: &'static str,
+    /// FL's window title, as FL gave it.
+    pub title: Option<String>,
+    pub project: Option<FlProject>,
+}
+
+/// The project name in FL's window title: "Song.flp - FL Studio 2025",
+/// "FL Studio 2025 - Song", "Song *" all give "Song"; a title naming no
+/// project gives None.
+fn title_project(title: &str) -> Option<String> {
+    let mut name = title.trim().to_string();
+    for sep in [" - ", " – ", " — "] {
+        if let Some((a, b)) = name.split_once(sep) {
+            let a_is_fl = a.trim_start().starts_with("FL Studio");
+            name = if a_is_fl { b.to_string() } else { a.to_string() };
+            break;
+        }
+    }
+    let name = name.trim().trim_end_matches('*').trim();
+    let name = name.strip_suffix(".flp").or_else(|| name.strip_suffix(".FLP")).unwrap_or(name).trim();
+    if name.is_empty() || name.starts_with("FL Studio") || name.eq_ignore_ascii_case("untitled") {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn fl_is_running() -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-Axo", "comm="])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains("FL Studio")))
+        .unwrap_or(false)
+}
+
+/// The newest file of the named project among FL's recent projects (every FL
+/// version's list) and its autosaves.
+fn project_file(home: &Path, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
-        candidates.extend(samplevault_library::flp::recent_projects(&xml).into_iter().take(3));
+        candidates.extend(samplevault_library::flp::all_recent_projects(&xml));
     }
-    let backups = home.join("Documents/Image-Line/FL Studio/Projects/Backup");
-    if let Ok(entries) = std::fs::read_dir(&backups) {
+    if let Ok(entries) = std::fs::read_dir(home.join("Documents/Image-Line/FL Studio/Projects/Backup")) {
         candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     }
-    let path = candidates.into_iter().filter(|p| p.is_file()).max_by_key(|p| modified_ms(p))?;
-    let (name, autosave) = project_name(&path);
-    let songs = samplevault_library::flp::songs(&path, home, 30.0).unwrap_or_default();
-    Some(FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs })
+    candidates
+        .into_iter()
+        .filter(|p| project_name(p).0.to_lowercase() == name.to_lowercase() && p.is_file())
+        .max_by_key(|p| modified_ms(p))
+}
+
+async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
+    let Some(reply) = crate::fl_link::ask_open_project(app).await else {
+        let status = if fl_is_running() { "noLink" } else { "closed" };
+        return OpenProject { status, title: None, project: None };
+    };
+    let title = reply["title"].as_str().map(str::to_string);
+    let Some(name) = title.as_deref().and_then(title_project) else {
+        return OpenProject { status: "untitled", title, project: None };
+    };
+    let found = crate::blocking(move || {
+        Ok(project_file(&home, &name).map(|path| {
+            let (name, autosave) = project_name(&path);
+            let songs = samplevault_library::flp::songs(&path, &home, 30.0).unwrap_or_default();
+            FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs }
+        }))
+    })
+    .await
+    .ok()
+    .flatten();
+    match found {
+        Some(project) => OpenProject { status: "open", title, project: Some(project) },
+        None => OpenProject { status: "notFound", title, project: None },
+    }
 }
 
 #[tauri::command]
-pub async fn chord_ai_fl_project(app: tauri::AppHandle) -> Response<Option<FlProject>> {
+pub async fn chord_ai_fl_project(app: tauri::AppHandle) -> Response<OpenProject> {
     let home = app.path().home_dir().map_err(err)?;
-    crate::blocking(move || Ok(open_fl_project(&home))).await
+    Ok(open_project(&app, home).await)
 }
 
 #[cfg(test)]
@@ -511,6 +576,16 @@ mod tests {
         assert_eq!(project_name(Path::new("/b/PROJECT 136 (autosaved on 3-12-26 at 18h12).flp")), ("PROJECT 136".into(), true));
         assert_eq!(project_name(Path::new("/b/SKB ID (overwritten on 17-11-26 at 10h13).flp")), ("SKB ID".into(), true));
         assert_eq!(project_name(Path::new("/p/SKB ID.flp")), ("SKB ID".into(), false));
+    }
+
+    #[test]
+    fn the_project_name_comes_from_fl_window_title() {
+        assert_eq!(title_project("ขึ้นใจ.flp - FL Studio 2025").as_deref(), Some("ขึ้นใจ"));
+        assert_eq!(title_project("FL Studio 2025 - SKB ID").as_deref(), Some("SKB ID"));
+        assert_eq!(title_project("PROJECT 136 X EDIT.flp *").as_deref(), Some("PROJECT 136 X EDIT"));
+        assert_eq!(title_project("FL Studio 2025"), None);
+        assert_eq!(title_project("untitled.flp - FL Studio 2025"), None);
+        assert_eq!(title_project(""), None);
     }
 
     #[test]

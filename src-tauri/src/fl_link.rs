@@ -628,6 +628,15 @@ pub async fn fl_link_ping(app: tauri::AppHandle, state: tauri::State<'_, State>)
     Ok(status(&app, &state))
 }
 
+/// Ask FL's Link script, now, about the open project: its window title and
+/// whether it has unsaved changes. None when FL does not answer (not open, or
+/// the script not on).
+pub async fn ask_open_project(app: &tauri::AppHandle) -> Option<Value> {
+    let before = reply_count();
+    send(app, KIND_HELLO, &json!({"app": "R9-CLOUD"})).ok()?;
+    wait_reply(KIND_HELLO_REPLY, before, Duration::from_millis(1500)).await
+}
+
 /// Write chords in FL now (same as the shortcut; brings FL to the front first).
 #[tauri::command]
 pub async fn fl_link_run(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Value> {
