@@ -7,6 +7,7 @@ pub mod audio;
 pub mod stems;
 pub mod stems_torch;
 pub mod chord_ai;
+pub mod flp;
 pub mod demo;
 pub mod daw;
 pub mod library;

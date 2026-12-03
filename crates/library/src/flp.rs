@@ -1,0 +1,244 @@
+//! FL Studio projects (.flp): the audio files a project uses, and the
+//! projects FL opened last (its MRU list and autosaves), so a song can be
+//! picked from the project it is being remade in.
+
+use anyhow::{ensure, Context, Result};
+use std::path::{Path, PathBuf};
+
+/// Event id of a channel's sample file name (UTF-16LE text).
+const SAMPLE_FILE_NAME: u8 = 196;
+const AUDIO: [&str; 9] = ["wav", "mp3", "flac", "aif", "aiff", "m4a", "ogg", "aac", "wv"];
+
+/// Every sample file name in a project, in order, as FL wrote them.
+///
+/// The project is a stream of events, but newer FL versions add events whose
+/// sizes older readers cannot know, so this looks for the sample-name events
+/// themselves: id 196, a 7-bit varint length, then UTF-16LE text ending in a
+/// zero, that reads as an absolute path (or one from FL's own folders).
+pub fn sample_paths(bytes: &[u8]) -> Result<Vec<String>> {
+    ensure!(bytes.len() >= 14 && &bytes[..4] == b"FLhd", "Not an FL Studio project");
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 2 < bytes.len() {
+        if bytes[at] != SAMPLE_FILE_NAME {
+            at += 1;
+            continue;
+        }
+        let mut size = 0usize;
+        let mut shift = 0;
+        let mut i = at + 1;
+        while let Some(&byte) = bytes.get(i) {
+            i += 1;
+            size |= ((byte & 0x7f) as usize) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 || shift > 21 {
+                break;
+            }
+        }
+        match bytes.get(i..i + size) {
+            Some(data) if size >= 6 && size % 2 == 0 && data[size - 2..] == [0, 0] => {
+                let units: Vec<u16> = data[..size - 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                match String::from_utf16(&units) {
+                    Ok(text) if looks_like_path(&text) => {
+                        out.push(text);
+                        at = i + size;
+                    }
+                    _ => at += 1,
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    Ok(out)
+}
+
+fn looks_like_path(text: &str) -> bool {
+    let b = text.as_bytes();
+    let absolute = text.starts_with('/') || text.starts_with('%') || text.starts_with("\\\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':');
+    absolute && !text.chars().any(|c| c.is_control())
+}
+
+/// A sample path as a file on this computer: FL's `%FLStudioUserData%` and
+/// `%FLStudioFactoryData%` filled in.
+pub fn resolve(path: &str, home: &Path) -> PathBuf {
+    let user = home.join("Documents/Image-Line/FL Studio");
+    let factory = Path::new("/Applications/FL Studio 2025.app/Contents/Resources/FL");
+    let replaced = path
+        .replace("%FLStudioUserData%", &user.to_string_lossy())
+        .replace("%FLStudioFactoryData%", &factory.to_string_lossy());
+    PathBuf::from(replaced)
+}
+
+/// Length of an audio file in seconds, read from its header.
+pub fn audio_seconds(path: &Path) -> Option<f64> {
+    use symphonia::core::{formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
+    let file = std::fs::File::open(path).ok()?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+        .ok()?;
+    let track = probed.format.default_track()?;
+    let frames = track.codec_params.n_frames?;
+    let rate = track.codec_params.sample_rate?;
+    Some(frames as f64 / rate as f64)
+}
+
+/// A song in a project: an audio file long enough to be one (not a one-shot
+/// or a loop).
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Song {
+    pub path: String,
+    pub name: String,
+    pub seconds: f64,
+}
+
+/// The project's songs: audio files that exist and run at least `min_seconds`,
+/// each once, in the project's order.
+pub fn songs(project: &Path, home: &Path, min_seconds: f64) -> Result<Vec<Song>> {
+    let bytes = std::fs::read(project).with_context(|| format!("Cannot read {}", project.display()))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in sample_paths(&bytes)? {
+        let path = resolve(&raw, home);
+        let audio = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()));
+        if !audio || !seen.insert(path.clone()) || !path.is_file() {
+            continue;
+        }
+        let Some(seconds) = audio_seconds(&path) else { continue };
+        if seconds < min_seconds {
+            continue;
+        }
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        out.push(Song { path: path.to_string_lossy().into_owned(), name, seconds });
+    }
+    Ok(out)
+}
+
+/// Project paths in FL's recent list (reg.xml `MRU` values, newest first).
+pub fn recent_projects(reg_xml: &str) -> Vec<PathBuf> {
+    let Some(start) = reg_xml.find("<Key Name=\"MRU\">") else {
+        return Vec::new();
+    };
+    let block = &reg_xml[start..];
+    let block = &block[..block.find("</Key>").unwrap_or(block.len())];
+    let mut out: Vec<PathBuf> = Vec::new();
+    for value in block.split("<Value ").skip(1) {
+        let Some(open) = value.find('>') else { continue };
+        let Some(close) = value.find("</Value>") else { continue };
+        let text = unescape(&value[open + 1..close]);
+        let path = PathBuf::from(text);
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_event(id: u8, text: &str) -> Vec<u8> {
+        let mut data: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        data.extend([0, 0]);
+        let mut out = vec![id];
+        let mut size = data.len();
+        loop {
+            let byte = (size & 0x7f) as u8;
+            size >>= 7;
+            if size == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+        out.extend(data);
+        out
+    }
+
+    fn project(events: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = events.concat();
+        let mut out = b"FLhd".to_vec();
+        out.extend(6u32.to_le_bytes());
+        out.extend([0, 0, 1, 0, 96, 0]);
+        out.extend(b"FLdt");
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn sample_names_come_out_of_the_events() {
+        let long = "x".repeat(100); // a length over 127 bytes needs two varint bytes
+        let bytes = project(&[
+            vec![10, 1],         // byte event
+            vec![66, 1, 2],      // word event
+            vec![130, 1, 2, 3, 4], // dword event
+            text_event(196, "/Songs/Song A.flac"),
+            text_event(203, "Channel name"),
+            text_event(196, &format!("%FLStudioUserData%/{long}.wav")),
+        ]);
+        let paths = sample_paths(&bytes).unwrap();
+        assert_eq!(paths[0], "/Songs/Song A.flac");
+        assert!(paths[1].starts_with("%FLStudioUserData%/xxx"));
+        assert_eq!(paths.len(), 2);
+        let home = Path::new("/Users/me");
+        assert_eq!(resolve(&paths[1], home), PathBuf::from(format!("/Users/me/Documents/Image-Line/FL Studio/{long}.wav")));
+        assert!(sample_paths(b"RIFF....").is_err());
+        // an event this reader does not know does not hide the ones after it
+        let mut odd = project(&[vec![172, 1, 1, 0], text_event(196, "/Songs/B.wav")]);
+        odd.extend(text_event(196, "not a path"));
+        assert_eq!(sample_paths(&odd).unwrap(), vec!["/Songs/B.wav"]);
+    }
+
+    #[test]
+    fn songs_are_long_audio_files_that_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, seconds: f64| {
+            let path = dir.path().join(name);
+            let audio = crate::audio::Audio { sample_rate: 8000, channels: 1, samples: vec![0.0; (seconds * 8000.0) as usize] };
+            crate::audio::write_wav(&path, &audio).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let song = write("Song.wav", 40.0);
+        let kick = write("Kick.wav", 0.5);
+        let flp = dir.path().join("p.flp");
+        std::fs::write(&flp, project(&[text_event(196, &kick), text_event(196, &song), text_event(196, &song), text_event(196, "/nope/Gone.wav")])).unwrap();
+        let found = songs(&flp, dir.path(), 30.0).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Song");
+        assert!((found[0].seconds - 40.0).abs() < 0.01);
+    }
+
+    /// R9_FLP=project.flp cargo test -p samplevault-library --lib flp::tests::real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_project() {
+        let bytes = std::fs::read(std::env::var("R9_FLP").expect("R9_FLP")).unwrap();
+        for path in sample_paths(&bytes).unwrap() {
+            eprintln!("{path}");
+        }
+    }
+
+    #[test]
+    fn recent_projects_from_fl_settings() {
+        let xml = r#"<Key Name="Other"><Value Name="0" Type="2">/x.flp</Value></Key>
+            <Key Name="MRU">
+              <Value Name="0" Type="2">/Users/me/Downloads/โทรจิก/โทรจิก.flp</Value>
+              <Value Name="1" Type="2">/Users/me/A &amp; B.flp</Value>
+              <Value Name="2" Type="2">/Users/me/A &amp; B.flp</Value>
+            </Key>"#;
+        assert_eq!(recent_projects(xml), vec![PathBuf::from("/Users/me/Downloads/โทรจิก/โทรจิก.flp"), PathBuf::from("/Users/me/A & B.flp")]);
+    }
+}

@@ -19,7 +19,7 @@ use std::{
         Arc, Mutex, OnceLock,
     },
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 /// `R9_CHORDS_MANIFEST` overrides it (an http(s) URL or a local path).
 const MANIFEST_URL: &str =
@@ -428,6 +428,78 @@ pub async fn chord_ai_play(
     crate::stems::load_song(&state, source).await
 }
 
+/// A recent FL Studio project and the songs in it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlProject {
+    pub name: String,
+    pub file: String,
+    /// Milliseconds since 1970.
+    pub modified: u64,
+    pub autosave: bool,
+    pub songs: Vec<samplevault_library::flp::Song>,
+}
+
+/// "PROJECT 136 (autosaved on 3-12-26 at 18h12)" -> ("PROJECT 136", true).
+fn project_name(path: &Path) -> (String, bool) {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    for marker in [" (autosaved", " (overwritten"] {
+        if let Some(i) = stem.find(marker) {
+            return (stem[..i].to_string(), true);
+        }
+    }
+    (stem, false)
+}
+
+fn modified_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The FL projects last worked on (FL's recent list and its autosaves), newest
+/// first, each with its songs: audio files of 30 seconds or more.
+fn fl_projects(home: &Path) -> Vec<FlProject> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
+        candidates.extend(samplevault_library::flp::recent_projects(&xml).into_iter().take(8));
+    }
+    let backups = home.join("Documents/Image-Line/FL Studio/Projects/Backup");
+    if let Ok(entries) = std::fs::read_dir(&backups) {
+        let mut saved: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))).collect();
+        saved.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
+        candidates.extend(saved.into_iter().take(6));
+    }
+    candidates.retain(|p| p.is_file());
+    candidates.sort_by_key(|p| std::cmp::Reverse(modified_ms(p)));
+    let mut out: Vec<FlProject> = Vec::new();
+    for path in candidates {
+        let (name, autosave) = project_name(&path);
+        // The newest file of a project stands for it (an autosave or the save).
+        if out.iter().any(|p| p.name == name) {
+            continue;
+        }
+        let Ok(songs) = samplevault_library::flp::songs(&path, home, 30.0) else { continue };
+        if songs.is_empty() {
+            continue;
+        }
+        out.push(FlProject { name, file: path.to_string_lossy().into_owned(), modified: modified_ms(&path), autosave, songs });
+        if out.len() == 6 {
+            break;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn chord_ai_fl_projects(app: tauri::AppHandle) -> Response<Vec<FlProject>> {
+    let home = app.path().home_dir().map_err(err)?;
+    crate::blocking(move || Ok(fl_projects(&home))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +517,13 @@ mod tests {
         for name in MODEL_FILES {
             assert!(manifest.files.contains_key(name), "{name}");
         }
+    }
+
+    #[test]
+    fn autosaves_are_named_after_their_project() {
+        assert_eq!(project_name(Path::new("/b/PROJECT 136 (autosaved on 3-12-26 at 18h12).flp")), ("PROJECT 136".into(), true));
+        assert_eq!(project_name(Path::new("/b/SKB ID (overwritten on 17-11-26 at 10h13).flp")), ("SKB ID".into(), true));
+        assert_eq!(project_name(Path::new("/p/SKB ID.flp")), ("SKB ID".into(), false));
     }
 
     #[test]
