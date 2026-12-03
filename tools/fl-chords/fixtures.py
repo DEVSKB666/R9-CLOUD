@@ -14,13 +14,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from r9chords.engine import Options, run  # noqa: E402
+from r9chords.engine import Options, bass_from_chords, run, run_from_chords  # noqa: E402
 from r9chords.rhythm import RHYTHMS  # noqa: E402
 from r9chords.styles import STYLE_NAMES  # noqa: E402
 from r9chords.theory import uses_flats  # noqa: E402
 from r9chords.voicing import VOICING_MODES  # noqa: E402
 
 OUTPUT = os.path.join(HERE, "..", "..", "src", "lib", "chords", "fixtures.json")
+SONG_OUTPUT = os.path.join(HERE, "..", "..", "src", "lib", "chords", "fixtures-song.json")
+QUALITY_NAMES = ("maj", "min", "7", "maj7", "m7", "9", "maj9", "m9", "dim", "aug", "m7b5", "dim7", "sus2", "sus4", "7sus4")
 PPQ = 96
 C, Cs, D, Eb, E, F, Fs, G, Ab, A, Bb, B = range(36, 48)
 
@@ -113,6 +115,58 @@ def main():
     with open(OUTPUT, "w", encoding="utf-8") as f:
         json.dump(cases, f, separators=(",", ":"))
     print("Wrote %d cases to %s" % (len(cases), os.path.relpath(OUTPUT)))
+    song_cases()
+
+
+def song_cases():
+    """Chords from a song (run_from_chords / bass_from_chords)."""
+    rng = random.Random(7)
+    cases = []
+    for i in range(10):
+        chords, t = [], 0
+        for _ in range(rng.randint(2, 8)):
+            length = rng.choice((1, 2, 2, 4, 4, 8, 3.5))
+            if rng.random() < 0.1:
+                chords.append([int(t * PPQ), int((t + length) * PPQ), None, None, None])
+            else:
+                root = rng.randrange(12)
+                bass = rng.choice((None, None, None, (root + rng.choice((3, 4, 7, 10))) % 12))
+                chords.append([int(t * PPQ), int((t + length) * PPQ), root, rng.choice(QUALITY_NAMES), bass])
+            t += length
+        options = {"style": rng.choice(STYLE_NAMES), "variation": rng.randint(0, 4), "voicing": rng.choice(VOICING_MODES),
+                   "rhythm": rng.choice(RHYTHMS), "voices": rng.randint(3, 6), "register": rng.randint(56, 76),
+                   "humanize": round(rng.random(), 2)}
+        result = run_from_chords([tuple(c) for c in chords], ppq=PPQ, options=Options(**options))
+        cases.append({
+            "name": "song %d" % i,
+            "input": {"chords": chords, "ppq": PPQ, "options": options},
+            "expected": {
+                "names": [[t, n] for t, n in result.names],
+                "voicings": [list(v) for v in result.voicings],
+                "events": [[e.pitch, e.time, e.length, round(e.velocity, 12)] for e in result.events],
+                "bass": [list(n) for n in bass_from_chords([tuple(c) for c in chords])],
+            },
+        })
+    with open(SONG_OUTPUT, "w", encoding="utf-8") as f:
+        json.dump(cases, f, separators=(",", ":"))
+    print("Wrote %d cases to %s" % (len(cases), os.path.relpath(SONG_OUTPUT)))
+
+
+QUALITY_NAMES = ("maj", "min", "7", "maj7", "m7", "9", "maj9", "m9", "aug", "dim", "dim7", "m7b5", "sus2", "sus4", "7sus4")
+
+
+def song_case(name, chords, options):
+    result = run_from_chords([tuple(c) for c in chords], ppq=PPQ, options=Options(**options))
+    return {
+        "name": name,
+        "input": {"chords": chords, "options": options},
+        "expected": {
+            "names": [[t, n] for t, n in result.names],
+            "voicings": [list(v) for v in result.voicings],
+            "events": [[e.pitch, e.time, e.length, round(e.velocity, 12)] for e in result.events],
+            "bass": [list(n) for n in bass_from_chords([tuple(c) for c in chords])],
+        },
+    }
 
 
 if __name__ == "__main__":

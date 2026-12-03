@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures.json";
-import { Options, run, type OptionInput } from "./engine";
+import songFixtures from "./fixtures-song.json";
+import { Options, bassFromChords, run, runFromChords, type KnownChord, type OptionInput } from "./engine";
 import { readMidi, writeMidi } from "./midi";
 import type { RawNote } from "./segment";
 
@@ -39,6 +40,43 @@ describe("TypeScript engine matches the FL Studio script (Python) exactly", () =
         expect([e.pitch, e.time, e.length]).toEqual([pitch, time, length]);
         expect(e.velocity).toBeCloseTo(velocity, 9);
       });
+    });
+  }
+});
+
+describe("Chords from a song match the FL Studio script (Python) exactly", () => {
+  type SongFixture = { name: string; input: { chords: KnownChord[]; options: PyOptions }; expected: { names: [number, string][]; voicings: number[][]; events: number[][]; bass: number[][] } };
+  for (const f of songFixtures as unknown as SongFixture[]) {
+    it(f.name, () => {
+      const result = runFromChords(f.input.chords, 96, 4, 4, toOptions(f.input.options));
+      expect(result.names).toEqual(f.expected.names);
+      expect(result.voicings).toEqual(f.expected.voicings);
+      expect(result.events.length).toBe(f.expected.events.length);
+      result.events.forEach((e, i) => {
+        const [pitch, time, length, velocity] = f.expected.events[i];
+        expect([e.pitch, e.time, e.length]).toEqual([pitch, time, length]);
+        expect(e.velocity).toBeCloseTo(velocity, 9);
+      });
+      expect(bassFromChords(f.input.chords)).toEqual(f.expected.bass);
+    });
+  }
+});
+
+interface SongFixture {
+  name: string;
+  input: { chords: KnownChord[]; ppq: number; options: PyOptions };
+  expected: { names: [number, string][]; voicings: number[][]; events: [number, number, number, number][]; bass: [number, number, number, number][] };
+}
+
+describe("chords from a song match the FL Studio script (Python)", () => {
+  for (const f of songFixtures as unknown as SongFixture[]) {
+    it(f.name, () => {
+      const result = runFromChords(f.input.chords, f.input.ppq, 4, 4, toOptions(f.input.options));
+      expect(result.names).toEqual(f.expected.names);
+      expect(result.voicings).toEqual(f.expected.voicings);
+      expect(result.events.map((e) => [e.pitch, e.time, e.length])).toEqual(f.expected.events.map(([p, t, l]) => [p, t, l]));
+      result.events.forEach((e, i) => expect(e.velocity).toBeCloseTo(f.expected.events[i][3], 9));
+      expect(bassFromChords(f.input.chords)).toEqual(f.expected.bass);
     });
   }
 });

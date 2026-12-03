@@ -3,9 +3,9 @@ import { Settings } from "./harmonize";
 import { basicKey, harmonize } from "./harmonize";
 import { resolve, type Key } from "./key";
 import { RHYTHMS, render, spans, type ChordEvent, type Rhythm } from "./rhythm";
-import { CHANGE_MODES, Timing, reduceBass, segment, type ChangeMode, type RawNote, type Segment } from "./segment";
+import { CHANGE_MODES, Segment, Timing, reduceBass, segment, type ChangeMode, type RawNote } from "./segment";
 import { STYLES } from "./styles";
-import { SCALES, pcName, usesFlats, type Chord } from "./theory";
+import { Chord, QUALITIES, SCALES, pcName, usesFlats } from "./theory";
 import { VOICING_MODES, lead, type Shape, type VoicingMode } from "./voicing";
 
 export interface OptionInput {
@@ -110,4 +110,54 @@ export function run(
     ppq: timing.ppq,
     timing,
   };
+}
+
+/** A chord already known (from a song): ticks, pitch classes, bass null = the root, root null = no chord. */
+export type KnownChord = [start: number, end: number, root: number | null, quality: string | null, bass: number | null];
+
+const BASS_LOW = 28; // E1: the bass of a chord sits in E1..D#2
+const mod12 = (n: number) => ((n % 12) + 12) % 12;
+
+/** Port of run_from_chords: voice and play known chords like run() does. */
+export function runFromChords(chords: KnownChord[], ppq = 96, tsnum = 4, tsden = 4, options: Options = new Options()): Result {
+  const timing = new Timing(ppq, tsnum, tsden);
+  const segments: Segment[] = [];
+  const picked: Chord[] = [];
+  for (const [start, end, root, quality, bass] of [...chords].sort((a, b) => a[0] - b[0])) {
+    if (root === null || end <= start || !quality || !(quality in QUALITIES)) continue;
+    const seg = new Segment(Math.trunc(start), Math.trunc(end));
+    seg.anchor = mod12(bass ?? root);
+    seg.anchorPitch = BASS_LOW + mod12(seg.anchor - BASS_LOW);
+    seg.maxPitch = seg.anchorPitch;
+    seg.hits = [[seg.start, seg.end - seg.start]];
+    segments.push(seg);
+    picked.push(new Chord(root, quality));
+  }
+  const empty: Result = { key: null, segments: [], chords: [], voicings: [], events: [], names: [], symbols: [], bass: [], ppq: timing.ppq, timing };
+  if (!segments.length) return empty;
+  segments.forEach((seg, i) => {
+    if (i + 1 < segments.length) seg.end = Math.min(seg.end, segments[i + 1].start);
+  });
+  const voicings = lead(picked, segments, options.voices, options.voicing, options.register);
+  const events = segments.flatMap((seg, i) =>
+    render([seg], [picked[i]], [voicings[i]], timing, options.rhythm, options.velocity, options.humanize, options.harmony.variation + i),
+  );
+  const symbols = picked.map((chord, i) => chord.name(segments[i].anchor));
+  const names: [number, string][] = [];
+  segments.forEach((seg, i) => {
+    if (!names.length || names[names.length - 1][1] !== symbols[i]) names.push([seg.start, symbols[i]]);
+  });
+  return { key: null, segments, chords: picked, voicings, events, names, symbols, bass: bassFromChords(chords).map(([p, t, l]) => [p, t, l] as RawNote), ppq: timing.ppq, timing };
+}
+
+/** Port of bass_from_chords: one low note per chord, [pitch, start, length, velocity]. */
+export function bassFromChords(chords: KnownChord[], velocity = 0.85): [number, number, number, number][] {
+  const out: [number, number, number, number][] = [];
+  for (const [start, end, root, , bass] of [...chords].sort((a, b) => a[0] - b[0])) {
+    if (root === null || end <= start) continue;
+    const pc = mod12(bass ?? root);
+    out.push([BASS_LOW + mod12(pc - BASS_LOW), Math.trunc(start), Math.trunc(end - start), velocity]);
+  }
+  for (let i = 0; i + 1 < out.length; i++) out[i][2] = Math.max(1, Math.min(out[i][2], out[i + 1][1] - out[i][1]));
+  return out;
 }
