@@ -1,6 +1,6 @@
 /** The bass-to-chords pipeline. Port of tools/fl-chords/r9chords/engine.py. */
 import { Settings } from "./harmonize";
-import { harmonize } from "./harmonize";
+import { basicKey, harmonize } from "./harmonize";
 import { resolve, type Key } from "./key";
 import { RHYTHMS, render, spans, type ChordEvent, type Rhythm } from "./rhythm";
 import { CHANGE_MODES, Timing, reduceBass, segment, type ChangeMode, type RawNote, type Segment } from "./segment";
@@ -86,8 +86,9 @@ export function run(
   const bass = reduceBass(raw);
   const empty: Result = { key: null, segments: [], chords: [], voicings: [], events: [], names: [], symbols: [], bass: [], ppq: timing.ppq, timing };
   if (!bass.length) return empty;
-  const key = resolve(bass, timing.beat, timing.metric, options.keyRoot, options.keyMode, flRoot, flHelper);
+  let key = resolve(bass, timing.beat, timing.metric, options.keyRoot, options.keyMode, flRoot, flHelper);
   const segments = segment(bass, timing, options.change);
+  if (STYLES[options.harmony.style].basic) key = basicKey(segments, key);
   const chords = harmonize(segments, key, options.harmony);
   const voicings = lead(chords, segments, options.voices, options.voicing, options.register);
   const events = render(segments, chords, voicings, timing, options.rhythm, options.velocity, options.humanize, options.harmony.variation);

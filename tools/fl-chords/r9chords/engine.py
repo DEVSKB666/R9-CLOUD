@@ -1,6 +1,6 @@
 """The whole pipeline, independent of FL Studio (so it can be tested anywhere)."""
 
-from .harmonize import Settings, harmonize
+from .harmonize import Settings, basic_key, harmonize
 from .key import resolve
 from .rhythm import RHYTHMS, render, spans
 from .segment import CHANGE_MODES, Timing, reduce_bass, segment
@@ -66,6 +66,8 @@ def run(raw_notes, ppq=96, tsnum=4, tsden=4, options=None, fl_root=None, fl_help
         return Result(None, [], [], [], [], [])
     key = resolve(bass, timing.beat, timing.metric, options.key_root, options.key_mode, fl_root, fl_helper)
     segments = segment(bass, timing, options.change)
+    if STYLES[options.harmony.style].get("basic"):
+        key = basic_key(segments, key)
     chords = harmonize(segments, key, options.harmony)
     voicings = lead(chords, segments, options.voices, options.voicing, options.register)
     events = render(segments, chords, voicings, timing, options.rhythm, options.velocity,

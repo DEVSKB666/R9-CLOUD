@@ -14,6 +14,7 @@ import heapq
 
 from .theory import (Chord, MAJOR_LIKE, MINOR_LIKE, NINTHS, SEVENTHS, TRIADS, chord_pcs,
                      is_minor_family, role, scale_pcs)
+from .key import Key
 from .styles import STYLE_NAMES, STYLES, bigrams
 
 EXTENSIONS = ("auto", "triads", "7ths", "9ths")
@@ -43,6 +44,7 @@ MINOR_FUNCTIONS = {0: "T", 3: "T", 8: "PD", 5: "PD", 2: "PD", 1: "PD", 4: "PD", 
                    7: "D", 10: "D", 11: "D", 6: "D"}
 CANDIDATES_PER_SLOT = 16
 BASIC_DEGREES = (0, 5, 7)  # I, IV, V
+BASIC_ROOT_BONUS = 0.75  # Basic: the bass note as the chord's root
 
 
 class Settings(object):
@@ -196,6 +198,23 @@ class _Transitions(object):
         return score
 
 
+def basic_key(segments, key):
+    """Basic: of a major key and its relative minor (the same notes), the one
+    whose I, IV and V have the bass notes as roots most often (Bm G D A is
+    vi IV I V in D major, not i of B minor). A key you set yourself stays."""
+    if key.source in ("user", "fl") or key.mode not in ("major", "minor"):
+        return key
+    if key.mode == "major":
+        other = Key((key.tonic + 9) % 12, "minor", key.confident, key.source)
+    else:
+        other = Key((key.tonic + 3) % 12, "major", key.confident, key.source)
+
+    def fit(k):
+        return sum(seg.end - seg.start for seg in segments if (seg.anchor - k.tonic) % 12 in BASIC_DEGREES)
+
+    return other if fit(other) > fit(key) else key
+
+
 def candidates(segments, key, settings):
     pool = universe(key, settings)
     out = []
@@ -211,6 +230,8 @@ def candidates(segments, key, settings):
             # Basic: the bass note must be one of the chord's notes when it can be.
             holds = [x for x in scored if seg.anchor % 12 in chord_pcs(x[1].root, x[1].quality)]
             scored = holds or scored
+            # and best on the chord's root (dance chords sit on the bass).
+            scored = [(s + (BASIC_ROOT_BONUS if c.root == seg.anchor % 12 else 0.0), c) for s, c in scored]
         scored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
         out.append(scored[:CANDIDATES_PER_SLOT])
     return out

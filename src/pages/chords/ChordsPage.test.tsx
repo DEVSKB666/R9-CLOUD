@@ -109,7 +109,7 @@ describe("Chords page", () => {
   it("previews the chords for an example bass, and they follow the style", async () => {
     render(<ChordsPage notify={notify} />);
     const roll = () => screen.getByRole("img", { name: new RegExp(`^${t("Chords")}:`) }).getAttribute("aria-label") ?? "";
-    expect(roll()).toMatch(/Am/);
+    expect(roll()).toBe(`${t("Chords")}: F/A, F, C, G`); // Basic: I, IV, V of C major on the bass
     expect(document.querySelectorAll(".roll-chords rect").length).toBeGreaterThan(8);
     await userEvent.click(within(screen.getByRole("radiogroup", { name: t("Genre") })).getByRole("radio", { name: /^Pop/ }));
     expect(roll()).toBe(`${t("Chords")}: Am, F, C, G`);

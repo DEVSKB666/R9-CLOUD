@@ -94,6 +94,7 @@ export function functionOf(chord: Chord, key: Key): string {
 }
 
 const BASIC_DEGREES = [0, 5, 7]; // I, IV, V
+const BASIC_ROOT_BONUS = 0.75; // Basic: the bass note as the chord's root
 const sorted = (s: Set<number>) => [...s].sort((a, b) => a - b);
 
 export function universe(key: Key, settings: Settings): Chord[] {
@@ -193,6 +194,20 @@ type Slot = [number, Chord][];
 const bySlotOrder = (a: [number, Chord], b: [number, Chord]) =>
   compareTuples([-a[0], a[1].root, a[1].quality], [-b[0], b[1].root, b[1].quality]);
 
+/** Basic: of a major key and its relative minor (the same notes), the one
+ *  whose I, IV and V have the bass notes as roots most often (Bm G D A is
+ *  vi IV I V in D major, not i of B minor). A key you set yourself stays. */
+export function basicKey(segments: Segment[], key: Key): Key {
+  if (key.source === "user" || key.source === "fl" || (key.mode !== "major" && key.mode !== "minor")) return key;
+  const other: Key =
+    key.mode === "major"
+      ? { ...key, tonic: (key.tonic + 9) % 12, mode: "minor" }
+      : { ...key, tonic: (key.tonic + 3) % 12, mode: "major" };
+  const fit = (k: Key) =>
+    segments.reduce((sum, seg) => sum + (BASIC_DEGREES.includes((((seg.anchor - k.tonic) % 12) + 12) % 12) ? seg.end - seg.start : 0), 0);
+  return fit(other) > fit(key) ? other : key;
+}
+
 export function candidates(segments: Segment[], key: Key, settings: Settings): Slot[] {
   const pool = universe(key, settings);
   const last = segments.length - 1;
@@ -206,6 +221,9 @@ export function candidates(segments: Segment[], key: Key, settings: Settings): S
       // Basic: the bass note must be one of the chord's notes when it can be.
       const holds = scored.filter(([, c]) => chordPcs(c.root, c.quality).has(((seg.anchor % 12) + 12) % 12));
       if (holds.length) scored = holds;
+      // and best on the chord's root (dance chords sit on the bass).
+      const bassPc = ((seg.anchor % 12) + 12) % 12;
+      scored = scored.map(([s, c]) => [s + (c.root === bassPc ? BASIC_ROOT_BONUS : 0), c]);
     }
     scored.sort(bySlotOrder);
     return scored.slice(0, CANDIDATES_PER_SLOT);

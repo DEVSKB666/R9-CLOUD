@@ -170,6 +170,14 @@ class Behaviour(unittest.TestCase):
                             if seg.anchor % 12 in key:
                                 self.assertIn(seg.anchor % 12, chord_pcs(chord.root, chord.quality), (tonic, mode, steps))
 
+    def test_basic_puts_the_chords_on_the_bass_notes(self):
+        # Bm G D A is vi IV I V in D major: the chords sit on the bass notes.
+        result = run(bars(B - 12, G - 12, D, A - 12), options=Options(style="Basic"))
+        self.assertEqual(result.key_name(), "D major")
+        self.assertEqual([n for _, n in result.names], ["G/B", "G", "D", "A"])
+        result = run(bars(C, F - 12, G - 12, C), options=Options(style="Basic"))
+        self.assertEqual([n for _, n in result.names], ["C", "F", "G", "C"])
+
     def test_empty_input(self):
         result = run([])
         self.assertEqual(result.events, [])
