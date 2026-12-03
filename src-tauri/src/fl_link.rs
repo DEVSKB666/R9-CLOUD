@@ -277,28 +277,30 @@ pub fn bridge_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 const QUICK_PLACEHOLDER: &str = "R9_SETTINGS = None  # R9-CLOUD writes the saved settings here";
 
-fn bridge_body(settings: &LinkSettings) -> Value {
-    json!({"options": settings.options, "chord_channel": settings.chord_channel, "color": 5})
+/// `armed_until` (Unix seconds): the chords script only swaps the bass for the
+/// chords until then, so running it by hand from FL's menu changes nothing.
+fn bridge_body(settings: &LinkSettings, armed_until: u64) -> Value {
+    json!({"options": settings.options, "chord_channel": settings.chord_channel, "color": 5, "armed_until": armed_until})
 }
 
 /// The quick piano roll script with the settings written into it: FL Studio
 /// 2026 piano roll scripts cannot write files and may not read them.
-pub fn quick_script_for(settings: &LinkSettings) -> String {
+pub fn quick_script_for(settings: &LinkSettings, armed_until: u64) -> String {
     // JSON inside a Python r'''...''' string: a ''' in a value would end it early.
-    let json = serde_json::to_string(&bridge_body(settings))
+    let json = serde_json::to_string(&bridge_body(settings, armed_until))
         .unwrap_or_else(|_| "{}".into())
         .replace("'''", "\\u0027\\u0027\\u0027");
     QUICK_SCRIPT.replacen(QUICK_PLACEHOLDER, &format!("R9_SETTINGS = json.loads(r'''{json}''')"), 1)
 }
 
-fn install_quick_script(app: &tauri::AppHandle, settings: &LinkSettings) -> Result<()> {
+fn install_quick_script(app: &tauri::AppHandle, settings: &LinkSettings, armed_until: u64) -> Result<()> {
     let Some(scripts) = crate::chords::fl_scripts_dir(app) else { return Ok(()) };
     if !scripts.parent().is_some_and(|s| s.is_dir()) {
         return Ok(()); // FL Studio not set up on this computer
     }
     let _ = std::fs::remove_file(scripts.join(OLD_QUICK_NAME));
     let path = scripts.join(QUICK_NAME);
-    let text = quick_script_for(settings);
+    let text = quick_script_for(settings, armed_until);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         std::fs::create_dir_all(&scripts)?;
         std::fs::write(path, text)?;
@@ -306,13 +308,13 @@ fn install_quick_script(app: &tauri::AppHandle, settings: &LinkSettings) -> Resu
     Ok(())
 }
 
-fn write_bridge_settings(app: &tauri::AppHandle, settings: &LinkSettings) -> Result<()> {
-    if let Err(error) = install_quick_script(app, settings) {
+fn write_bridge_settings(app: &tauri::AppHandle, settings: &LinkSettings, armed_until: u64) -> Result<()> {
+    if let Err(error) = install_quick_script(app, settings, armed_until) {
         tracing::warn!(%error, "Could not update R9 Chords to Next Pattern");
     }
     let dir = bridge_dir(app).context("Home folder not found")?;
     std::fs::create_dir_all(&dir)?;
-    let body = bridge_body(settings);
+    let body = bridge_body(settings, 0);
     let temp = dir.join("settings.tmp");
     std::fs::write(&temp, serde_json::to_vec_pretty(&body)?)?;
     std::fs::rename(temp, dir.join("settings.json"))?;
@@ -452,7 +454,7 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
         tracing::info!(%error, "R9 Chords Link ports not open yet");
     }
     let settings = load_settings(state);
-    if let Err(error) = write_bridge_settings(app, &settings) {
+    if let Err(error) = write_bridge_settings(app, &settings, 0) {
         tracing::warn!(%error, "Chords settings for FL not written");
     }
     if let Err(error) = apply_shortcut(app, &settings.shortcut) {
@@ -464,7 +466,9 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
 /// piano roll and move the chords, then wait for its report.
 async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) -> Result<Value> {
     let settings = load_settings(state);
-    write_bridge_settings(app, &settings)?; // the chords script carries the settings
+    // The chords script carries the settings, armed for this key press.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    write_bridge_settings(app, &settings, now + 30)?;
     let problem = menu_problem(app);
     if bring_fl_forward {
         if let Some(path) = crate::chords::fl_studio_path(app) {
@@ -480,7 +484,6 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
         KIND_RUN,
         &json!({
             "chord_channel": settings.chord_channel,
-            "new_pattern": settings.new_pattern,
             "menu_ok": problem.is_none(),
             "menu_problem": problem,
         }),
@@ -574,7 +577,7 @@ pub fn chords_link_settings(state: tauri::State<'_, State>) -> LinkSettings {
 #[tauri::command]
 pub fn chords_save_link_settings(app: tauri::AppHandle, state: tauri::State<'_, State>, settings: LinkSettings) -> Response<LinkStatus> {
     save_settings(&state, &settings).map_err(err)?;
-    write_bridge_settings(&app, &settings).map_err(err)?;
+    write_bridge_settings(&app, &settings, 0).map_err(err)?;
     // Always (re)register: the page may have paused it while recording.
     apply_shortcut(&app, &settings.shortcut).map_err(err)?;
     Ok(status(&app, &state))
@@ -627,7 +630,7 @@ mod tests {
         assert!(QUICK_SCRIPT.contains(QUICK_PLACEHOLDER), "the quick script lost its settings line");
         let mut settings = LinkSettings::default();
         settings.chord_channel = "Serum '''Pad\" 2".into();
-        let script = quick_script_for(&settings);
+        let script = quick_script_for(&settings, 0);
         assert!(!script.contains(QUICK_PLACEHOLDER));
         let line = script.lines().find(|l| l.starts_with("R9_SETTINGS = json.loads(r'''")).expect("settings line");
         let body = line.trim_start_matches("R9_SETTINGS = json.loads(r'''").trim_end_matches("''')");

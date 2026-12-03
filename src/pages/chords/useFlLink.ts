@@ -195,17 +195,6 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     [notify, save],
   );
 
-  const setNewPattern = useCallback(
-    async (newPattern: boolean) => {
-      try {
-        await save({ newPattern });
-      } catch (e) {
-        notify(errorMessage(e), true);
-      }
-    },
-    [notify, save],
-  );
-
   /** While recording a new shortcut the current one must not fire. */
   const pauseShortcut = useCallback(async (paused: boolean) => {
     if (isTauri()) await call("fl_link_pause_shortcut", { paused }).catch(() => {});
@@ -257,5 +246,5 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     }
   }, [describe, notify, refresh]);
 
-  return { status, busy, refresh, setShortcut, setChordChannel, setNewPattern, pauseShortcut, install, ping, run };
+  return { status, busy, refresh, setShortcut, setChordChannel, pauseShortcut, install, ping, run };
 }

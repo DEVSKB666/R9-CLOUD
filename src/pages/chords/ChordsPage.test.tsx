@@ -138,13 +138,10 @@ describe("Chords from bass page", () => {
     );
   });
 
-  it("switches between a new pattern every press and overwriting", async () => {
+  it("always makes a new pattern: there is no overwrite switch", async () => {
     render(<ChordsPage notify={notify} />);
     await screen.findByText(t("Connected to FL Studio"));
-    await userEvent.click(screen.getByRole("switch", { name: t("New pattern every press") }));
-    await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("chords_save_link_settings", expect.objectContaining({ settings: expect.objectContaining({ newPattern: false }) })),
-    );
+    expect(screen.queryByRole("switch", { name: t("New pattern every press") })).toBeNull();
   });
 
   it("picks the chords instrument from FL's channels", async () => {

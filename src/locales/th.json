@@ -1220,9 +1220,6 @@
   "Chords instrument": "เครื่องดนตรีของคอร์ด",
   "Auto (a pad/keys channel, else the one after the bass)": "อัตโนมัติ (channel ที่ชื่อเหมือน pad/keys หรือ channel ถัดจากเบส)",
   "FL Studio still runs the previous Link script. Restart FL Studio once to load the new one.": "FL Studio ยังใช้ Link script ตัวเก่าอยู่ ให้ปิดแล้วเปิด FL Studio ใหม่ 1 ครั้ง",
-  "New pattern every press": "สร้าง Pattern ใหม่ทุกครั้งที่กด",
-  "Bass Chords, Bass Chords 2, Bass Chords 3…": "Bass Chords, Bass Chords 2, Bass Chords 3…",
-  "Off: each press replaces the chords in Bass Chords.": "ปิดอยู่: กดแต่ละครั้งจะเขียนทับคอร์ดใน Bass Chords",
   "In FL Studio, play your bass in its piano roll and press": "ใน FL Studio เดินเบสใน piano roll แล้วกด",
   ". The chords go into a new pattern.": " คอร์ดจะไปอยู่ใน Pattern ใหม่ให้เอง"
 }

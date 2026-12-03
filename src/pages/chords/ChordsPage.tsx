@@ -456,7 +456,6 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
             onInstall={() => void link.install()}
             onShortcut={(accelerator) => void link.setShortcut(accelerator)}
             onChordChannel={(name) => void link.setChordChannel(name)}
-            onNewPattern={(on) => void link.setNewPattern(on)}
             onPauseShortcut={link.pauseShortcut}
           />
         )}

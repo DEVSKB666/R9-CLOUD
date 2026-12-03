@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { GlassSwitch } from "../../components/glassyui/glass-switch";
 import { AlertTriangle, Cable, Check, Download, Keyboard, LoaderCircle, Piano, RefreshCw, Wand2 } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { acceleratorFromEvent, clashesWithFl, shortcutLabel, type LinkStatus } from "./useFlLink";
@@ -14,7 +13,6 @@ interface Props {
   onInstall: () => void;
   onShortcut: (accelerator: string) => void;
   onChordChannel: (name: string) => void;
-  onNewPattern: (on: boolean) => void;
   onPauseShortcut: (paused: boolean) => void;
 }
 
@@ -70,7 +68,7 @@ function ShortcutRecorder({ value, onChange, onPause }: { value: string; onChang
   );
 }
 
-export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, onChordChannel, onNewPattern, onPauseShortcut }: Props) {
+export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, onChordChannel, onPauseShortcut }: Props) {
   const state = connection(status);
   const connected = state.tone === "ok";
   const oldScript = connected && status?.fl?.mode !== "menu";
@@ -120,16 +118,6 @@ export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, o
           <ShortcutRecorder value={status?.shortcut ?? ""} onChange={onShortcut} onPause={onPauseShortcut} />
         </div>
       </div>
-
-      <label className="chords-switch link-switch">
-        <span>
-          <strong>{t("New pattern every press")}</strong>
-          <small>
-            {status?.newPattern ?? true ? t("Bass Chords, Bass Chords 2, Bass Chords 3…") : t("Off: each press replaces the chords in Bass Chords.")}
-          </small>
-        </span>
-        <GlassSwitch checked={status?.newPattern ?? true} onCheckedChange={onNewPattern} aria-label={t("New pattern every press")} />
-      </label>
 
       <div className="link-actions">
         <button className="button primary link-run" onClick={onRun} disabled={busy || !connected || oldScript}>
