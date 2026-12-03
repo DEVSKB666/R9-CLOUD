@@ -3,7 +3,7 @@
  * names, and the chords in beats for FL Studio.
  */
 import type { KnownChord } from "../../../lib/chords/engine";
-import { pcName, QUALITIES } from "../../../lib/chords/theory";
+import { chordPcs, pcName, QUALITIES, scalePcs, usesFlats } from "../../../lib/chords/theory";
 
 /** One chord span as the Rust side saves it (seconds). */
 export interface ChordSpan {
@@ -132,10 +132,9 @@ export function prefersFlats(chords: ChordSpan[]): boolean {
 }
 
 /** The chart as bars, each with the chords that sound in it. */
-export function toBars(transcript: Transcript): Bar[] {
+export function toBars(transcript: Transcript, flats = prefersFlats(transcript.chords)): Bar[] {
   const { beats, chords, duration } = transcript;
   const { perBar, first } = meter(transcript);
-  const flats = prefersFlats(chords);
   const total = beatAt(duration, beats);
   const bars: Bar[] = [];
   for (let beat = first, number = 1; beat < total; beat += perBar, number++) {
@@ -199,4 +198,54 @@ export function labelFor(root: number | null, quality: string | null): string {
 /** Replace one chord of the chart (an edit in the app). */
 export function withChord(chords: ChordSpan[], index: number, root: number | null, quality: string | null): ChordSpan[] {
   return chords.map((c, i) => (i === index ? { ...c, root, quality: root == null ? null : quality, bass: null, label: labelFor(root, quality) } : c));
+}
+
+export interface SongKey {
+  tonic: number;
+  mode: "major" | "minor";
+  /** e.g. "A minor" */
+  name: string;
+  /** The scale's notes from the tonic, e.g. ["A", "B", "C", ...] */
+  notes: string[];
+  flats: boolean;
+}
+
+/**
+ * The song's key from its chords: the major or minor scale that holds the
+ * most chord time (each chord note counts), the tonic chord's time breaking
+ * close calls, so a relative major/minor pair is told apart by which chord the
+ * song lives on, then by its first and last chords.
+ */
+export function songKey(chords: ChordSpan[]): SongKey | null {
+  const known = chords.filter((c) => c.root != null && c.quality && c.quality in QUALITIES && c.end > c.start);
+  if (!known.length) return null;
+  const weight = new Array(12).fill(0);
+  for (const c of known) for (const pc of chordPcs(c.root!, c.quality!)) weight[pc] += c.end - c.start;
+  const total = weight.reduce((a, b) => a + b, 0) || 1;
+  const last = known[known.length - 1];
+  let best: { tonic: number; mode: "major" | "minor"; score: number } | null = null;
+  for (const mode of ["major", "minor"] as const) {
+    for (let tonic = 0; tonic < 12; tonic++) {
+      const scale = scalePcs(tonic, mode);
+      let inScale = 0;
+      for (let pc = 0; pc < 12; pc++) if (scale.has(pc)) inScale += weight[pc];
+      const tonicQuality = mode === "major" ? ["maj", "maj7", "7", "9", "maj9", "sus2", "sus4"] : ["min", "m7", "m9"];
+      const home = known.filter((c) => c.root === tonic && tonicQuality.includes(c.quality!)).reduce((a, c) => a + c.end - c.start, 0);
+      const first = known[0];
+      const ending =
+        (last.root === tonic && tonicQuality.includes(last.quality!) ? 0.05 : 0) + (first.root === tonic && tonicQuality.includes(first.quality!) ? 0.05 : 0);
+      const score = inScale / total + (0.5 * home) / (known.reduce((a, c) => a + c.end - c.start, 0) || 1) + ending;
+      if (!best || score > best.score + 1e-9) best = { tonic, mode, score };
+    }
+  }
+  const { tonic, mode } = best!;
+  const flats = usesFlats(tonic, mode);
+  const steps = mode === "major" ? [0, 2, 4, 5, 7, 9, 11] : [0, 2, 3, 5, 7, 8, 10];
+  return { tonic, mode, flats, name: `${pcName(tonic, flats)} ${mode}`, notes: steps.map((s) => pcName(tonic + s, flats)) };
+}
+
+/** The chord sounding at a time (seconds), or null. */
+export function chordAt(chords: ChordSpan[], seconds: number): number | null {
+  const i = chords.findIndex((c) => seconds >= c.start && seconds < c.end);
+  return i >= 0 ? i : null;
 }

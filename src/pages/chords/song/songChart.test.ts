@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runFromChords } from "../../../lib/chords/engine";
-import { beatAt, chordName, chordsForFl, meter, secondsAt, toBars, withChord, type ChordSpan, type Transcript } from "./songChart";
+import { beatAt, chordAt, chordName, songKey, chordsForFl, meter, secondsAt, toBars, withChord, type ChordSpan, type Transcript } from "./songChart";
 
 /** 120 bpm, a bar every 2 s from 0.5 s, chords Am F C G one bar each, twice. */
 function song(): Transcript {
@@ -64,5 +64,20 @@ describe("song chord chart", () => {
     expect(next[1]).toMatchObject({ root: 2, quality: "m7", label: "D:min7" });
     expect(next[2]).toBe(t.chords[2]);
     expect(withChord(t.chords, 1, null, null)[1].label).toBe("N");
+  });
+
+  it("finds the key and scale from the chords", () => {
+    const am = songKey(song().chords);
+    expect(am?.name).toBe("A minor");
+    expect(am?.notes).toEqual(["A", "B", "C", "D", "E", "F", "G"]);
+    const span = (root: number, quality: string, start: number, end: number) => ({ start, end, label: "", root, quality, bass: null });
+    // C G Am F, living on C: C major
+    const pop = [span(0, "maj", 0, 4), span(7, "maj", 4, 6), span(9, "min", 6, 8), span(5, "maj", 8, 10), span(0, "maj", 10, 14)];
+    expect(songKey(pop)?.name).toBe("C major");
+    // Bm G D A on Bm (the pattern 266 song): B minor
+    const bm = [span(11, "min", 0, 4), span(7, "maj", 4, 6), span(2, "maj", 6, 8), span(9, "maj", 8, 10), span(11, "min", 10, 14)];
+    expect(songKey(bm)?.name).toBe("B minor");
+    expect(songKey([])).toBeNull();
+    expect(chordAt(pop, 5)).toBe(1);
   });
 });

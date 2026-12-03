@@ -6,7 +6,8 @@ import { Options, runFromChords, type OptionInput } from "../../../lib/chords/en
 import { pcName } from "../../../lib/chords/theory";
 import { GlassSwitch } from "../../../components/glassyui/glass-switch";
 import { ChordRoll } from "../ChordRoll";
-import { chordName, chordsForFl, EDIT_QUALITIES, prefersFlats, toBars, withChord, type Bar, type Chart } from "./songChart";
+import { ChordKeys } from "./ChordKeys";
+import { chordAt, chordName, chordsForFl, EDIT_QUALITIES, songKey, toBars, withChord, type Bar, type Chart } from "./songChart";
 import { songJobFraction, useSongChords, type SongJob } from "./useSongChords";
 import "./song.css";
 
@@ -38,6 +39,7 @@ function stageText(job: SongJob): string {
  *  put chords and bass into FL Studio. */
 export function SongCard({ options, notify }: { options: OptionInput; notify: (message: string, error?: boolean) => void }) {
   const song = useSongChords(notify);
+  const key = useMemo(() => (song.chart ? songKey(song.chart.transcript.chords) : null), [song.chart]);
   const [dropping, setDropping] = useState(false);
   const installed = !!song.status?.installed;
 
@@ -78,6 +80,12 @@ export function SongCard({ options, notify }: { options: OptionInput; notify: (m
         <h2 id="song-card-title">{t("Chords from a song")}</h2>
         {song.chart && (
           <dl className="chords-facts">
+            {key && (
+              <div>
+                <dt>{t("Key")}</dt>
+                <dd>{key.name}</dd>
+              </div>
+            )}
             <div>
               <dt>{t("Tempo")}</dt>
               <dd>{Math.round(song.chart.transcript.bpm)} BPM</dd>
@@ -176,8 +184,9 @@ function Start({ song, dropping }: { song: Song; dropping: boolean }) {
 }
 
 function ChartView({ chart, options, song }: { chart: Chart; options: OptionInput; song: Song }) {
-  const bars = useMemo(() => toBars(chart.transcript), [chart.transcript]);
-  const flats = useMemo(() => prefersFlats(chart.transcript.chords), [chart.transcript.chords]);
+  const key = useMemo(() => songKey(chart.transcript.chords), [chart.transcript.chords]);
+  const flats = key?.flats ?? false;
+  const bars = useMemo(() => toBars(chart.transcript, flats), [chart.transcript, flats]);
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState(Math.max(0, bars.length - 1));
   const [editing, setEditing] = useState<number | null>(null);
@@ -205,6 +214,9 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
   }, [forFl, options]);
 
   const edited = editing == null ? null : chart.transcript.chords[editing];
+  const playingChord = position >= 0 ? chordAt(chart.transcript.chords, position) : null;
+  const firstInRange = bars[from]?.chords[0]?.index ?? null;
+  const shown = editing ?? (playing ? playingChord : null) ?? playingChord ?? firstInRange;
   const setChord = (root: number | null, quality: string | null) => {
     if (editing == null) return;
     void song.save(withChord(chart.transcript.chords, editing, root, quality));
@@ -275,6 +287,29 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
         </div>
       )}
 
+      <div className="song-picture">
+        <ChordKeys
+          span={shown == null ? null : chart.transcript.chords[shown]}
+          songKey={key}
+          flats={flats}
+          caption={editing != null ? t("Chord you picked") : playing ? t("Playing now") : t("Click a chord to see it")}
+        />
+        {key && (
+          <div className="song-scale">
+            <span className="chords-label">
+              {t("Scale")} {key.name}
+            </span>
+            <ol>
+              {key.notes.map((n, i) => (
+                <li key={n} className={i === 0 ? "is-tonic" : ""}>
+                  {n}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+      </div>
+
       <div className="song-fl">
         <div className="song-range">
           <label className="chords-field">
@@ -340,7 +375,7 @@ function BarCell({ bar, current, outside, editing, onEdit, onPlay }: { bar: Bar;
               onClick={() => onEdit(c.index)}
               aria-label={`${t("Change chord")} ${c.name}`}
             >
-              {c.carried ? "%" : c.name}
+              {c.name}
             </button>
           ))
         )}

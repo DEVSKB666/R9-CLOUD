@@ -231,8 +231,9 @@
   font-size: 1.3rem;
 }
 .song-chord.is-carried {
-  color: var(--dim);
-  font-weight: 400;
+  /* the chord goes on from the bar before: same name, a touch lighter */
+  font-weight: 500;
+  opacity: 0.8;
 }
 .song-chord:hover {
   border-color: var(--line);
@@ -316,4 +317,103 @@
   .song-bars {
     scroll-behavior: auto;
   }
+}
+
+/* The chord as keys on a piano, and the song's scale. */
+.song-picture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 28px;
+}
+.song-keys {
+  display: flex;
+  flex: 1 1 340px;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  max-width: 560px;
+}
+.song-keys figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.song-keys figcaption strong {
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  color: var(--signal);
+}
+.song-keys figcaption span {
+  color: var(--paper);
+  font-variant-numeric: tabular-nums;
+}
+.song-keys figcaption small {
+  margin-left: auto;
+  color: var(--dim);
+}
+.song-keys svg {
+  width: 100%;
+  height: auto;
+}
+.key-white {
+  fill: #ece9f8;
+  stroke: var(--line);
+}
+.key-black {
+  fill: #221e3a;
+  stroke: #0e0c1a;
+}
+.key-white.is-on,
+.key-black.is-on {
+  fill: var(--signal);
+}
+.key-white.is-bass,
+.key-black.is-bass {
+  fill: var(--pulse);
+}
+.key-label {
+  fill: #1b1306;
+  font-family: var(--font-ui);
+  font-size: 8px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+.key-label.is-small {
+  font-size: 6.5px;
+}
+.key-scale {
+  fill: #8f89b3;
+}
+.key-scale.is-dark {
+  fill: #c9c4e8;
+}
+.song-scale {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.song-scale ol {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.song-scale li {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 4px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line);
+  color: var(--paper);
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+.song-scale li.is-tonic {
+  border-color: var(--signal);
+  color: var(--signal);
 }
