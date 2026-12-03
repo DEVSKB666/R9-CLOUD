@@ -1275,6 +1275,60 @@ def run(raw_notes, ppq=96, tsnum=4, tsden=4, options=None, fl_root=None, fl_help
     return Result(key, segments, chords, voicings, events, names)
 
 
+BASS_LOW = 28  # E1: the bass of a chord sits in E1..D#2
+
+
+def run_from_chords(chords, ppq=96, tsnum=4, tsden=4, options=None):
+    """Chords already known (from a song): [(start, end, root, quality, bass)]
+    in ticks, root/bass as pitch classes (bass None: the root). Voices and
+    plays them like run() does. No chord (root None) leaves a gap."""
+    options = options or Options()
+    timing = Timing(ppq, tsnum, tsden)
+    segments, picked = [], []
+    for start, end, root, quality, bass in sorted(chords, key=lambda c: c[0]):
+        if root is None or end <= start or quality not in QUALITIES:
+            continue
+        seg = Segment(int(start), int(end))
+        seg.anchor = (root if bass is None else bass) % 12
+        seg.anchor_pitch = BASS_LOW + (seg.anchor - BASS_LOW) % 12
+        seg.max_pitch = seg.anchor_pitch
+        seg.hits = [(seg.start, seg.end - seg.start)]
+        segments.append(seg)
+        picked.append(Chord(root, quality))
+    if not segments:
+        return Result(None, [], [], [], [], [])
+    # A gap (no chord) ends the chord before it: spans() runs to the next start.
+    for seg, nxt in zip(segments, segments[1:]):
+        seg.end = min(seg.end, nxt.start)
+    voicings = lead(picked, segments, options.voices, options.voicing, options.register)
+    events = []
+    for i, seg in enumerate(segments):
+        part = render([seg], [picked[i]], [voicings[i]], timing, options.rhythm, options.velocity,
+                      options.humanize, seed=options.harmony.variation + i)
+        events.extend(part)
+    names = []
+    for seg, chord in zip(segments, picked):
+        name = chord.name(seg.anchor)
+        if not names or names[-1][1] != name:
+            names.append((seg.start, name))
+    return Result(None, segments, picked, voicings, events, names)
+
+
+def bass_from_chords(chords, velocity=0.85):
+    """One bass note per chord, its bass (or root) in E1..D#2:
+    [(pitch, start, length, velocity)] in the chords' ticks."""
+    out = []
+    for start, end, root, quality, bass in sorted(chords, key=lambda c: c[0]):
+        if root is None or end <= start:
+            continue
+        pc = (root if bass is None else bass) % 12
+        out.append((BASS_LOW + (pc - BASS_LOW) % 12, int(start), int(end - start), velocity))
+    for i in range(len(out) - 1):  # no overlap with the next note
+        pitch, start, length, vel = out[i]
+        out[i] = (pitch, start, max(1, min(length, out[i + 1][1] - start)), vel)
+    return out
+
+
 # ==================== quick_entry ====================
 """♫ R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
 
@@ -1303,6 +1357,7 @@ DEFAULT_OPTIONS = {"style": "Basic", "spice": 0.0, "strict_key": True, "rhythm":
 CHORD_COLOR = 5
 MARKER = "R9 chords "  # "R9 chords <part>/<total> <data>"
 MARKER_CHUNK = 120  # characters of data per marker
+IMPORT_MARKER = "R9 bass next"  # chords from a song: the bass part comes next
 # R9-CLOUD writes the saved settings into this line whenever they change: piano
 # roll scripts in FL Studio 2026 cannot write files (and may not read them).
 R9_SETTINGS = None  # R9-CLOUD writes the saved settings here
@@ -1407,11 +1462,56 @@ def _r9_unpack(score, found, color):
         score.addNote(note)
 
 
+def _r9_import(score, settings, job, color):
+    """Chords from a song (R9-CLOUD's chord chart): write one part, the chords
+    or their bass, into this piano roll. Times arrive in beats."""
+    options = dict(DEFAULT_OPTIONS)
+    options.update({k: v for k, v in (settings.get("options") or {}).items() if k in KNOWN_OPTIONS})
+    ppq = score.PPQ
+    chords = []
+    for item in job.get("chords") or []:
+        try:
+            start, end, root, quality, bass = item
+            chords.append((int(round(float(start) * ppq)), int(round(float(end) * ppq)),
+                           None if root is None else int(root), quality, None if bass is None else int(bass)))
+        except (TypeError, ValueError):
+            continue
+    # The Link script runs this twice when the bass is wanted too: first on the
+    # chords instrument (which leaves a marker), then on the bass instrument.
+    bass_turn = [i for i in range(score.markerCount) if (score.getMarker(i).name or "") == IMPORT_MARKER]
+    for i in sorted(bass_turn, reverse=True):
+        score.deleteMarker(i)
+    if bass_turn:
+        notes = bass_from_chords(chords)
+    else:
+        result = run_from_chords(chords, ppq=ppq, tsnum=score.tsnum, tsden=score.tsden, options=Options(**options))
+        notes = [(e.pitch, e.time, e.length, e.velocity) for e in result.events]
+    for i in range(score.noteCount - 1, -1, -1):
+        score.deleteNote(i)
+    for pitch, time, length, velocity in notes:
+        note = flp.Note()
+        note.number, note.time, note.length, note.velocity = int(pitch), int(time), int(length), float(velocity)
+        note.color = color
+        score.addNote(note)
+    if job.get("bass") and not bass_turn:
+        marker = flp.Marker()
+        marker.time = 0
+        marker.name = IMPORT_MARKER
+        score.addMarker(marker)
+
+
 def _r9_quick():
     score = flp.score
     settings = _r9_settings()
     color = settings.get("color", CHORD_COLOR)
     color = color if isinstance(color, int) and 0 <= color < 16 else CHORD_COLOR
+    job = settings.get("import")
+    if isinstance(job, dict):
+        if _r9_armed(settings):
+            _r9_import(score, settings, job, color)
+        else:
+            flp.Utils.ShowMessage("R9 Chords: use Put in FL on R9-CLOUD's chord chart (this script is run by it).")
+        return
     found = _r9_markers(score)
     if found:
         _r9_unpack(score, found, color)

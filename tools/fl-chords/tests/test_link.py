@@ -65,8 +65,13 @@ class FakeFL(object):
         midi.FPT_ItemMenu = 91
         midi.HW_Dirty_Patterns = 1024
 
+        midi.REC_Tempo = 0x10000 + 5
+        midi.REC_Control = 0x20000
+        midi.REC_UpdateControl = 0x10000000
         general = types.ModuleType("general")
         general.getVersion = lambda: 44
+        fl.rec_events = []
+        general.processRECEvent = lambda event, value, flags: fl.rec_events.append((event, value, flags))
 
         device = types.ModuleType("device")
         device.midiOutSysex = lambda data: fl.sent.append(bytes(data))
@@ -107,6 +112,13 @@ class FakeFL(object):
             fl.clones += 1
 
         patterns.clonePattern = clone
+
+        def first_empty(flags):
+            fl.empty_flags = flags
+            fl.current = max(fl.pattern_names) + 1
+            fl.pattern_names[fl.current] = "Pattern %d" % fl.current
+
+        patterns.findFirstNextEmptyPat = first_empty
 
         channels = types.ModuleType("channels")
         channels.channelCount = lambda: len(fl.channels)
@@ -398,6 +410,45 @@ class OneKey(unittest.TestCase):
         reply = self.press_key()
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["channel"], "Lead")
+
+    def import_song(self, chords, **payload):
+        """R9-CLOUD's Put in FL: the chart's chords in the script, then IMPORT."""
+        self.embed(options={"style": "Basic", "rhythm": "Sustain"}, **{"import": {"chords": chords, "bass": payload.get("bass", True)}})
+        payload.setdefault("menu_ok", True)
+        payload.setdefault("bass", True)
+        body = json.dumps(payload).encode("ascii")
+        self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x16]) + body + bytes([0xF7])))
+        for _ in range(40):
+            self.link["OnIdle"]()
+        return replies(self.fl, 0x11)[-1]
+
+    SONG = [[0, 4, 9, "min", None], [4, 8, 5, "maj", None], [8, 12, 0, "maj", 7], [12, 16, 7, "maj", None]]
+
+    def test_a_song_chart_goes_into_a_new_pattern_with_chords_and_bass(self):
+        before = [(n.number, n.time) for n in self.fl.score(1, 0).notes]
+        reply = self.import_song(self.SONG, name="My Song", tempo=128.0)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual((reply["pattern"], reply["pattern_name"], reply["channel"], reply["bass_channel"]),
+                         (2, "My Song Chords", "Keys", "Bass"))
+        chords = self.fl.score(2, 1)
+        bass = self.fl.score(2, 0)
+        ppq = chords.PPQ
+        starts = sorted({n.time // (ppq // 4) * (ppq // 4) for n in chords.notes})  # strum: a tick or two late
+        self.assertEqual(starts, [0, 4 * ppq, 8 * ppq, 12 * ppq])
+        self.assertEqual([(n.number % 12, n.time) for n in sorted(bass.notes, key=lambda n: n.time)],
+                         [(9, 0), (5, 4 * ppq), (7, 8 * ppq), (7, 12 * ppq)])
+        self.assertEqual(self.fl.markers.get(2), [])  # the hand-over marker is gone
+        self.assertEqual([(n.number, n.time) for n in self.fl.score(1, 0).notes], before)  # untouched
+        self.assertEqual(self.fl.rec_events[-1][:2], (0x10000 + 5, 128000))
+        self.assertEqual(self.fl.current, 2)
+
+    def test_a_song_chart_without_bass_writes_only_the_chords(self):
+        reply = self.import_song(self.SONG, name="Song", bass=False)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIsNone(reply["bass_channel"])
+        self.assertTrue(self.fl.score(2, 1).notes)
+        self.assertFalse(self.fl.score(2, 0).notes)
+        self.assertEqual(self.fl.rec_events, [])  # no tempo asked
 
     def test_trace_explains_the_last_press(self):
         self.press_key()

@@ -4,7 +4,7 @@ import unittest
 
 from support import A, B, Bb, C, Cs, D, E, F, G, PPQ, bars, bass, per_segment
 
-from r9chords.engine import Options, run
+from r9chords.engine import Options, bass_from_chords, run, run_from_chords
 from r9chords.harmonize import Settings, universe
 from r9chords.key import Key
 from r9chords.theory import chord_pcs, scale_pcs
@@ -210,6 +210,26 @@ class Behaviour(unittest.TestCase):
         # stays well under a second even on a busy machine.
         self.assertLess(elapsed, 3.0, "%.3fs" % elapsed)
         print("\n  128 bars / 512 notes / 256 chord slots: %.0f ms" % (elapsed * 1000))
+
+    def test_chords_from_a_song_are_voiced_and_played(self):
+        bar = 4 * PPQ
+        chords = [(0, bar, 9, "min", None), (bar, 2 * bar, 5, "maj", None),
+                  (2 * bar, 3 * bar, None, None, None),  # no chord: a gap
+                  (3 * bar, 4 * bar, 0, "maj", 7)]  # C/G
+        result = run_from_chords(chords, ppq=PPQ, options=Options(style="Basic", rhythm="Sustain"))
+        self.assertEqual([n for _, n in result.names], ["Am", "F", "C/G"])
+        for (start, end, root, quality, _), voicing in zip([c for c in chords if c[2] is not None], result.voicings):
+            self.assertTrue({p % 12 for p in voicing} <= chord_pcs(root, quality))
+        self.assertFalse([e for e in result.events if 2 * bar <= e.time < 3 * bar])
+        self.assertTrue(all(e.time + e.length <= 4 * bar for e in result.events))
+        stabs = run_from_chords(chords[:1], ppq=PPQ, options=Options(style="Basic", rhythm="Sam Cha"))
+        self.assertEqual(sorted({e.time for e in stabs.events}), [PPQ // 2 + k * PPQ for k in range(4)])
+
+    def test_bass_from_chords_plays_the_bass_note_low(self):
+        bar = 4 * PPQ
+        notes = bass_from_chords([(0, bar + 10, 9, "min", None), (bar, 2 * bar, 0, "maj", 7), (2 * bar, 3 * bar, None, None, None)])
+        self.assertEqual([(p, t, l) for p, t, l, _ in notes], [(33, 0, bar), (31, bar, bar)])
+        self.assertTrue(all(28 <= p < 40 for p, *_ in notes))
 
     def test_scale_helper(self):
         self.assertEqual(scale_pcs(9, "minor"), scale_pcs(0, "major"))

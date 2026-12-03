@@ -23,7 +23,7 @@
 //! SysEx: F0 7D 'R' '9' <kind> <JSON, ASCII> F7 (0x7D = non-commercial ID).
 
 use crate::{err, Response, State};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -52,6 +52,7 @@ pub const KIND_RUN_REPLY: u8 = 0x11;
 pub const KIND_RUN: u8 = 0x12;
 pub const KIND_TRACE: u8 = 0x14;
 pub const KIND_TRACE_REPLY: u8 = 0x15;
+pub const KIND_IMPORT: u8 = 0x16;
 
 /// SysEx carrying JSON. Non-ASCII characters are written as \u escapes so every
 /// data byte stays below 0x80, as MIDI requires.
@@ -281,21 +282,28 @@ fn bridge_body(settings: &LinkSettings, armed_until: u64) -> Value {
 /// The quick piano roll script with the settings written into it: FL Studio
 /// 2026 piano roll scripts cannot write files and may not read them.
 pub fn quick_script_for(settings: &LinkSettings, armed_until: u64) -> String {
+    script_with(bridge_body(settings, armed_until))
+}
+
+fn script_with(body: Value) -> String {
     // JSON inside a Python r'''...''' string: a ''' in a value would end it early.
-    let json = serde_json::to_string(&bridge_body(settings, armed_until))
+    let json = serde_json::to_string(&body)
         .unwrap_or_else(|_| "{}".into())
         .replace("'''", "\\u0027\\u0027\\u0027");
     QUICK_SCRIPT.replacen(QUICK_PLACEHOLDER, &format!("R9_SETTINGS = json.loads(r'''{json}''')"), 1)
 }
 
 fn install_quick_script(app: &tauri::AppHandle, settings: &LinkSettings, armed_until: u64) -> Result<()> {
+    install_script_text(app, quick_script_for(settings, armed_until))
+}
+
+fn install_script_text(app: &tauri::AppHandle, text: String) -> Result<()> {
     let Some(scripts) = crate::chords::fl_scripts_dir(app) else { return Ok(()) };
     if !scripts.parent().is_some_and(|s| s.is_dir()) {
         return Ok(()); // FL Studio not set up on this computer
     }
     let _ = std::fs::remove_file(scripts.join(OLD_QUICK_NAME));
     let path = scripts.join(QUICK_NAME);
-    let text = quick_script_for(settings, armed_until);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         std::fs::create_dir_all(&scripts)?;
         std::fs::write(path, text)?;
@@ -519,6 +527,82 @@ pub fn explain_timeout(trace: Option<&Value>) -> String {
     }
 }
 
+/// What the chord chart sends to FL: chords with times in beats from the
+/// pattern's start, `[start, end, root, quality, bass]`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ImportRequest {
+    pub name: String,
+    pub chords: Vec<(f64, f64, Option<u8>, Option<String>, Option<u8>)>,
+    pub bass: bool,
+    #[serde(default)]
+    pub bass_channel: Option<String>,
+    #[serde(default)]
+    pub tempo: Option<f64>,
+}
+
+/// The chords script's settings for an import: the saved options plus the
+/// chart, armed for this request.
+pub fn import_body(settings: &LinkSettings, request: &ImportRequest, armed_until: u64) -> Value {
+    let mut body = bridge_body(settings, armed_until);
+    body["import"] = json!({"chords": request.chords, "bass": request.bass});
+    body
+}
+
+/// Put a song's chord chart into a new FL pattern (chords, and their bass).
+async fn import(app: &tauri::AppHandle, state: &State, request: &ImportRequest) -> Result<Value> {
+    ensure!(!request.chords.is_empty(), "No chords to put in FL");
+    let settings = load_settings(state);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    install_script_text(app, script_with(import_body(&settings, request, now + 30)))?;
+    let problem = menu_problem(app);
+    if let Some(path) = crate::chords::fl_studio_path(app) {
+        if cfg!(target_os = "macos") {
+            let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+    let before = reply_count();
+    let sent = send(
+        app,
+        KIND_IMPORT,
+        &json!({
+            "chord_channel": settings.chord_channel,
+            "menu_ok": problem.is_none(),
+            "menu_problem": problem,
+            "bass": request.bass,
+            "bass_channel": request.bass_channel,
+            "name": request.name,
+            "tempo": request.tempo,
+        }),
+    );
+    let reply = match sent {
+        Ok(()) => wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(20)).await,
+        Err(_) => None,
+    };
+    // Back to the bass-to-chords settings, unarmed, whatever happened.
+    if let Err(error) = write_bridge_settings(app, &settings, 0) {
+        tracing::warn!(%error, "Chords settings for FL not restored");
+    }
+    sent?;
+    if let Some(reply) = reply {
+        return Ok(reply);
+    }
+    let asked = reply_count();
+    let _ = send(app, KIND_TRACE, &json!({}));
+    let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
+    tracing::warn!(?trace, "FL Studio import did not finish");
+    bail!("{}", explain_timeout(trace.as_ref()))
+}
+
+#[tauri::command]
+pub async fn fl_link_import(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    request: ImportRequest,
+) -> Response<Value> {
+    import(&app, &state, &request).await.map_err(err)
+}
+
 /// Called by the global shortcut.
 pub fn on_shortcut(app: &tauri::AppHandle) {
     let app = app.clone();
@@ -574,6 +658,26 @@ pub fn chords_save_link_settings(app: tauri::AppHandle, state: tauri::State<'_, 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_import_rides_in_the_chords_script_settings() {
+        let settings = LinkSettings::default();
+        let request = ImportRequest {
+            name: "Song".into(),
+            chords: vec![(0.0, 4.0, Some(9), Some("min".into()), None), (4.0, 6.5, None, None, None)],
+            bass: true,
+            bass_channel: None,
+            tempo: Some(120.0),
+        };
+        let body = import_body(&settings, &request, 99);
+        assert_eq!(body["armed_until"], 99);
+        assert_eq!(body["import"]["bass"], true);
+        assert_eq!(body["import"]["chords"][0], json!([0.0, 4.0, 9, "min", null]));
+        let script = script_with(body);
+        assert!(script.contains("\"import\": {") || script.contains("\"import\":{"));
+        assert!(!script.contains(QUICK_PLACEHOLDER));
+    }
+
     use super::*;
 
     #[test]

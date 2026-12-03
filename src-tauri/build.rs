@@ -64,6 +64,7 @@ fn main() {
             "fl_link_status",
             "fl_link_ping",
             "fl_link_run",
+            "fl_link_import",
             "chords_save_link_settings",
             "fl_link_pause_shortcut",
             "stem_player_load",

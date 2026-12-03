@@ -50,6 +50,8 @@ import ui
 
 KIND_HELLO, KIND_HELLO_REPLY, KIND_RUN_REPLY, KIND_RUN = 0x01, 0x02, 0x11, 0x12
 KIND_TRACE, KIND_TRACE_REPLY = 0x14, 0x15
+KIND_IMPORT = 0x16  # chords from a song: a new pattern with the chords (and bass); replies RUN_REPLY
+BASS_WORDS = ("bass", "808", "sub")
 SUFFIX = " Chords"
 CT_GEN_PLUG, CT_LAYER = 2, 3  # channels.getChannelType: plugin instrument, layer
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
@@ -202,6 +204,81 @@ def launch(payload):
                     "bass_channel": bass_channel, "channel": target_channel, "t0": time.time()}
 
 
+def bass_channel_for(wanted, chord_channel):
+    """The bass instrument for a song's chords: the one picked in R9-CLOUD,
+    else a channel named like a bass, else the selected channel when it is not
+    the chords instrument. None: no bass part."""
+    names = channel_names()
+    wanted = (wanted or "").strip()
+    if wanted and wanted in names:
+        return names.index(wanted)
+    for i, name in enumerate(names):
+        if i != chord_channel and any(word in name.lower() for word in BASS_WORDS) and is_instrument(i):
+            return i
+    selected = channels.selectedChannel()
+    if selected != chord_channel and 0 <= selected < len(names) and is_instrument(selected):
+        return selected
+    return None
+
+
+def launch_import(payload):
+    """Chords from a song: a new empty pattern, the chords on the chords
+    instrument, then (if wanted) their bass on the bass instrument."""
+    if STATE["job"] is not None:
+        note("ignored an import: still busy")
+        return
+    del TRACE[:]
+    note("import from R9-CLOUD %s" % ({k: v for k, v in payload.items() if k != "chords"},))
+    if "chord_channel" in payload:
+        STATE["chord_channel"] = payload.get("chord_channel") or ""
+    if payload.get("menu_ok") is False:
+        finish(False, payload.get("menu_problem") or "The R9 chords script is not the last one in FL's Scripts menu")
+        return
+    chord_channel = chords_channel(channels.selectedChannel())
+    if chord_channel is None:
+        finish(False, "Add an instrument channel for the chords (any plugin), then try again", needs_channel=True)
+        return
+    bass = bass_channel_for(payload.get("bass_channel"), chord_channel) if payload.get("bass") else None
+    start = patterns.patternNumber()
+    STATE["job"] = {"step": "new", "kind": "import", "bass_pattern": start, "channel": chord_channel,
+                    "bass_channel": chord_channel if bass is None else bass, "with_bass": bass is not None,
+                    "name": (payload.get("name") or "Song").strip()[:60] + SUFFIX,
+                    "tempo": payload.get("tempo"), "t0": time.time()}
+
+
+def set_tempo(bpm):
+    """Project tempo, as the tempo knob would set it."""
+    try:
+        value = int(round(max(10.0, min(522.0, float(bpm))) * 1000))
+        general.processRECEvent(midi.REC_Tempo, value, midi.REC_Control | midi.REC_UpdateControl)
+        note("tempo %.1f" % (value / 1000.0))
+    except Exception as error:
+        note("tempo not set: %s" % error)
+
+
+def import_step(job, now):
+    """The import's first step: the new pattern, then the chords script."""
+    start = job["bass_pattern"]
+    patterns.findFirstNextEmptyPat(midi.FFNEP_DontPromptName)
+    target = patterns.patternNumber()
+    if target == start and has_notes_anywhere(target):
+        finish(False, "FL did not make a new pattern. Try again.")
+        return
+    name = next_free_name(job["name"])
+    patterns.setPatternName(target, name)
+    job.update(target=target, target_name=name, bass_pattern=target, left=False)
+    if job.get("tempo"):
+        set_tempo(job["tempo"])
+    show_channel(job["channel"])
+    note("new pattern %r (%d ms)" % (name, elapsed(job)))
+    open_tools(job, "chords" if job["with_bass"] else "done", now)
+
+
+def has_notes_anywhere(pattern):
+    steps = pattern_steps(pattern)
+    return any(has_notes(c, steps) for c in range(channels.channelCount()))
+
+
 def pattern_steps(pattern):
     try:
         length = int(patterns.getPatternLength(pattern))
@@ -251,10 +328,26 @@ def retry_tools(job, now):
     FL window was in front): open the piano roll on its channel again and press
     once more."""
     close_menu()
-    show_channel(job["bass_channel"] if job["after"] == "packed" else job["channel"])
+    show_channel(roll_channel(job))
     press(midi.FPT_ItemMenu)
     note("tools menu again (try %d)" % (job["tries"] + 1))
     job.update(since=now, tries=job["tries"] + 1)
+
+
+def roll_channel(job):
+    """The channel whose piano roll the script runs in at this step."""
+    if job.get("kind") == "import":
+        return job["channel"] if job["after"] == "chords" or not job["with_bass"] else job["bass_channel"]
+    return job["bass_channel"] if job["after"] == "packed" else job["channel"]
+
+
+def script_message(job):
+    """The chords script showed a message instead of writing."""
+    if job.get("kind") == "import":
+        finish(False, "The R9 chords script did not take the chords. Press Put in FL again.")
+    else:
+        finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
+               no_bass=True)
 
 
 def elapsed(job):
@@ -289,7 +382,9 @@ def step():
     report make it wait."""
     job = STATE["job"]
     now = time.time()
-    if job["step"] == "clone":
+    if job["step"] == "new":
+        import_step(job, now)
+    elif job["step"] == "clone":
         name = next_free_name(job["bass_name"] + SUFFIX)  # "Bass Chords", "Bass Chords 2", ...
         job["left"] = True
         patterns.clonePattern(job["bass_pattern"])
@@ -322,8 +417,7 @@ def step():
             if now - job["since"] > 0.3 and not piano_roll_has_focus():
                 # The script showed a message (no bass notes here) instead of writing.
                 note("script showed a message")
-                finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
-                       no_bass=True)
+                script_message(job)
             elif now - job["since"] > SCRIPT_WAIT:
                 close_menu()
                 finish(False, "The R9 chords script did not run. Click the bass piano roll, then press the key again.")
@@ -332,13 +426,19 @@ def step():
             return
         if not piano_roll_has_focus():
             note("script showed a message")
-            finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
-                   no_bass=True)
+            script_message(job)
             return
         if job["after"] == "packed":
             if job["channel"] != job["bass_channel"]:
                 show_channel(job["channel"])
             open_tools(job, "done", now)
+        elif job["after"] == "chords":
+            show_channel(job["bass_channel"])
+            open_tools(job, "done", now)
+        elif job.get("kind") == "import":
+            finish(True, "", pattern=job["target"], pattern_name=job["target_name"],
+                   channel=channels.getChannelName(job["channel"]),
+                   bass_channel=channels.getChannelName(job["bass_channel"]) if job["with_bass"] else None)
         else:
             finish(True, "", pattern=job["target"], pattern_name=job["target_name"],
                    channel=channels.getChannelName(job["channel"]))
@@ -360,6 +460,11 @@ def OnSysEx(event):
     elif kind == KIND_TRACE:
         send(KIND_TRACE_REPLY, {"mode": "menu", "trace": TRACE[-40:],
                                 "job": (STATE["job"] or {}).get("step")})
+    elif kind == KIND_IMPORT:
+        try:
+            launch_import(payload if isinstance(payload, dict) else {})
+        except Exception as error:
+            finish(False, "%s: %s" % (type(error).__name__, error))
     elif kind == KIND_RUN:
         try:
             launch(payload if isinstance(payload, dict) else {})

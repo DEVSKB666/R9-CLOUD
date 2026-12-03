@@ -28,6 +28,7 @@ DEFAULT_OPTIONS = {"style": "Basic", "spice": 0.0, "strict_key": True, "rhythm":
 CHORD_COLOR = 5
 MARKER = "R9 chords "  # "R9 chords <part>/<total> <data>"
 MARKER_CHUNK = 120  # characters of data per marker
+IMPORT_MARKER = "R9 bass next"  # chords from a song: the bass part comes next
 # R9-CLOUD writes the saved settings into this line whenever they change: piano
 # roll scripts in FL Studio 2026 cannot write files (and may not read them).
 R9_SETTINGS = None  # R9-CLOUD writes the saved settings here
@@ -132,11 +133,56 @@ def _r9_unpack(score, found, color):
         score.addNote(note)
 
 
+def _r9_import(score, settings, job, color):
+    """Chords from a song (R9-CLOUD's chord chart): write one part, the chords
+    or their bass, into this piano roll. Times arrive in beats."""
+    options = dict(DEFAULT_OPTIONS)
+    options.update({k: v for k, v in (settings.get("options") or {}).items() if k in KNOWN_OPTIONS})
+    ppq = score.PPQ
+    chords = []
+    for item in job.get("chords") or []:
+        try:
+            start, end, root, quality, bass = item
+            chords.append((int(round(float(start) * ppq)), int(round(float(end) * ppq)),
+                           None if root is None else int(root), quality, None if bass is None else int(bass)))
+        except (TypeError, ValueError):
+            continue
+    # The Link script runs this twice when the bass is wanted too: first on the
+    # chords instrument (which leaves a marker), then on the bass instrument.
+    bass_turn = [i for i in range(score.markerCount) if (score.getMarker(i).name or "") == IMPORT_MARKER]
+    for i in sorted(bass_turn, reverse=True):
+        score.deleteMarker(i)
+    if bass_turn:
+        notes = bass_from_chords(chords)
+    else:
+        result = run_from_chords(chords, ppq=ppq, tsnum=score.tsnum, tsden=score.tsden, options=Options(**options))
+        notes = [(e.pitch, e.time, e.length, e.velocity) for e in result.events]
+    for i in range(score.noteCount - 1, -1, -1):
+        score.deleteNote(i)
+    for pitch, time, length, velocity in notes:
+        note = flp.Note()
+        note.number, note.time, note.length, note.velocity = int(pitch), int(time), int(length), float(velocity)
+        note.color = color
+        score.addNote(note)
+    if job.get("bass") and not bass_turn:
+        marker = flp.Marker()
+        marker.time = 0
+        marker.name = IMPORT_MARKER
+        score.addMarker(marker)
+
+
 def _r9_quick():
     score = flp.score
     settings = _r9_settings()
     color = settings.get("color", CHORD_COLOR)
     color = color if isinstance(color, int) and 0 <= color < 16 else CHORD_COLOR
+    job = settings.get("import")
+    if isinstance(job, dict):
+        if _r9_armed(settings):
+            _r9_import(score, settings, job, color)
+        else:
+            flp.Utils.ShowMessage("R9 Chords: use Put in FL on R9-CLOUD's chord chart (this script is run by it).")
+        return
     found = _r9_markers(score)
     if found:
         _r9_unpack(score, found, color)

@@ -736,6 +736,7 @@ fn main() {
             fl_link::fl_link_status,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
+            fl_link::fl_link_import,
             fl_link::chords_save_link_settings,
             fl_link::fl_link_pause_shortcut,
             stems::stem_player_load,
