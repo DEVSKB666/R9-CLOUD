@@ -94,7 +94,6 @@ export function functionOf(chord: Chord, key: Key): string {
 }
 
 const BASIC_DEGREES = [0, 5, 7]; // I, IV, V
-const BASIC_ROOT_BONUS = 0.75; // Basic: the bass note as the chord's root
 const sorted = (s: Set<number>) => [...s].sort((a, b) => a - b);
 
 export function universe(key: Key, settings: Settings): Chord[] {
@@ -109,11 +108,8 @@ export function universe(key: Key, settings: Settings): Chord[] {
   for (const root of sorted(scale)) {
     for (const q of qualities) if (isSubset(chordPcs(root, q), scale)) add(new Chord(root, q, "diatonic"));
   }
-  if (STYLES[settings.style].basic) {
-    // The three main chords only: I, IV and V (every scale note is in one).
-    const main = [...chords.values()].filter((c) => BASIC_DEGREES.includes((((c.root - key.tonic) % 12) + 12) % 12));
-    return main.length ? main : [...chords.values()];
-  }
+  // Basic: the key's own major and minor chords (the slots pick among them).
+  if (STYLES[settings.style].basic) return [...chords.values()];
   if (settings.strictKey) return [...chords.values()];
   for (const [mode, cost] of BORROW[key.mode] ?? []) {
     const other = scalePcs(key.tonic, mode);
@@ -218,12 +214,13 @@ export function candidates(segments: Segment[], key: Key, settings: Settings): S
       return [score, chord];
     });
     if (STYLES[settings.style].basic) {
-      // Basic: the bass note must be one of the chord's notes when it can be.
-      const holds = scored.filter(([, c]) => chordPcs(c.root, c.quality).has(((seg.anchor % 12) + 12) % 12));
-      if (holds.length) scored = holds;
-      // and best on the chord's root (dance chords sit on the bass).
+      // Basic: the key's chord built on the bass note (B in D major: Bm);
+      // when there is none, one of I, IV, V that holds the bass note.
       const bassPc = ((seg.anchor % 12) + 12) % 12;
-      scored = scored.map(([s, c]) => [s + (c.root === bassPc ? BASIC_ROOT_BONUS : 0), c]);
+      const onBass = scored.filter(([, c]) => c.root === bassPc);
+      const main = scored.filter(([, c]) => BASIC_DEGREES.includes((((c.root - key.tonic) % 12) + 12) % 12));
+      const holds = main.filter(([, c]) => chordPcs(c.root, c.quality).has(bassPc));
+      scored = onBass.length ? onBass : holds.length ? holds : main.length ? main : scored;
     }
     scored.sort(bySlotOrder);
     return scored.slice(0, CANDIDATES_PER_SLOT);

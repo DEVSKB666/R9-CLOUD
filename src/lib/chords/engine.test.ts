@@ -88,7 +88,13 @@ describe("Basic style", () => {
         notes[3] = [notes[3][0] + 1, notes[3][1], notes[3][2]]; // one note outside the key
         const result = run(notes, 96, 4, 4, new Options({ style: "Basic", spice: 1, extensions: "9ths", strictKey: false, keyRoot: tonic, keyMode: mode }));
         expect(result.chords.every((c) => c.quality === "maj" || c.quality === "min")).toBe(true);
-        expect(result.chords.every((c) => [0, 5, 7].includes((c.root - tonic + 12) % 12))).toBe(true);
+        // in the key, and on the bass note whenever the key has a major or minor chord there
+        result.segments.forEach((seg, i) => {
+          const pc = seg.anchor % 12;
+          const triad = scale.has(pc) && scale.has((pc + 7) % 12) && (scale.has((pc + 3) % 12) || scale.has((pc + 4) % 12));
+          if (triad) expect(result.chords[i].root).toBe(pc);
+          else expect([0, 5, 7]).toContain((result.chords[i].root - tonic + 12) % 12);
+        });
         expect(result.events.every((e) => scale.has(e.pitch % 12))).toBe(true);
         expect(result.voicings.every((v) => v.length === 3)).toBe(true);
       }

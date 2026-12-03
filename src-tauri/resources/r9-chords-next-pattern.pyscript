@@ -637,7 +637,6 @@ MINOR_FUNCTIONS = {0: "T", 3: "T", 8: "PD", 5: "PD", 2: "PD", 1: "PD", 4: "PD", 
                    7: "D", 10: "D", 11: "D", 6: "D"}
 CANDIDATES_PER_SLOT = 16
 BASIC_DEGREES = (0, 5, 7)  # I, IV, V
-BASIC_ROOT_BONUS = 0.75  # Basic: the bass note as the chord's root
 
 
 class Settings(object):
@@ -697,9 +696,8 @@ def universe(key, settings):
             if chord_pcs(root, q) <= scale:
                 add(Chord(root, q, "diatonic"))
     if STYLES[settings.style].get("basic"):
-        # The three main chords only: I, IV and V (every scale note is in one).
-        main = [c for c in chords.values() if (c.root - key.tonic) % 12 in BASIC_DEGREES]
-        return main or list(chords.values())
+        # The key's own major and minor chords (the slots pick among them).
+        return list(chords.values())
     if settings.strict_key:
         return list(chords.values())
     for mode, cost in BORROW.get(key.mode, ()):
@@ -820,11 +818,13 @@ def candidates(segments, key, settings):
                 score += 0.2  # phrases like to start and end at home
             scored.append((score, chord))
         if STYLES[settings.style].get("basic"):
-            # Basic: the bass note must be one of the chord's notes when it can be.
-            holds = [x for x in scored if seg.anchor % 12 in chord_pcs(x[1].root, x[1].quality)]
-            scored = holds or scored
-            # and best on the chord's root (dance chords sit on the bass).
-            scored = [(s + (BASIC_ROOT_BONUS if c.root == seg.anchor % 12 else 0.0), c) for s, c in scored]
+            # Basic: the key's chord built on the bass note (B in D major: Bm);
+            # when there is none, one of I, IV, V that holds the bass note.
+            bass_pc = seg.anchor % 12
+            on_bass = [x for x in scored if x[1].root == bass_pc]
+            main = [x for x in scored if (x[1].root - key.tonic) % 12 in BASIC_DEGREES]
+            holds = [x for x in main if bass_pc in chord_pcs(x[1].root, x[1].quality)]
+            scored = on_bass or holds or main or scored
         scored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
         out.append(scored[:CANDIDATES_PER_SLOT])
     return out

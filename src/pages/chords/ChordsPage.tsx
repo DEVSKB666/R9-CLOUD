@@ -51,7 +51,7 @@ const EXTENSIONS: [string, string][] = [
   ["9ths", "9ths"],
 ];
 const STYLE_INFO: Record<string, { short: string; note: string; Icon: LucideIcon }> = {
-  Basic: { short: "Basic", note: "Just the three main chords (I, IV, V), never off key", Icon: Disc3 },
+  Basic: { short: "Basic", note: "The key's chord on every bass note, never off key", Icon: Disc3 },
   Pop: { short: "Pop", note: "Clean triads, I–V–vi–IV moves", Icon: Sparkles },
   "EDM / Future Bass": { short: "EDM", note: "add9 and sus colours, big wide pads", Icon: Zap },
   "Trap / Hip-hop": { short: "Trap", note: "Dark minor loops, chords on the 808", Icon: Drum },

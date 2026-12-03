@@ -162,19 +162,29 @@ class Behaviour(unittest.TestCase):
                         for chord in result.chords:
                             self.assertIn(chord.quality, ("maj", "min"), (tonic, mode, steps))
                             self.assertTrue(chord_pcs(chord.root, chord.quality) <= key, (tonic, mode, steps, chord.root))
-                            if given:
-                                self.assertIn((chord.root - tonic) % 12, (0, 5, 7), (tonic, mode, steps))
                         self.assertTrue(all(e.pitch % 12 in key for e in result.events))
                         self.assertTrue(all(len(v) == 3 for v in result.voicings), "three notes per chord")
+                        k = result.key
                         for seg, chord in zip(result.segments, result.chords):
-                            if seg.anchor % 12 in key:
-                                self.assertIn(seg.anchor % 12, chord_pcs(chord.root, chord.quality), (tonic, mode, steps))
+                            pc = seg.anchor % 12
+                            if pc in key:
+                                self.assertIn(pc, chord_pcs(chord.root, chord.quality), (tonic, mode, steps))
+                                # the key's own chord on the bass note when it is major or minor
+                                third = (pc + 3) % 12 in key or (pc + 4) % 12 in key
+                                if (pc + 7) % 12 in key and third:
+                                    self.assertEqual(chord.root, pc, (tonic, mode, steps))
+                                else:
+                                    self.assertIn((chord.root - k.tonic) % 12, (0, 5, 7), (tonic, mode, steps))
 
     def test_basic_puts_the_chords_on_the_bass_notes(self):
-        # Bm G D A is vi IV I V in D major: the chords sit on the bass notes.
+        # Each chord is the key's chord on the bass note: B G D A in D major is Bm G D A.
         result = run(bars(B - 12, G - 12, D, A - 12), options=Options(style="Basic"))
         self.assertEqual(result.key_name(), "D major")
-        self.assertEqual([n for _, n in result.names], ["G/B", "G", "D", "A"])
+        self.assertEqual([n for _, n in result.names], ["Bm", "G", "D", "A"])
+        result = run(bars(D, B - 12, G - 12, A - 12), options=Options(style="Basic"))
+        self.assertEqual([n for _, n in result.names], ["D", "Bm", "G", "A"])
+        result = run(bars(A - 12, G - 12, F - 12, E - 12), options=Options(style="Basic"))
+        self.assertEqual([n for _, n in result.names], ["Am", "G", "F", "Em"])
         result = run(bars(C, F - 12, G - 12, C), options=Options(style="Basic"))
         self.assertEqual([n for _, n in result.names], ["C", "F", "G", "C"])
 
