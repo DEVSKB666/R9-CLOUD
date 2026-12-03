@@ -801,6 +801,10 @@ def candidates(segments, key, settings):
             if (i == 0 or i == last) and chord.root == key.tonic and chord.source == "diatonic":
                 score += 0.2  # phrases like to start and end at home
             scored.append((score, chord))
+        if STYLES[settings.style].get("basic"):
+            # Basic: the bass note must be one of the chord's notes when it can be.
+            holds = [x for x in scored if seg.anchor % 12 in chord_pcs(x[1].root, x[1].quality)]
+            scored = holds or scored
         scored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
         out.append(scored[:CANDIDATES_PER_SLOT])
     return out
@@ -1208,6 +1212,8 @@ class Options(object):
         rhythm = kw.get("rhythm")
         self.rhythm = rhythm if rhythm in RHYTHMS else style["rhythm"]
         self.voices = max(3, min(6, int(kw.get("voices", 4))))
+        if style.get("basic"):
+            self.voices = 3  # Basic: plain three-note chords
         self.register = max(48, min(84, int(kw.get("register", 67))))
         self.velocity = max(0.05, min(1.0, float(kw.get("velocity", 0.78))))
         self.humanize = max(0.0, min(1.0, float(kw.get("humanize", 0.2))))

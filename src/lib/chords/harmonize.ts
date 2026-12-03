@@ -197,11 +197,16 @@ export function candidates(segments: Segment[], key: Key, settings: Settings): S
   const pool = universe(key, settings);
   const last = segments.length - 1;
   return segments.map((seg, i) => {
-    const scored: Slot = pool.map((chord) => {
+    let scored: Slot = pool.map((chord) => {
       let score = localScore(seg, chord, settings, i === last);
       if ((i === 0 || i === last) && chord.root === key.tonic && chord.source === "diatonic") score += 0.2;
       return [score, chord];
     });
+    if (STYLES[settings.style].basic) {
+      // Basic: the bass note must be one of the chord's notes when it can be.
+      const holds = scored.filter(([, c]) => chordPcs(c.root, c.quality).has(((seg.anchor % 12) + 12) % 12));
+      if (holds.length) scored = holds;
+    }
     scored.sort(bySlotOrder);
     return scored.slice(0, CANDIDATES_PER_SLOT);
   });

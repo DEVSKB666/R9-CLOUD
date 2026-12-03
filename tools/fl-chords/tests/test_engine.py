@@ -165,6 +165,10 @@ class Behaviour(unittest.TestCase):
                             if given:
                                 self.assertIn((chord.root - tonic) % 12, (0, 5, 7), (tonic, mode, steps))
                         self.assertTrue(all(e.pitch % 12 in key for e in result.events))
+                        self.assertTrue(all(len(v) == 3 for v in result.voicings), "three notes per chord")
+                        for seg, chord in zip(result.segments, result.chords):
+                            if seg.anchor % 12 in key:
+                                self.assertIn(seg.anchor % 12, chord_pcs(chord.root, chord.quality), (tonic, mode, steps))
 
     def test_empty_input(self):
         result = run([])

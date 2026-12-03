@@ -207,6 +207,10 @@ def candidates(segments, key, settings):
             if (i == 0 or i == last) and chord.root == key.tonic and chord.source == "diatonic":
                 score += 0.2  # phrases like to start and end at home
             scored.append((score, chord))
+        if STYLES[settings.style].get("basic"):
+            # Basic: the bass note must be one of the chord's notes when it can be.
+            holds = [x for x in scored if seg.anchor % 12 in chord_pcs(x[1].root, x[1].quality)]
+            scored = holds or scored
         scored.sort(key=lambda x: (-x[0], x[1].root, x[1].quality))
         out.append(scored[:CANDIDATES_PER_SLOT])
     return out

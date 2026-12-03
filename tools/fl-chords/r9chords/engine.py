@@ -30,6 +30,8 @@ class Options(object):
         rhythm = kw.get("rhythm")
         self.rhythm = rhythm if rhythm in RHYTHMS else style["rhythm"]
         self.voices = max(3, min(6, int(kw.get("voices", 4))))
+        if style.get("basic"):
+            self.voices = 3  # Basic: plain three-note chords
         self.register = max(48, min(84, int(kw.get("register", 67))))
         self.velocity = max(0.05, min(1.0, float(kw.get("velocity", 0.78))))
         self.humanize = max(0.0, min(1.0, float(kw.get("humanize", 0.2))))

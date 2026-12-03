@@ -47,6 +47,7 @@ export class Options {
     this.voicing = (VOICING_MODES as readonly string[]).includes(kw.voicing ?? "") ? (kw.voicing as VoicingMode) : (style.voicing as VoicingMode);
     this.rhythm = (RHYTHMS as readonly string[]).includes(kw.rhythm ?? "") ? (kw.rhythm as Rhythm) : (style.rhythm as Rhythm);
     this.voices = Math.max(3, Math.min(6, Math.trunc(kw.voices ?? 4)));
+    if (style.basic) this.voices = 3; // Basic: plain three-note chords
     this.register = Math.max(48, Math.min(84, Math.trunc(kw.register ?? 67)));
     this.velocity = Math.max(0.05, Math.min(1.0, kw.velocity ?? 0.78));
     this.humanize = Math.max(0.0, Math.min(1.0, kw.humanize ?? 0.2));

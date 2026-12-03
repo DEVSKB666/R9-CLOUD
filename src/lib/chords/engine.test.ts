@@ -90,6 +90,7 @@ describe("Basic style", () => {
         expect(result.chords.every((c) => c.quality === "maj" || c.quality === "min")).toBe(true);
         expect(result.chords.every((c) => [0, 5, 7].includes((c.root - tonic + 12) % 12))).toBe(true);
         expect(result.events.every((e) => scale.has(e.pitch % 12))).toBe(true);
+        expect(result.voicings.every((v) => v.length === 3)).toBe(true);
       }
     }
   });
