@@ -1,10 +1,10 @@
 import { readCached } from "../lib/remoteCache";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { Toaster } from "../components/ui/Toaster";
 import {
   AudioLines,
   Bell,
-  CheckCircle2,
   ChevronLeft,
   Cloud,
   CloudOff,
@@ -417,18 +417,7 @@ export default function App() {
           }}
         />
       </Sheet>
-      {w.notice && (
-        <div
-          className={`toast ${w.notice.error ? "error" : ""}`}
-          role={w.notice.error ? "alert" : "status"}
-        >
-          {w.notice.error ? <CloudOff size={18} /> : <CheckCircle2 size={18} />}
-          <span>{w.notice.message}</span>
-          <IconButton label="Dismiss" onClick={() => w.setNotice(null)}>
-            <X size={15} />
-          </IconButton>
-        </div>
-      )}
+      <Toaster />
       <CommandPalette w={w} open={paletteOpen} onClose={() => setPaletteOpen(false)} onSignIn={() => setSignIn(true)} />
       {layout.mode === "companion" && (
         <Dock

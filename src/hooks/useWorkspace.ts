@@ -4,6 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { call, errorMessage, isUiPreview } from "../lib/api";
 import { applyPreferences, t } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { retryCovers } from "../components/ui/Waveform";
 import { controlPlayback, getPlayback, beginPlaybackSelection, failPlaybackSelection } from "./playback";
 import type {
@@ -13,7 +14,6 @@ import type {
   SearchResult,
   Page,
   Session,
-  Notice,
   Settings,
 } from "../lib/types";
 export interface Pack {
@@ -63,7 +63,6 @@ export function useWorkspace() {
     [stats, setStats] = useState(emptyStats),
     [selected, setSelected] = useState<Sample | null>(null),
     [session, setSession] = useState(emptySession),
-    [notice, setNotice] = useState<Notice | null>(null),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
@@ -82,7 +81,7 @@ export function useWorkspace() {
   const lastConnectionAlert = useRef<CatalogConnection | null>(null);
   const notify = useCallback(
     (message: string, error = false) =>
-      setNotice({ message: t(message), error }),
+      void toast(t(message), error ? "error" : "success"),
     [],
   );
   const fail = useCallback(
@@ -241,14 +240,6 @@ export function useWorkspace() {
       void c.then((f) => f());
     };
   }, [refreshAll, loadNotifications, notify, refreshSession]);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(
-      () => setNotice(null),
-      notice.error ? 10000 : 5000,
-    );
-    return () => clearTimeout(timer);
-  }, [notice]);
   const play = useCallback(
     async (sample: Sample) => {
       const playId = ++playRequest.current;
@@ -365,8 +356,6 @@ export function useWorkspace() {
     selected,
     setSelected,
     session,
-    notice,
-    setNotice,
     loading,
     busy,
     error,

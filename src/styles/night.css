@@ -392,12 +392,6 @@ h1, h2, h3,
 @keyframes sheet-in-left { from { transform: translateX(-24px); opacity: 0; } }
 .sheet-overlay { animation: fade-in 220ms var(--ease); backdrop-filter: blur(4px); }
 @keyframes fade-in { from { opacity: 0; } }
-.toast {
-  border-radius: 999px !important;
-  animation: toast-in 420ms var(--ease-out-back);
-}
-.toast:not(.error) > svg { color: var(--pulse); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(16px) scale(.92); } }
 .notification-icon {
   background: var(--signal-soft) !important;
   color: var(--signal) !important;
@@ -547,7 +541,7 @@ h1, h2, h3,
   animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  .eq-bars rect, .vu-meter i, .art-empty *, .player-play, .connection-icon::after, .toast,
+  .eq-bars rect, .vu-meter i, .art-empty *, .player-play, .connection-icon::after, .toast-timer,
   .glass-popover, .notification-popover, .sheet-left, .sheet-right {
     animation: none !important;
   }
