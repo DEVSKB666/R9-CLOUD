@@ -64,8 +64,7 @@ fn status(state: &State) -> Status {
 async fn manifest(state: &State) -> Result<Manifest> {
     let source = std::env::var("R9_CHORDS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
-        state
-            .http
+        stem_assets::download_client()
             .get(&source)
             .send()
             .await
@@ -402,6 +401,21 @@ pub async fn chord_ai_play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cargo test -p samplevault --bin samplevault chord_ai::tests::published -- --ignored
+    #[test]
+    #[ignore]
+    fn published_manifest_downloads_through_the_redirect() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let text = rt.block_on(async {
+            stem_assets::download_client().get(MANIFEST_URL).send().await.unwrap().error_for_status().unwrap().text().await.unwrap()
+        });
+        let manifest: Manifest = serde_json::from_str(&text).expect("manifest parses");
+        assert_eq!(manifest.version, 1);
+        for name in MODEL_FILES {
+            assert!(manifest.files.contains_key(name), "{name}");
+        }
+    }
 
     #[test]
     fn labels_are_safe_file_names() {

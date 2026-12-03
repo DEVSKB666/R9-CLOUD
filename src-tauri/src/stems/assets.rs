@@ -40,6 +40,20 @@ struct Installed {
     runtime_sha256: Option<String>,
 }
 
+/// Downloads of optional features. GitHub release links redirect to its CDN,
+/// and the app's shared client follows no redirects (API calls must not).
+pub(crate) fn download_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("SampleVault/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .build()
+            .expect("download HTTP client")
+    })
+}
+
 pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -93,8 +107,7 @@ pub(crate) fn emit(app: &tauri::AppHandle, id: &str, stage: &str, received: u64,
 async fn manifest(state: &State) -> Result<Manifest> {
     let source = std::env::var("R9_STEMS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
-        state
-            .http
+        download_client()
             .get(&source)
             .send()
             .await
@@ -144,7 +157,7 @@ pub(crate) async fn fetch(
             offset = 0;
         }
         state.library.ensure_space(dir, asset.size - offset)?;
-        let mut request = state.http.get(&asset.url);
+        let mut request = download_client().get(&asset.url);
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
