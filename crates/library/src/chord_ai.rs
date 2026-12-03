@@ -176,7 +176,7 @@ pub fn transcribe(
     let beat_times = peaks(&logits.iter().map(|f| f[0]).collect::<Vec<_>>());
     let downbeats = snap(&peaks(&logits.iter().map(|f| f[1]).collect::<Vec<_>>()), &beat_times);
     let grid = fit_grid(&beat_times, &downbeats);
-    let (chords, key) = decode_song(&probs, &info.heads, vocab, None);
+    let (chords, key) = decode_song(&probs, &info.heads, vocab, None, &chord_beats(&grid, &beat_times, mono.len() as f64 / SAMPLE_RATE as f64));
     let transcript = Transcript {
         duration: mono.len() as f64 / SAMPLE_RATE as f64,
         bpm: grid.bpm,
@@ -192,7 +192,10 @@ pub fn transcribe(
 /// The chords in a key (the song's own when `key` is None): the model's free
 /// decode finds the key, a decode that may only choose chords in that key
 /// gives the chart, and each chord is scored against the free decode.
-pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key: Option<Key>) -> (Vec<ChordSpan>, Option<Key>) {
+///
+/// With `beats` (seconds), chords change only on a beat: the frames between
+/// two beats vote together, as songs change chord on the beat.
+pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key: Option<Key>, beats: &[f64]) -> (Vec<ChordSpan>, Option<Key>) {
     let width: usize = heads.iter().sum();
     let frames = probs.len() / width;
     if frames == 0 || vocab.is_empty() {
@@ -200,13 +203,16 @@ pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key:
     }
     let obs = observations(probs, width, heads, vocab);
     let m = vocab.len();
-    let free = viterbi(&obs, m, None);
+    let bounds = segments(beats, frames);
+    let seg_obs = sum_segments(&obs, m, &bounds);
+    let decode = |allowed: Option<&[bool]>| expand(&viterbi(&seg_obs, m, allowed), &bounds, frames);
+    let free = decode(None);
     let free_spans = spans(&free, vocab);
     let Some(key) = key.or_else(|| song_key(&free_spans)) else {
         return (free_spans, None);
     };
     let allowed: Vec<bool> = vocab.iter().enumerate().map(|(j, v)| j == 0 || in_key(&v.name, key)).collect();
-    let locked = viterbi(&obs, m, Some(&allowed));
+    let locked = decode(Some(&allowed));
     let mut out = spans(&locked, vocab);
     let frame = |seconds: f64| ((seconds * SAMPLE_RATE as f64 / HOP as f64).round() as usize).min(frames);
     for span in out.iter_mut() {
@@ -535,6 +541,74 @@ pub fn fit_grid(beats: &[f64], downbeats: &[f64]) -> Grid {
     let bar = b * per_bar as f64;
     let offset = (a + b * phase).rem_euclid(bar);
     Grid { bpm, offset, per_bar: per_bar as u32, steady }
+}
+
+/// The beats the chords may change on: the steady grid's beats over the
+/// song, or the detected beats with the ones a breakdown left out put back.
+pub fn chord_beats(grid: &Grid, beats: &[f64], duration: f64) -> Vec<f64> {
+    if grid.steady && grid.bpm > 0.0 {
+        let spb = 60.0 / grid.bpm;
+        let first = -(grid.offset / spb).floor();
+        return (0..).map(|k| grid.offset + (k as f64 - first) * spb).take_while(|&t| t < duration).filter(|&t| t > 0.0).collect();
+    }
+    let mut gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.05).collect();
+    if gaps.is_empty() {
+        return beats.to_vec();
+    }
+    gaps.sort_by(f64::total_cmp);
+    let step = gaps[gaps.len() / 2];
+    let mut out = Vec::new();
+    for (i, &b) in beats.iter().enumerate() {
+        if i > 0 {
+            let prev = beats[i - 1];
+            let missing = ((b - prev) / step).round() as i64 - 1;
+            for k in 1..=missing.max(0) {
+                out.push(prev + (b - prev) * k as f64 / (missing + 1) as f64);
+            }
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// Frame bounds of the stretches between beats: 0, each beat's frame, the end.
+fn segments(beats: &[f64], frames: usize) -> Vec<usize> {
+    if beats.is_empty() {
+        return (0..=frames).collect(); // no beats: frame by frame
+    }
+    let mut bounds = vec![0usize];
+    for &b in beats {
+        let f = ((b * SAMPLE_RATE as f64 / HOP as f64).round() as usize).min(frames);
+        if f > *bounds.last().unwrap() {
+            bounds.push(f);
+        }
+    }
+    if *bounds.last().unwrap() < frames {
+        bounds.push(frames);
+    }
+    bounds
+}
+
+/// Each stretch's log probability per chord: the sum over its frames.
+fn sum_segments(obs: &[f32], m: usize, bounds: &[usize]) -> Vec<f32> {
+    let mut out = vec![0.0f32; (bounds.len() - 1) * m];
+    for (s, w) in bounds.windows(2).enumerate() {
+        for t in w[0]..w[1] {
+            for j in 0..m {
+                out[s * m + j] += obs[t * m + j];
+            }
+        }
+    }
+    out
+}
+
+/// A chord per stretch, back to a chord per frame.
+fn expand(path: &[usize], bounds: &[usize], frames: usize) -> Vec<usize> {
+    let mut out = vec![0usize; frames];
+    for (s, w) in bounds.windows(2).enumerate() {
+        out[w[0]..w[1]].fill(path[s]);
+    }
+    out
 }
 
 /// Least squares `t = a + b k` over (k, t).
@@ -966,9 +1040,9 @@ mod tests {
                 row[head] = 0.9;
             }
         }
-        let (free, _) = decode_song(&probs, &heads, &vocab[..], Some(Key { tonic: 2, minor: false }));
+        let (free, _) = decode_song(&probs, &heads, &vocab[..], Some(Key { tonic: 2, minor: false }), &[]);
         assert!(free.iter().any(|c| c.label == "D:maj"));
-        let (locked, key) = decode_song(&probs, &heads, &vocab[..], None);
+        let (locked, key) = decode_song(&probs, &heads, &vocab[..], None, &[]);
         assert_eq!(key, Some(Key { tonic: 0, minor: false }));
         assert!(locked.iter().all(|c| c.label != "D:maj"), "{locked:?}");
         let flagged = locked.iter().find(|c| c.heard.is_some()).expect("a flagged chord");
@@ -978,6 +1052,22 @@ mod tests {
         assert_eq!(sure.confidence, Some(1.0));
         assert!(sure.heard.is_none());
         assert!(sure.options.iter().all(|o| o.label != "D:maj" && o.label != "C:maj"));
+    }
+
+    #[test]
+    fn chords_change_on_the_beat() {
+        // A minor starts 3 frames after a beat: with beats, the change moves onto it.
+        let mut frames = vec![1usize; 43];
+        frames.extend(vec![2usize; 43]);
+        let probs = probs(&frames);
+        let beat = 40.0 * 512.0 / 22050.0;
+        let (spans, _) = decode_song(&probs, &[73, 13, 4, 4, 3, 3], &vocab(), Some(Key { tonic: 0, minor: false }), &[beat]);
+        let am = spans.iter().find(|c| c.label == "A:min").unwrap();
+        assert!((am.start - beat).abs() < 1e-9, "{}", am.start);
+        let grid = Grid { bpm: 120.0, offset: 0.2, per_bar: 4, steady: true };
+        assert_eq!(chord_beats(&grid, &[], 1.3), vec![0.2, 0.7, 1.2]);
+        let loose = Grid { steady: false, ..grid };
+        assert_eq!(chord_beats(&loose, &[0.0, 0.5, 1.0, 2.5], 3.0), vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]);
     }
 
     #[test]
