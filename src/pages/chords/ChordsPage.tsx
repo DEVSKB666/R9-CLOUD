@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Coffee,
+  Disc3,
   Drum,
   Flame,
   Heart,
@@ -27,6 +28,8 @@ import { GlassSwitch } from "../../components/glassyui/glass-switch";
 import { AnimatedList } from "../../components/reactbits";
 import { useEffects } from "../../motion/EffectsProvider";
 import { FlConsole } from "./FlConsole";
+import { ChangeGlyph, RhythmGlyph } from "./Glyphs";
+import { PreviewCard } from "./PreviewCard";
 import { useChordSettings } from "./useChordSettings";
 import { runMessage, useFlLink, type RunRecord } from "./useFlLink";
 import "./chords.css";
@@ -48,6 +51,7 @@ const EXTENSIONS: [string, string][] = [
   ["9ths", "9ths"],
 ];
 const STYLE_INFO: Record<string, { short: string; note: string; Icon: LucideIcon }> = {
+  Basic: { short: "Basic", note: "Plain major and minor chords, never off key", Icon: Disc3 },
   Pop: { short: "Pop", note: "Clean triads, I–V–vi–IV moves", Icon: Sparkles },
   "EDM / Future Bass": { short: "EDM", note: "add9 and sus colours, big wide pads", Icon: Zap },
   "Trap / Hip-hop": { short: "Trap", note: "Dark minor loops, chords on the 808", Icon: Drum },
@@ -57,7 +61,7 @@ const STYLE_INFO: Record<string, { short: string; note: string; Icon: LucideIcon
 };
 
 /** A row of choices where one is picked. */
-function Chips<T extends string>({ label, value, options, onPick }: { label: string; value: T; options: [T, string][]; onPick: (value: T) => void }) {
+function Chips<T extends string>({ label, value, options, onPick, glyph }: { label: string; value: T; options: [T, string][]; onPick: (value: T) => void; glyph?: (value: T) => ReactNode }) {
   return (
     <div className="chords-row">
       <span className="chords-label" id={`chips-${label}`}>
@@ -65,7 +69,8 @@ function Chips<T extends string>({ label, value, options, onPick }: { label: str
       </span>
       <div className="chords-chips" role="radiogroup" aria-labelledby={`chips-${label}`}>
         {options.map(([v, name]) => (
-          <button key={v} role="radio" aria-checked={value === v} className="chords-chip" onClick={() => onPick(v)}>
+          <button key={v} role="radio" aria-checked={value === v} className={`chords-chip ${glyph ? "has-glyph" : ""}`} onClick={() => onPick(v)}>
+            {glyph?.(v)}
             {t(name)}
           </button>
         ))}
@@ -149,7 +154,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
   const link = useFlLink(options, notify);
   const { level } = useEffects();
   const [more, setMore] = useState(false);
-  const style = options.style ?? "EDM / Future Bass";
+  const style = options.style ?? "Basic";
   const spice = options.spice ?? 0;
   const locked = options.strictKey ?? true;
   const mood = options.mood ?? 0;
@@ -205,7 +210,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           </header>
 
           <div className="chords-styles" role="radiogroup" aria-label={t("Genre")}>
-            {STYLE_NAMES.map((name) => {
+            {[...STYLE_NAMES].sort((a, b) => Number(b === "Basic") - Number(a === "Basic")).map((name) => {
               const { short, note, Icon } = STYLE_INFO[name];
               const on = style === name;
               return (
@@ -254,8 +259,8 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
             <GlassSwitch checked={locked} onCheckedChange={(v) => setOptions({ strictKey: v, variation: 0 })} aria-label={t("Lock to key")} />
           </label>
 
-          <Chips label="Rhythm" value={options.rhythm ?? "Sam Cha"} options={[...RHYTHMS].sort((a, b) => Number(b === "Sam Cha") - Number(a === "Sam Cha")).map((r) => [r, r] as [string, string])} onPick={(rhythm) => setOptions({ rhythm })} />
-          <Chips label="Chord change" value={options.change ?? "auto"} options={CHANGES} onPick={(change) => setOptions({ change })} />
+          <Chips label="Rhythm" value={options.rhythm ?? "Sam Cha"} options={[...RHYTHMS].sort((a, b) => Number(b === "Sam Cha") - Number(a === "Sam Cha")).map((r) => [r, r] as [string, string])} onPick={(rhythm) => setOptions({ rhythm })} glyph={(r) => <RhythmGlyph rhythm={r} />} />
+          <Chips label="Chord change" value={options.change ?? "auto"} options={CHANGES} onPick={(change) => setOptions({ change })} glyph={(c) => <ChangeGlyph change={c} />} />
 
           <button className="chords-more-toggle" aria-expanded={more} onClick={() => setMore((m) => !m)}>
             {t("More settings")}
@@ -326,7 +331,8 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           </AnimatePresence>
         </motion.section>
 
-        <motion.div {...enter(3)}>
+        <motion.div className="chords-side" {...enter(3)}>
+          <PreviewCard options={options} setOptions={setOptions} />
           <Recent items={link.history} onClear={link.clearHistory} />
         </motion.div>
       </div>

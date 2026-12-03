@@ -7,8 +7,8 @@ minor-like keys.
 retro: whether "backwards" moves (V -> IV) sound idiomatic in the style.
 """
 
-STYLE_NAMES = ("Pop", "EDM / Future Bass", "Trap / Hip-hop", "R&B / Neo-Soul", "Lo-fi / Jazz", "House / Deep")
-DEFAULT_STYLE = 1  # EDM / Future Bass
+STYLE_NAMES = ("Pop", "EDM / Future Bass", "Trap / Hip-hop", "R&B / Neo-Soul", "Lo-fi / Jazz", "House / Deep", "Basic")
+DEFAULT_STYLE = 6  # Basic
 
 STYLES = {
     "Pop": {
@@ -53,6 +53,14 @@ STYLES = {
         "major": [(9, 5, 0, 7), (2, 7, 0, 9), (0, 5, 0, 5)],
         "minor": [(0, 5, 0, 5), (0, 10, 0, 10), (0, 7, 0, 7), (0, 8, 10, 0), (0, 3, 5, 10)],
         "retro": True, "rhythm": "Offbeat", "voicing": "Close",
+    },
+    # Dance basics: plain major and minor chords of the song's scale only, so
+    # nothing ever sounds off in any key (no dim, 7ths or borrowed chords).
+    "Basic": {
+        "quality": {"maj": 0.4, "min": 0.37},
+        "major": [(0, 7, 9, 5), (9, 5, 0, 7), (0, 5, 7, 5), (5, 7, 9, 9), (0, 9, 5, 7)],
+        "minor": [(0, 8, 3, 10), (0, 5, 8, 10), (0, 10, 8, 10), (0, 8, 10, 0), (0, 3, 10, 8)],
+        "retro": True, "rhythm": "Sam Cha", "voicing": "Close", "basic": True,
     },
 }
 

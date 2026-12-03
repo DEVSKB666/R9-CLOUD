@@ -4,7 +4,7 @@ import type { OptionInput } from "../../lib/chords/engine";
 /** What a new user gets: chords that hit with the bass, change with its main
  *  notes and stay in the song's key. */
 export const DEFAULT_OPTIONS: OptionInput = {
-  style: "EDM / Future Bass",
+  style: "Basic",
   spice: 0,
   mood: 0,
   variation: 0,
@@ -21,16 +21,16 @@ export const DEFAULT_OPTIONS: OptionInput = {
   keyMode: null,
 };
 
-const STORE = "r9.chords.options.v3";
-/** Before Sam Cha became the default rhythm: kept, except the rhythm. */
-const OLD_STORE = "r9.chords.options.v2";
+const STORE = "r9.chords.options.v4";
+/** Before Basic + Sam Cha became the default: kept, except style and rhythm. */
+const OLD_STORES = ["r9.chords.options.v3", "r9.chords.options.v2"];
 
 function load(): OptionInput {
   try {
     const raw = localStorage.getItem(STORE);
     if (raw) return { ...DEFAULT_OPTIONS, ...JSON.parse(raw) };
-    const old = localStorage.getItem(OLD_STORE);
-    return old ? { ...DEFAULT_OPTIONS, ...JSON.parse(old), rhythm: DEFAULT_OPTIONS.rhythm } : DEFAULT_OPTIONS;
+    const old = OLD_STORES.map((key) => localStorage.getItem(key)).find(Boolean);
+    return old ? { ...DEFAULT_OPTIONS, ...JSON.parse(old), style: DEFAULT_OPTIONS.style, rhythm: DEFAULT_OPTIONS.rhythm, voicing: null } : DEFAULT_OPTIONS;
   } catch {
     return DEFAULT_OPTIONS;
   }

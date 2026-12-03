@@ -65,6 +65,12 @@ export class Settings {
     this.mood = clamp(Number(mood), -1, 1);
     this.extensions = (EXTENSIONS as readonly string[]).includes(extensions) ? (extensions as Extensions) : "auto";
     this.variation = Math.max(0, Math.trunc(variation));
+    if (STYLES[this.style].basic) {
+      // Basic never leaves the key, whatever the other settings say.
+      this.strictKey = true;
+      this.spice = 0;
+      this.extensions = "auto";
+    }
   }
 }
 
@@ -73,6 +79,7 @@ export function allowedQualities(settings: Settings): string[] {
   if (settings.extensions === "triads") return TRIADS;
   if (settings.extensions === "7ths") return SEVENTHS;
   if (settings.extensions === "9ths") return NINTHS;
+  if (style.basic) return ["maj", "min"];
   const chosen = style.quality.filter(([, bonus]) => bonus > -0.45).map(([q]) => q);
   if (!chosen.includes("dim") && !chosen.includes("m7b5")) {
     chosen.push(chosen.some((q) => SEVENTH_FAMILY.has(q)) ? "m7b5" : "dim");

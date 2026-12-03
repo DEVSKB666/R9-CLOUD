@@ -526,8 +526,8 @@ minor-like keys.
 retro: whether "backwards" moves (V -> IV) sound idiomatic in the style.
 """
 
-STYLE_NAMES = ("Pop", "EDM / Future Bass", "Trap / Hip-hop", "R&B / Neo-Soul", "Lo-fi / Jazz", "House / Deep")
-DEFAULT_STYLE = 1  # EDM / Future Bass
+STYLE_NAMES = ("Pop", "EDM / Future Bass", "Trap / Hip-hop", "R&B / Neo-Soul", "Lo-fi / Jazz", "House / Deep", "Basic")
+DEFAULT_STYLE = 6  # Basic
 
 STYLES = {
     "Pop": {
@@ -572,6 +572,14 @@ STYLES = {
         "major": [(9, 5, 0, 7), (2, 7, 0, 9), (0, 5, 0, 5)],
         "minor": [(0, 5, 0, 5), (0, 10, 0, 10), (0, 7, 0, 7), (0, 8, 10, 0), (0, 3, 5, 10)],
         "retro": True, "rhythm": "Offbeat", "voicing": "Close",
+    },
+    # Dance basics: plain major and minor chords of the song's scale only, so
+    # nothing ever sounds off in any key (no dim, 7ths or borrowed chords).
+    "Basic": {
+        "quality": {"maj": 0.4, "min": 0.37},
+        "major": [(0, 7, 9, 5), (9, 5, 0, 7), (0, 5, 7, 5), (5, 7, 9, 9), (0, 9, 5, 7)],
+        "minor": [(0, 8, 3, 10), (0, 5, 8, 10), (0, 10, 8, 10), (0, 8, 10, 0), (0, 3, 10, 8)],
+        "retro": True, "rhythm": "Sam Cha", "voicing": "Close", "basic": True,
     },
 }
 
@@ -641,6 +649,9 @@ class Settings(object):
         self.mood = max(-1.0, min(1.0, float(mood)))
         self.extensions = extensions if extensions in EXTENSIONS else "auto"
         self.variation = max(0, int(variation))
+        if STYLES[self.style].get("basic"):
+            # Basic never leaves the key, whatever the other settings say.
+            self.strict_key, self.spice, self.extensions = True, 0.0, "auto"
 
 
 def allowed_qualities(settings):
@@ -651,6 +662,8 @@ def allowed_qualities(settings):
         return SEVENTHS
     if settings.extensions == "9ths":
         return NINTHS
+    if style.get("basic"):
+        return ("maj", "min")
     chosen = [q for q, bonus in style["quality"].items() if bonus > -0.45]
     # Keep a diminished option so the leading-tone degree is never empty.
     if "dim" not in chosen and "m7b5" not in chosen:
@@ -1260,7 +1273,7 @@ script. With no bass notes it shows a message and changes nothing. Run by hand
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
 KNOWN_OPTIONS = ("style", "spice", "mood", "extensions", "variation", "strict_key", "key_root", "key_mode",
                  "change", "voicing", "rhythm", "voices", "register", "velocity", "humanize")
-DEFAULT_OPTIONS = {"style": "EDM / Future Bass", "spice": 0.0, "strict_key": True, "rhythm": "Sam Cha",
+DEFAULT_OPTIONS = {"style": "Basic", "spice": 0.0, "strict_key": True, "rhythm": "Sam Cha",
                    "change": "auto"}
 CHORD_COLOR = 5
 MARKER = "R9 chords "  # "R9 chords <part>/<total> <data>"

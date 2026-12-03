@@ -55,6 +55,9 @@ class Settings(object):
         self.mood = max(-1.0, min(1.0, float(mood)))
         self.extensions = extensions if extensions in EXTENSIONS else "auto"
         self.variation = max(0, int(variation))
+        if STYLES[self.style].get("basic"):
+            # Basic never leaves the key, whatever the other settings say.
+            self.strict_key, self.spice, self.extensions = True, 0.0, "auto"
 
 
 def allowed_qualities(settings):
@@ -65,6 +68,8 @@ def allowed_qualities(settings):
         return SEVENTHS
     if settings.extensions == "9ths":
         return NINTHS
+    if style.get("basic"):
+        return ("maj", "min")
     chosen = [q for q, bonus in style["quality"].items() if bonus > -0.45]
     # Keep a diminished option so the leading-tone degree is never empty.
     if "dim" not in chosen and "m7b5" not in chosen:

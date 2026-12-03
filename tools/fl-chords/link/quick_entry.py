@@ -23,7 +23,7 @@ import flpianoroll as flp
 LINK_DIR = os.environ.get("R9_LINK_DIR") or os.path.join(os.path.expanduser("~"), ".r9cloud", "fl-link")
 KNOWN_OPTIONS = ("style", "spice", "mood", "extensions", "variation", "strict_key", "key_root", "key_mode",
                  "change", "voicing", "rhythm", "voices", "register", "velocity", "humanize")
-DEFAULT_OPTIONS = {"style": "EDM / Future Bass", "spice": 0.0, "strict_key": True, "rhythm": "Sam Cha",
+DEFAULT_OPTIONS = {"style": "Basic", "spice": 0.0, "strict_key": True, "rhythm": "Sam Cha",
                    "change": "auto"}
 CHORD_COLOR = 5
 MARKER = "R9 chords "  # "R9 chords <part>/<total> <data>"

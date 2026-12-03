@@ -7,7 +7,7 @@ from support import A, B, Bb, C, Cs, D, E, F, G, PPQ, bars, bass, per_segment
 from r9chords.engine import Options, run
 from r9chords.harmonize import Settings, universe
 from r9chords.key import Key
-from r9chords.theory import scale_pcs
+from r9chords.theory import chord_pcs, scale_pcs
 
 POP_TRIADS = dict(style="Pop", extensions="triads", spice=0.0, voicing="Close", rhythm="Sustain")
 
@@ -141,6 +141,28 @@ class Behaviour(unittest.TestCase):
         starts = sorted({e.time for e in result.events})
         self.assertEqual(starts, [b * beat + beat // 2 for b in range(16)])
         self.assertTrue(all(e.length == beat // 4 for e in result.events))
+
+    def test_basic_is_in_key_in_every_key(self):
+        """Basic: only major and minor chords of the song's scale, every key,
+        every note of the bass and also with chromatic bass notes."""
+        rng = random.Random(7)
+        for tonic in range(12):
+            for mode, degrees in (("major", (0, 2, 4, 5, 7, 9, 11)), ("minor", (0, 2, 3, 5, 7, 8, 10))):
+                scale = scale_pcs(tonic, mode)
+                for trial in range(6):
+                    steps = [rng.choice(degrees) for _ in range(8)]
+                    if trial == 5:
+                        steps[3] = (steps[3] + 1) % 12  # a note outside the key
+                    line = bass(*[(36 + (tonic + st) % 12, i * 2, 2) for i, st in enumerate(steps)])
+                    for given in (True, False):
+                        kw = {"key_root": tonic, "key_mode": mode} if given else {}
+                        result = run(line, options=Options(style="Basic", spice=1.0, extensions="9ths",
+                                                           strict_key=False, **kw))
+                        key = scale if given else scale_pcs(result.key.tonic, result.key.mode)
+                        for chord in result.chords:
+                            self.assertIn(chord.quality, ("maj", "min"), (tonic, mode, steps))
+                            self.assertTrue(chord_pcs(chord.root, chord.quality) <= key, (tonic, mode, steps, chord.root))
+                        self.assertTrue(all(e.pitch % 12 in key for e in result.events))
 
     def test_empty_input(self):
         result = run([])

@@ -11,15 +11,18 @@ export const STYLE_NAMES = [
   "R&B / Neo-Soul",
   "Lo-fi / Jazz",
   "House / Deep",
+  "Basic",
 ] as const;
 export type StyleName = (typeof STYLE_NAMES)[number];
-export const DEFAULT_STYLE = 1;
+export const DEFAULT_STYLE = 6;
 
 export interface Style {
   quality: [string, number][];
   major: number[][];
   minor: number[][];
   retro: boolean;
+  /** Only the scale's major and minor chords, always in key. */
+  basic?: boolean;
   rhythm: string;
   voicing: string;
 }
@@ -67,6 +70,14 @@ export const STYLES: Record<StyleName, Style> = {
     major: [[9, 5, 0, 7], [2, 7, 0, 9], [0, 5, 0, 5]],
     minor: [[0, 5, 0, 5], [0, 10, 0, 10], [0, 7, 0, 7], [0, 8, 10, 0], [0, 3, 5, 10]],
     retro: true, rhythm: "Offbeat", voicing: "Close",
+  },
+  // Dance basics: plain major and minor chords of the song's scale only, so
+  // nothing ever sounds off in any key (no dim, 7ths or borrowed chords).
+  Basic: {
+    quality: [["maj", 0.4], ["min", 0.37]],
+    major: [[0, 7, 9, 5], [9, 5, 0, 7], [0, 5, 7, 5], [5, 7, 9, 9], [0, 9, 5, 7]],
+    minor: [[0, 8, 3, 10], [0, 5, 8, 10], [0, 10, 8, 10], [0, 8, 10, 0], [0, 3, 10, 8]],
+    retro: true, rhythm: "Sam Cha", voicing: "Close", basic: true,
   },
 };
 

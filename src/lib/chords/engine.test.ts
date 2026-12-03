@@ -76,3 +76,20 @@ describe("MIDI files", () => {
     ]);
   });
 });
+
+describe("Basic style", () => {
+  const SCALES: Record<string, number[]> = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+  it("uses only the key's major and minor chords, in every key", () => {
+    for (let tonic = 0; tonic < 12; tonic++) {
+      for (const mode of ["major", "minor"]) {
+        const scale = new Set(SCALES[mode].map((s) => (tonic + s) % 12));
+        const degrees = [0, 4, 5, 3, 1, 6, 2, 0];
+        const notes: RawNote[] = degrees.map((d, i) => [36 + ((tonic + SCALES[mode][d]) % 12), i * 192, 192]);
+        notes[3] = [notes[3][0] + 1, notes[3][1], notes[3][2]]; // one note outside the key
+        const result = run(notes, 96, 4, 4, new Options({ style: "Basic", spice: 1, extensions: "9ths", strictKey: false, keyRoot: tonic, keyMode: mode }));
+        expect(result.chords.every((c) => c.quality === "maj" || c.quality === "min")).toBe(true);
+        expect(result.events.every((e) => scale.has(e.pitch % 12))).toBe(true);
+      }
+    }
+  });
+});

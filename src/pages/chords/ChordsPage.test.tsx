@@ -41,6 +41,7 @@ function backend(overrides: Record<string, unknown> = {}) {
       chordChannel: args.settings.chordChannel,
     }),
     fl_link_pause_shortcut: null,
+    chords_fl_icon: null,
     fl_link_run: { ok: true, pattern: 2, pattern_name: "Bass Chords", channel: "Serum Pad", elapsed_ms: 420 },
     ...overrides,
   };
@@ -97,12 +98,25 @@ describe("Chords page", () => {
   it("sends the genre, mood and feel to FL as they change", async () => {
     render(<ChordsPage notify={notify} />);
     await screen.findByText(t("Connected to FL Studio"));
-    await userEvent.click(screen.getByRole("radio", { name: /^Pop/ }));
+    await userEvent.click(within(screen.getByRole("radiogroup", { name: t("Genre") })).getByRole("radio", { name: /^Pop/ }));
     await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "Pop", velocity: 0.78, humanize: 0.2 }));
     await userEvent.click(screen.getByRole("radio", { name: t("Stabs") }));
     await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "Pop", rhythm: "Stabs" }));
     await userEvent.click(screen.getByRole("button", { name: t("Reset") }));
-    await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "EDM / Future Bass", rhythm: "Sam Cha" }));
+    await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "Basic", rhythm: "Sam Cha" }));
+  });
+
+  it("previews the chords for an example bass, and they follow the style", async () => {
+    render(<ChordsPage notify={notify} />);
+    const roll = () => screen.getByRole("img", { name: new RegExp(`^${t("Chords")}:`) }).getAttribute("aria-label") ?? "";
+    expect(roll()).toMatch(/Am/);
+    expect(document.querySelectorAll(".roll-chords rect").length).toBeGreaterThan(8);
+    await userEvent.click(within(screen.getByRole("radiogroup", { name: t("Genre") })).getByRole("radio", { name: /^Pop/ }));
+    expect(roll()).toBe(`${t("Chords")}: Am, F, C, G`);
+    const before = roll();
+    await userEvent.click(screen.getByRole("button", { name: t("Try another idea") }));
+    expect(roll()).not.toBe(before);
+    expect(document.querySelectorAll(".chords-chip.has-glyph svg").length).toBeGreaterThan(6);
   });
 
   it("pauses the current shortcut while recording and saves the new one", async () => {

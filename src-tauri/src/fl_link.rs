@@ -97,7 +97,7 @@ impl Default for LinkSettings {
         Self {
             shortcut: DEFAULT_SHORTCUT.into(),
             options: json!({
-                "style": "EDM / Future Bass",
+                "style": "Basic",
                 "spice": 0.0,
                 "strict_key": true,
                 "rhythm": "Sam Cha",
