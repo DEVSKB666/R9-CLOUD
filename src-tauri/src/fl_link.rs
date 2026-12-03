@@ -90,9 +90,6 @@ pub struct LinkSettings {
     pub options: Value,
     /// FL channel to put the chords on (empty: a chords-like channel, else the one after the bass).
     pub chord_channel: String,
-    /// Each key press makes a new pattern ("Bass Chords", "Bass Chords 2", ...);
-    /// off: overwrite "Bass Chords".
-    pub new_pattern: bool,
 }
 
 impl Default for LinkSettings {
@@ -107,7 +104,6 @@ impl Default for LinkSettings {
                 "change": "auto",
             }),
             chord_channel: String::new(),
-            new_pattern: true,
         }
     }
 }
@@ -131,7 +127,6 @@ pub struct LinkStatus {
     /// sorts after it in FL's Scripts menu), if so.
     pub menu_problem: Option<String>,
     pub chord_channel: String,
-    pub new_pattern: bool,
 }
 
 struct Ports {
@@ -389,7 +384,6 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
         script_up_to_date: current.as_deref() == Some(LINK_SCRIPT),
         menu_problem: menu_problem(app),
         chord_channel: settings.chord_channel,
-        new_pattern: settings.new_pattern,
     }
 }
 
@@ -446,7 +440,7 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
         let app = app.clone();
         std::thread::spawn(move || {
             auto_install(&app);
-            crate::chords::auto_install_fl_script(&app);
+            crate::chords::remove_old_fl_script(&app);
         });
         crate::fl_devices::watch();
     }
@@ -570,28 +564,12 @@ pub fn fl_link_pause_shortcut(app: tauri::AppHandle, state: tauri::State<'_, Sta
 }
 
 #[tauri::command]
-pub fn chords_link_settings(state: tauri::State<'_, State>) -> LinkSettings {
-    load_settings(&state)
-}
-
-#[tauri::command]
 pub fn chords_save_link_settings(app: tauri::AppHandle, state: tauri::State<'_, State>, settings: LinkSettings) -> Response<LinkStatus> {
     save_settings(&state, &settings).map_err(err)?;
     write_bridge_settings(&app, &settings, 0).map_err(err)?;
     // Always (re)register: the page may have paused it while recording.
     apply_shortcut(&app, &settings.shortcut).map_err(err)?;
     Ok(status(&app, &state))
-}
-
-/// Install the Link MIDI script into FL Studio's Hardware folder (also done at launch).
-#[tauri::command]
-pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
-    let state = state.inner().clone();
-    crate::blocking(move || {
-        install_link_script(&app)?;
-        Ok(status(&app, &state))
-    })
-    .await
 }
 
 #[cfg(test)]
