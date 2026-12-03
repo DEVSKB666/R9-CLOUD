@@ -99,11 +99,11 @@ def build(output=OUTPUT):
     return output
 
 
-QUICK_HEADER = '''"""R9 Chords to Next Pattern v{version} - one key: chords from the bass go into the next pattern.
+QUICK_HEADER = '''"""♫ R9 Chords to Next Pattern v{version} - one key: chords from the bass go into the next pattern.
 
-Run it in the piano roll of your bass (Tools > Scripts once; after that FL's
-"Run last script again" or the R9-CLOUD shortcut). R9-CLOUD's "R9 Chords Link"
-MIDI script moves the chords into "<bass pattern> Chords" on the chords instrument.
+Nothing to do here: press the R9-CLOUD shortcut in FL. Its "R9 Chords Link"
+MIDI script runs this from the piano roll's Tools menu and moves the chords into
+"<bass pattern> Chords" on the chords instrument.
 
 Generated file - edit R9-CLOUD tools/fl-chords and run build.py.
 """

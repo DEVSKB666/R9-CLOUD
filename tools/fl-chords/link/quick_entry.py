@@ -1,17 +1,14 @@
-"""R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
+"""♫ R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
 
-Run it in the piano roll of the bass (from Tools > Scripts once, then FL's
-"Run last script again" shortcut, or the R9-CLOUD shortcut that presses it).
-It writes the chords for the bass with the settings saved by R9-CLOUD, leaves
-only the chords selected, and drops a request file; FL's "R9 Chords Link" MIDI
-script then cuts them and pastes them into the next pattern on the chords
-instrument. Piano roll scripts and MIDI scripts run in separate Pythons in FL
-Studio 2026, so the request goes through a file in ~/.r9cloud/fl-link.
+FL's "R9 Chords Link" MIDI script runs it from the piano roll's Tools menu when
+R9-CLOUD's shortcut is pressed (its name sorts last there). It writes the chords
+for the bass with the settings R9-CLOUD wrote into it and leaves only the chords
+selected; the Link script then moves them into the next pattern on the chords
+instrument. With no bass notes it shows a message and changes nothing.
 """
 
 import json
 import os
-import time
 
 import flpianoroll as flp
 
@@ -67,19 +64,11 @@ def _r9_quick():
         note.color = color
         note.selected = True
         score.addNote(note)
-    # The Link MIDI script moves the selected chords when FL reports this change
-    # (R9-CLOUD's shortcut tells it to expect one). Where file writes work, a
-    # request file also lets FL's own "Run last script again" key do the move.
-    request = {"token": time.time(), "chords": [n for _, n in result.names], "key": result.key_name(),
-               "notes": len(result.events)}
+    # FL's "R9 Chords Link" MIDI script sees the edit (FL reports it) and moves the
+    # selected chords into the next pattern. Piano roll scripts cannot write files.
     try:
-        if not os.path.isdir(LINK_DIR):
-            os.makedirs(LINK_DIR)
-        temp = os.path.join(LINK_DIR, "request.tmp")
-        with open(temp, "w", encoding="utf-8") as f:
-            json.dump(request, f)
-        os.replace(temp, os.path.join(LINK_DIR, "request.json"))
-    except BaseException:
+        flp.Utils.log("R9 Chords: %s (%s)" % (" - ".join(n for _, n in result.names), result.key_name()))
+    except Exception:
         pass
 
 
