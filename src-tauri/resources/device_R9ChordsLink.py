@@ -22,6 +22,9 @@ step per OnIdle:
   unpack   on the chords channel, run it again: it writes the chords from the
            markers
   back     to the bass pattern and channel
+Steps that need no answer from FL share one OnIdle, so a press takes a few
+ticks: the Tools menu opens on the next tick and the script's edit is reported
+when it ran.
 Running the script: open the piano roll's Tools menu (FPT_ItemMenu), Up picks
 the last script (ours; R9-CLOUD checks nothing sorts after it), Enter runs it,
 FL reports the edit (refresh flags). If it showed a message instead (no bass),
@@ -56,6 +59,7 @@ CHORD_WORDS = ("chord", "pad", "keys", "piano", "rhodes", "organ", "synth", "plu
 NOTES_CHANGED = 0x20000 | 1024
 MENU_WAIT = 1.5  # seconds for the Tools menu to open
 SCRIPT_WAIT = 8.0  # seconds for the chords script to report its edit
+SETTLE = 0.03  # seconds after FL's edit report before going on
 STATE = {"job": None, "changed": None,
          # Sent by R9-CLOUD with each key press.
          "chord_channel": None}
@@ -193,7 +197,7 @@ def launch(payload):
         return
     note("start: pattern %r, bass channel %d -> channel %d" % (bass_name, bass_channel, target_channel))
     STATE["job"] = {"step": "clone", "bass_pattern": bass_pattern, "bass_name": bass_name,
-                    "bass_channel": bass_channel, "channel": target_channel}
+                    "bass_channel": bass_channel, "channel": target_channel, "t0": time.time()}
 
 
 def pattern_steps(pattern):
@@ -201,7 +205,7 @@ def pattern_steps(pattern):
         length = int(patterns.getPatternLength(pattern))
     except Exception:
         length = 0
-    return min(max(length, 16) * 4, 4096)  # generous: covers beats or steps
+    return min(max(length, 16), 4096)  # FL reports the length in steps
 
 
 def has_notes(channel, steps):
@@ -217,62 +221,31 @@ def wipe_others(keep, steps):
                 channels.setGridBit(channel, s, 0)
 
 
-def show_channel(job, channel, then):
-    """Point the piano roll at a channel: select it, close the piano roll, open it again."""
+def close_menu():
     if ui.isInPopupMenu():
-        ui.closeAllMenu()
+        ui.escape()  # ui.closeAllMenu() leaves the Tools menu open in FL 2026
+
+
+def show_channel(channel):
+    """Point the piano roll at a channel: it follows the selection only when opened again."""
     channels.selectOneChannel(channel)
     ui.hideWindow(midi.widPianoRoll)
-    job.update(step="show", then=then)
+    ui.showWindow(midi.widPianoRoll)
+    ui.setFocused(midi.widPianoRoll)
 
 
-def run_script(job, after):
-    """Run the chords script in the focused piano roll, then go on with `after`."""
+def open_tools(job, after, now):
+    """Open the piano roll's Tools menu; the next steps run the chords script."""
     STATE["changed"] = None
-    job.update(step="menu", after=after)
+    close_menu()
+    focus_piano_roll()
+    press(midi.FPT_ItemMenu)
+    note("tools menu (%s)" % after)
+    job.update(step="pick", after=after, since=now)
 
 
-def script_step(job, now):
-    """The menu/pick/run/wait steps of run_script. Returns True while busy."""
-    step = job["step"]
-    if step == "menu":
-        if ui.isInPopupMenu():
-            ui.closeAllMenu()
-        focus_piano_roll()
-        press(midi.FPT_ItemMenu)  # the piano roll's Tools menu
-        note("tools menu (%s)" % job["after"])
-        job.update(step="pick", since=now)
-    elif step == "pick":
-        if not ui.isInPopupMenu():
-            if now - job["since"] > MENU_WAIT:
-                finish(False, "FL did not open the piano roll's Tools menu. Click the bass piano roll, then press the key again.")
-            return True
-        ui.up()  # from no selection, Up selects the last item: the R9 chords script
-        job["step"] = "run"
-    elif step == "run":
-        job.update(step="wait", since=now)  # FL may report the edit while Enter runs the script
-        ui.enter()
-        note("chords script started")
-    elif step == "wait":
-        changed = STATE["changed"]
-        if changed is None:
-            if now - job["since"] > SCRIPT_WAIT:
-                if ui.isInPopupMenu():
-                    ui.closeAllMenu()
-                finish(False, "The R9 chords script did not run. Click the bass piano roll, then press the key again.")
-            return True
-        if now - changed < 0.1:
-            return True
-        if not piano_roll_has_focus():
-            # The script showed a message (no bass notes here) instead of writing.
-            note("script showed a message")
-            finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
-                   no_bass=True)
-            return True
-        job["step"] = job["after"]
-    else:
-        return False
-    return True
+def elapsed(job):
+    return int((time.time() - job["t0"]) * 1000)
 
 
 def finish(ok, message="", **extra):
@@ -280,15 +253,16 @@ def finish(ok, message="", **extra):
     STATE["job"] = None
     if job is not None and job.get("left"):
         try:
-            if ui.isInPopupMenu():
-                ui.closeAllMenu()
+            close_menu()
             patterns.jumpToPattern(job["bass_pattern"])
-            channels.selectOneChannel(job["bass_channel"])
-            ui.hideWindow(midi.widPianoRoll)
-            ui.showWindow(midi.widPianoRoll)
-            ui.setFocused(midi.widPianoRoll)
+            if job["channel"] != job["bass_channel"]:
+                show_channel(job["bass_channel"])
+            else:
+                focus_piano_roll()
         except Exception:
             pass
+    if job is not None:
+        extra.setdefault("elapsed_ms", elapsed(job))
     note("finish ok=%s %s" % (ok, message))
     reply = {"ok": ok, "message": message}
     reply.update(extra)
@@ -297,11 +271,11 @@ def finish(ok, message="", **extra):
 
 
 def step():
+    """One OnIdle. Everything that needs no answer from FL happens in the same
+    tick; only the Tools menu (it opens on the next tick) and the script's edit
+    report make it wait."""
     job = STATE["job"]
     now = time.time()
-    if script_step(job, now):
-        return
-    note("step " + job["step"])
     if job["step"] == "clone":
         name = next_free_name(job["bass_name"] + SUFFIX)  # "Bass Chords", "Bass Chords 2", ...
         job["left"] = True
@@ -313,23 +287,46 @@ def step():
         patterns.setPatternName(target, name)
         if target <= job["bass_pattern"]:
             job["bass_pattern"] += 1  # the clone went in before it
-        job.update(step="wipe", target=target, target_name=name)
-    elif job["step"] == "wipe":
-        wipe_others(job["bass_channel"], pattern_steps(job["target"]))
-        show_channel(job, job["bass_channel"], "pack")
-    elif job["step"] == "show":
-        ui.showWindow(midi.widPianoRoll)
-        focus_piano_roll()
-        job["step"] = job["then"]
-    elif job["step"] == "pack":
-        run_script(job, "packed")
-    elif job["step"] == "packed":
-        show_channel(job, job["channel"], "unpack")
-    elif job["step"] == "unpack":
-        run_script(job, "done")
-    elif job["step"] == "done":
-        finish(True, "", pattern=job["target"], pattern_name=job["target_name"],
-               channel=channels.getChannelName(job["channel"]))
+        job.update(target=target, target_name=name)
+        wipe_others(job["bass_channel"], pattern_steps(target))
+        show_channel(job["bass_channel"])
+        note("cloned into %r (%d ms)" % (name, elapsed(job)))
+        open_tools(job, "packed", now)
+    elif job["step"] == "pick":
+        if not ui.isInPopupMenu():
+            if now - job["since"] > MENU_WAIT:
+                finish(False, "FL did not open the piano roll's Tools menu. Click the bass piano roll, then press the key again.")
+            return
+        ui.up()  # from no selection, Up selects the last item: the R9 chords script
+        job.update(step="wait", since=now)  # FL may report the edit while Enter runs the script
+        ui.enter()
+        note("chords script started (%d ms)" % elapsed(job))
+    elif job["step"] == "wait":
+        changed = STATE["changed"]
+        if changed is None:
+            if now - job["since"] > 0.3 and not piano_roll_has_focus():
+                # The script showed a message (no bass notes here) instead of writing.
+                note("script showed a message")
+                finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
+                       no_bass=True)
+            elif now - job["since"] > SCRIPT_WAIT:
+                close_menu()
+                finish(False, "The R9 chords script did not run. Click the bass piano roll, then press the key again.")
+            return
+        if now - changed < SETTLE:
+            return
+        if not piano_roll_has_focus():
+            note("script showed a message")
+            finish(False, "No bass notes in this piano roll. Open the piano roll of your bass, then press the key again.",
+                   no_bass=True)
+            return
+        if job["after"] == "packed":
+            if job["channel"] != job["bass_channel"]:
+                show_channel(job["channel"])
+            open_tools(job, "done", now)
+        else:
+            finish(True, "", pattern=job["target"], pattern_name=job["target_name"],
+                   channel=channels.getChannelName(job["channel"]))
 
 
 # ---------------------------------------------------------------- FL callbacks

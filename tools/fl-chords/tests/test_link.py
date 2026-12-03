@@ -34,6 +34,7 @@ class FakeFL(object):
         self.markers = {}  # pattern -> markers, seen by every channel's piano roll
         self.roll_channel = 0  # the channel the piano roll shows
         self.roll_hidden = False
+        self.roll_reopened = 0
         self.sent = []
         self.clipboard = []
         self.menu_open = False
@@ -128,13 +129,15 @@ class FakeFL(object):
         def hide(wid):
             if wid == 3:
                 fl.roll_hidden = True
+                fl.roll_reopened += 1
 
         ui.showWindow = show
         ui.hideWindow = hide
         ui.setFocused = lambda wid: setattr(fl, "focused_form", wid) if fl.focused_form != -1 else None
         ui.getFocusedFormID = lambda: fl.focused_form
         ui.isInPopupMenu = lambda: fl.menu_open
-        ui.closeAllMenu = lambda: setattr(fl, "menu_open", False)
+        ui.closeAllMenu = lambda: None  # leaves the Tools menu open in FL 2026 (measured)
+        ui.escape = lambda: setattr(fl, "menu_open", False)
         ui.up = lambda: setattr(fl, "picked", "last")
 
         def enter():
@@ -240,6 +243,24 @@ class OneKey(unittest.TestCase):
         self.assertEqual((self.fl.current, self.fl.selected, self.fl.roll_channel), (1, 0, 0))  # back on the bass
         self.assertEqual(self.fl.menu_items, 2)
         self.assertFalse(self.fl.menu_open)
+
+    def test_a_press_is_quick_and_reports_how_long_it_took(self):
+        body = json.dumps({"menu_ok": True}).encode("ascii")
+        self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x12]) + body + bytes([0xF7])))
+        ticks = 0
+        while not replies(self.fl, 0x11) and ticks < 40:
+            self.link["OnIdle"]()
+            ticks += 1
+        reply = replies(self.fl, 0x11)[-1]
+        self.assertTrue(reply["ok"], reply)
+        self.assertLessEqual(ticks, 6)  # clone, pick, wait, pick, wait (+1)
+        self.assertIsInstance(reply["elapsed_ms"], int)
+
+    def test_one_instrument_needs_no_piano_roll_switching(self):
+        self.fl.channels = ["Bass"]
+        reply = self.press_key()
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(self.fl.roll_reopened, 1)  # only to make sure it shows the bass
 
     def test_settings_written_into_the_script_are_used(self):
         self.embed(options={"style": "R&B / Neo-Soul", "strict_key": True})
