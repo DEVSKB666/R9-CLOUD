@@ -7,7 +7,7 @@ import type { OptionInput } from "../../lib/chords/engine";
 /** What FL's "R9 Chords Link" MIDI script reported about this FL version. */
 export interface FlCapabilities {
   api?: number;
-  /** "cut-paste" = the current Link script; anything else = an older one still loaded. */
+  /** "menu" = the current Link script; anything else = an older one still loaded. */
   mode?: string;
   /** FL's channel names (for picking the chords instrument). */
   channels?: string[];
@@ -24,7 +24,8 @@ export interface LinkStatus {
   shortcutError: string | null;
   scriptInstalled: boolean;
   scriptUpToDate: boolean;
-  canPressKeys: boolean;
+  /** Another piano roll script sorts after R9's in FL's Scripts menu. */
+  menuProblem: string | null;
   chordChannel: string;
   newPattern: boolean;
 }
@@ -210,16 +211,6 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     if (isTauri()) await call("fl_link_pause_shortcut", { paused }).catch(() => {});
   }, []);
 
-  const allowKeys = useCallback(async () => {
-    try {
-      const allowed = await call<boolean>("fl_link_allow_keys");
-      if (!allowed) notify(t("Turn on R9-CLOUD in System Settings > Privacy & Security > Accessibility."));
-      void refresh();
-    } catch (e) {
-      notify(errorMessage(e), true);
-    }
-  }, [notify, refresh]);
-
   const setShortcut = useCallback(
     async (shortcut: string) => {
       try {
@@ -266,5 +257,5 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     }
   }, [describe, notify, refresh]);
 
-  return { status, busy, refresh, setShortcut, setChordChannel, setNewPattern, pauseShortcut, allowKeys, install, ping, run };
+  return { status, busy, refresh, setShortcut, setChordChannel, setNewPattern, pauseShortcut, install, ping, run };
 }

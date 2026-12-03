@@ -823,19 +823,14 @@
 }
 .link-how {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.link-how li {
-  display: flex;
   align-items: flex-start;
   gap: 8px;
   color: var(--fog);
   font-size: calc(13px * var(--font-scale));
   line-height: 1.6;
+}
+.link-how {
+  margin: 0;
 }
 .link-how svg {
   flex: none;

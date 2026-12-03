@@ -34,11 +34,11 @@ const LINK = {
   shortcutError: null,
   scriptInstalled: true,
   scriptUpToDate: true,
-  canPressKeys: true,
+  menuProblem: null,
   chordChannel: "",
   newPattern: true,
 };
-const CONNECTED = { ...LINK, fl: { api: 44, mode: "cut-paste", channels: ["Bass", "Kick", "Serum Pad"] }, seenAgo: 1 };
+const CONNECTED = { ...LINK, fl: { api: 44, mode: "menu", channels: ["Bass", "Kick", "Serum Pad"] }, seenAgo: 1 };
 const NOT_INSTALLED = { flFound: true, installed: false, upToDate: false, path: "/Docs/R9 Bass to Chords.pyscript" };
 
 function backend(overrides: Record<string, unknown> = {}) {
@@ -58,7 +58,6 @@ function backend(overrides: Record<string, unknown> = {}) {
     }),
     fl_link_pause_shortcut: null,
     fl_link_run: { ok: true, pattern: 2, pattern_name: "Bass Chords", channel: "Serum Pad", chords: ["Am", "F", "C", "G"] },
-    fl_link_allow_keys: true,
     fl_link_install: LINK,
     ...overrides,
   };
@@ -122,7 +121,8 @@ describe("Chords from bass page", () => {
   it("connects to FL Studio by itself and writes chords into the next pattern", async () => {
     render(<ChordsPage notify={notify} />);
     await screen.findByText(t("Connected to FL Studio"));
-    expect(screen.getByText(t("First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern."))).toBeTruthy();
+    expect(screen.getByText(t("In FL Studio, play your bass in its piano roll and press"), { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/Tools > Scripts/)).toBeNull(); // nothing to set up in FL
     await userEvent.click(screen.getByRole("button", { name: t("Write chords in FL now") }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("fl_link_run"));
     await waitFor(() => expect(notify.mock.calls.at(-1)?.[0]).toContain("Bass Chords"));

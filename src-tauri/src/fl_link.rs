@@ -1,20 +1,24 @@
-//! R9 Chords Link: one key in FL Studio writes chords from the bass pattern
-//! into the next pattern, on the chords instrument.
+//! R9 Chords Link: one key writes chords from the bass pattern in FL Studio
+//! into the next pattern, on the chords instrument. Nothing to set up in FL.
 //!
-//! FL Studio 2026 runs piano roll scripts and MIDI scripts in separate Pythons,
-//! and MIDI scripts cannot run piano roll scripts or edit notes. So the key:
-//!   1. tells FL's "R9 Chords Link" MIDI script to focus the piano roll (SysEx),
-//!   2. presses FL's own "Run last script again" (Cmd+Option+Y on macOS,
-//!      Ctrl+Alt+Y on Windows), which runs "R9 Chords to Next Pattern": it
-//!      writes the chords next to the bass with the settings this app saved in
-//!      ~/.r9cloud/fl-link/settings.json and drops a request file,
+//! FL Studio 2026 runs piano roll scripts and MIDI scripts in separate Pythons;
+//! MIDI scripts cannot edit notes or run piano roll scripts directly. So:
+//!   1. the shortcut sends RUN (SysEx) to FL's "R9 Chords Link" MIDI script,
+//!      with the chords instrument and pattern mode,
+//!   2. the Link script opens the piano roll's Tools menu and picks the last
+//!      script, "♫ R9 Chords to Next Pattern" (named to sort last; this app
+//!      checks that no other script sorts after it). That piano roll script
+//!      writes the chords next to the bass with the settings this app wrote
+//!      into it,
 //!   3. the Link script cuts those chords, pastes them into "<bass> Chords" on
 //!      the chords instrument, and replies here (SysEx).
-//! Pressing keys for the user needs macOS Accessibility permission (asked once).
+//!
+//! No key presses are simulated, so no macOS Accessibility permission.
 //!
 //! Ports: on macOS the app creates virtual MIDI ports named "R9 Chords"; FL picks
-//! the Link script for them by itself (its header names the device). Windows has
-//! no virtual ports built in: loopMIDI ports "R9 Chords" and "R9 Chords Reply".
+//! the Link script for them (its header names the device; `fl_devices` keeps
+//! FL's device entry enabled). Windows has no virtual ports built in: loopMIDI
+//! ports "R9 Chords" and "R9 Chords Reply".
 //!
 //! SysEx: F0 7D 'R' '9' <kind> <JSON, ASCII> F7 (0x7D = non-commercial ID).
 
@@ -35,14 +39,17 @@ pub const REPLY_PORT_NAME: &str = "R9 Chords Reply";
 pub const DEFAULT_SHORTCUT: &str = "Alt+K";
 const LINK_SCRIPT: &str = include_str!("../resources/device_R9ChordsLink.py");
 const QUICK_SCRIPT: &str = include_str!("../resources/r9-chords-next-pattern.pyscript");
-const QUICK_NAME: &str = "R9 Chords to Next Pattern.pyscript";
+/// Sorts after every script FL ships, so Up in the Tools menu selects it.
+const QUICK_NAME: &str = "\u{266b} R9 Chords to Next Pattern.pyscript";
+/// Earlier name, removed when installing.
+const OLD_QUICK_NAME: &str = "R9 Chords to Next Pattern.pyscript";
 const LINK_FOLDER: &str = "R9 Chords Link";
 const LINK_FILE: &str = "device_R9ChordsLink.py";
 
 pub const KIND_HELLO: u8 = 0x01;
 pub const KIND_HELLO_REPLY: u8 = 0x02;
 pub const KIND_RUN_REPLY: u8 = 0x11;
-pub const KIND_FOCUS: u8 = 0x12;
+pub const KIND_RUN: u8 = 0x12;
 pub const KIND_TRACE: u8 = 0x14;
 pub const KIND_TRACE_REPLY: u8 = 0x15;
 
@@ -120,8 +127,9 @@ pub struct LinkStatus {
     pub shortcut_error: Option<String>,
     pub script_installed: bool,
     pub script_up_to_date: bool,
-    /// macOS: the app may press FL's keys for the user (Accessibility).
-    pub can_press_keys: bool,
+    /// Why the Link script would not run the chords script (another script
+    /// sorts after it in FL's Scripts menu), if so.
+    pub menu_problem: Option<String>,
     pub chord_channel: String,
     pub new_pattern: bool,
 }
@@ -288,6 +296,7 @@ fn install_quick_script(app: &tauri::AppHandle, settings: &LinkSettings) -> Resu
     if !scripts.parent().is_some_and(|s| s.is_dir()) {
         return Ok(()); // FL Studio not set up on this computer
     }
+    let _ = std::fs::remove_file(scripts.join(OLD_QUICK_NAME));
     let path = scripts.join(QUICK_NAME);
     let text = quick_script_for(settings);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
@@ -310,6 +319,52 @@ fn write_bridge_settings(app: &tauri::AppHandle, settings: &LinkSettings) -> Res
     Ok(())
 }
 
+/// FL's own piano roll scripts folder.
+fn system_scripts_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let fl = crate::chords::fl_studio_path(app)?;
+    let base = if cfg!(target_os = "macos") { fl.join("Contents/Resources/FL") } else { fl.parent()?.to_path_buf() };
+    Some(base.join("System").join("Config").join("Piano roll scripts"))
+}
+
+fn script_names(dir: &std::path::Path, out: &mut Vec<String>, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && depth < 4 {
+            script_names(&path, out, depth + 1);
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pyscript")) {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                out.push(stem.to_string());
+            }
+        }
+    }
+}
+
+/// FL lists every script (all folders together) sorted by name, ignoring case.
+/// The Link script picks the last one, so nothing may sort after ours.
+pub fn scripts_after_ours(names: &[String]) -> Vec<String> {
+    let ours = QUICK_NAME.trim_end_matches(".pyscript").to_lowercase();
+    let mut after: Vec<String> = names.iter().filter(|n| n.to_lowercase() > ours).cloned().collect();
+    after.sort();
+    after.dedup();
+    after
+}
+
+fn menu_problem(app: &tauri::AppHandle) -> Option<String> {
+    let mut names = Vec::new();
+    if let Some(dir) = crate::chords::fl_scripts_dir(app) {
+        script_names(&dir, &mut names, 0);
+    }
+    if let Some(dir) = system_scripts_dir(app) {
+        script_names(&dir, &mut names, 0);
+    }
+    let after = scripts_after_ours(&names);
+    let first = after.first()?;
+    Some(format!(
+        "The piano roll script \"{first}\" comes after R9's in FL's Scripts menu. Rename it so its name does not start with a symbol, then press the key again."
+    ))
+}
+
 fn hardware_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     let documents = app.path().document_dir().ok()?;
     Some(documents.join("Image-Line").join("FL Studio").join("Settings").join("Hardware"))
@@ -330,7 +385,7 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
         shortcut_error: s.shortcut_error.clone(),
         script_installed: current.is_some(),
         script_up_to_date: current.as_deref() == Some(LINK_SCRIPT),
-        can_press_keys: keys::trusted(false),
+        menu_problem: menu_problem(app),
         chord_channel: settings.chord_channel,
         new_pattern: settings.new_pattern,
     }
@@ -391,6 +446,7 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
             auto_install(&app);
             crate::chords::auto_install_fl_script(&app);
         });
+        crate::fl_devices::watch();
     }
     if let Err(error) = ensure_ports(app) {
         tracing::info!(%error, "R9 Chords Link ports not open yet");
@@ -404,32 +460,32 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
     }
 }
 
-/// The one key: focus FL's piano roll, press FL's "Run last script again" and
-/// wait for the Link script's report.
+/// The one key: ask FL's Link script to run the chords script in the focused
+/// piano roll and move the chords, then wait for its report.
 async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) -> Result<Value> {
-    if !keys::trusted(false) {
-        keys::trusted(true); // shows the macOS permission prompt
-        bail!("Allow R9-CLOUD in System Settings > Privacy & Security > Accessibility, then press the key again.");
-    }
     let settings = load_settings(state);
-    write_bridge_settings(app, &settings)?;
-    let before = reply_count();
-    // Scripts in FL may not read files: the choices travel with the key press.
-    let _ = send(
-        app,
-        KIND_FOCUS,
-        &json!({"chord_channel": settings.chord_channel, "new_pattern": settings.new_pattern}),
-    );
+    write_bridge_settings(app, &settings)?; // the chords script carries the settings
+    let problem = menu_problem(app);
     if bring_fl_forward {
         if let Some(path) = crate::chords::fl_studio_path(app) {
             if cfg!(target_os = "macos") {
                 let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
+                tokio::time::sleep(Duration::from_millis(400)).await;
             }
         }
     }
-    tokio::time::sleep(Duration::from_millis(if bring_fl_forward { 450 } else { 120 })).await;
-    keys::press_rerun()?;
-    if let Some(reply) = wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(8)).await {
+    let before = reply_count();
+    send(
+        app,
+        KIND_RUN,
+        &json!({
+            "chord_channel": settings.chord_channel,
+            "new_pattern": settings.new_pattern,
+            "menu_ok": problem.is_none(),
+            "menu_problem": problem,
+        }),
+    )?;
+    if let Some(reply) = wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(14)).await {
         return Ok(reply);
     }
     // Ask the Link script what it saw, to say which step failed.
@@ -442,22 +498,22 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
 
 /// Why no chords arrived, from the Link script's trace (None: it did not answer).
 pub fn explain_timeout(trace: Option<&Value>) -> String {
-    let rerun = if cfg!(target_os = "macos") { "Cmd+Option+Y" } else { "Ctrl+Alt+Y" };
     let Some(trace) = trace else {
-        return "FL Studio did not answer: it is still running the old R9 Chords Link script. Quit FL Studio completely and open it again, then press the key.".into();
+        return "FL Studio did not answer. Quit FL Studio completely and open it again (R9-CLOUD set it up), then press the key.".into();
     };
+    if trace["mode"] != "menu" {
+        return "FL Studio still runs the previous R9 Chords Link script. Quit FL Studio completely and open it again, then press the key.".into();
+    }
     let lines: Vec<&str> = trace["trace"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let has = |word: &str| lines.iter().any(|l| l.contains(word));
     let reason = if !has("key press from R9-CLOUD") {
-        "FL Studio did not get the key press signal. Quit FL Studio completely and open it again.".to_string()
+        "FL Studio did not get the key press. Quit FL Studio completely and open it again.".to_string()
+    } else if !has("tools menu") {
+        "FL Studio was busy. Press the key again.".to_string()
     } else if !has("FL changed") {
-        format!(
-            "R9 pressed {rerun} (FL's Run last script again) but FL repeated another script (if a different script's window opened, close it). FL remembers only the last script it ran: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern once (again after you use any other script), then press the key."
-        )
-    } else if !has("start:") {
-        "The chords were written in the bass piano roll but FL did not report them as a pattern change, so they were not moved.".to_string()
+        "The chords script did not run in the piano roll. Click the bass piano roll, then press the key again.".to_string()
     } else {
-        "The chords started moving but did not finish.".to_string()
+        "The chords were written but not moved to the next pattern.".to_string()
     };
     if lines.is_empty() {
         reason
@@ -465,7 +521,6 @@ pub fn explain_timeout(trace: Option<&Value>) -> String {
         format!("{reason} Details: {}", lines.join(" | "))
     }
 }
-
 
 /// Called by the global shortcut.
 pub fn on_shortcut(app: &tauri::AppHandle) {
@@ -511,12 +566,6 @@ pub fn fl_link_pause_shortcut(app: tauri::AppHandle, state: tauri::State<'_, Sta
     }
 }
 
-/// Ask macOS for the Accessibility permission (shows the system prompt once).
-#[tauri::command]
-pub fn fl_link_allow_keys() -> bool {
-    keys::trusted(true)
-}
-
 #[tauri::command]
 pub fn chords_link_settings(state: tauri::State<'_, State>) -> LinkSettings {
     load_settings(&state)
@@ -542,100 +591,6 @@ pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, Stat
     .await
 }
 
-/// Pressing FL Studio's "Run last script again" for the user.
-#[cfg(target_os = "macos")]
-mod keys {
-    use core_foundation::{base::TCFType, boolean::CFBoolean, dictionary::CFDictionary, string::CFString};
-    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
-    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef) -> bool;
-    }
-
-    /// Whether macOS lets this app send key presses (prompt: show the system dialog).
-    pub fn trusted(prompt: bool) -> bool {
-        let key = CFString::new("AXTrustedCheckOptionPrompt");
-        let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::from(prompt).as_CFType())]);
-        unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) }
-    }
-
-    /// FL's "Run last script again" is stored as Ctrl+Alt+Y; FL on macOS reads
-    /// it as Command+Option+Y (Control+Option+Y opens the Flip tool instead).
-    /// The modifiers are pressed as real keys: FL checks the keyboard state.
-    pub fn press_rerun() -> anyhow::Result<()> {
-        const KEY_Y: u16 = 16; // kVK_ANSI_Y
-        const KEY_COMMAND: u16 = 55;
-        const KEY_OPTION: u16 = 58;
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-            .map_err(|_| anyhow::anyhow!("Could not create a keyboard event source"))?;
-        let command = CGEventFlags::CGEventFlagCommand;
-        let both = command | CGEventFlags::CGEventFlagAlternate;
-        let post = |key: u16, down: bool, flags: CGEventFlags| -> anyhow::Result<()> {
-            let event = CGEvent::new_keyboard_event(source.clone(), key, down)
-                .map_err(|_| anyhow::anyhow!("Could not create a key press"))?;
-            event.set_flags(flags);
-            event.post(CGEventTapLocation::HID);
-            std::thread::sleep(std::time::Duration::from_millis(12));
-            Ok(())
-        };
-        post(KEY_COMMAND, true, command)?;
-        post(KEY_OPTION, true, both)?;
-        post(KEY_Y, true, both)?;
-        post(KEY_Y, false, both)?;
-        post(KEY_OPTION, false, command)?;
-        post(KEY_COMMAND, false, CGEventFlags::CGEventFlagNull)?;
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod keys {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_MENU,
-    };
-
-    pub fn trusted(_prompt: bool) -> bool {
-        true
-    }
-
-    fn key(vk: u16, up: bool) -> INPUT {
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 },
-            },
-        }
-    }
-
-    /// FL Studio's "Run last script again": Ctrl+Alt+Y.
-    pub fn press_rerun() -> anyhow::Result<()> {
-        let y = b'Y' as u16;
-        let inputs = [
-            key(VK_CONTROL, false),
-            key(VK_MENU, false),
-            key(y, false),
-            key(y, true),
-            key(VK_MENU, true),
-            key(VK_CONTROL, true),
-        ];
-        let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
-        anyhow::ensure!(sent as usize == inputs.len(), "Windows did not accept the key presses");
-        Ok(())
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod keys {
-    pub fn trusted(_prompt: bool) -> bool {
-        false
-    }
-    pub fn press_rerun() -> anyhow::Result<()> {
-        anyhow::bail!("Not supported on this system")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,11 +598,11 @@ mod tests {
     #[test]
     fn sysex_round_trip_keeps_every_byte_below_0x80() {
         let payload = json!({"style": "R&B / Neo-Soul", "name": "เบส Pattern", "spice": 0.25});
-        let message = encode(KIND_FOCUS, &payload);
-        assert_eq!(&message[..5], &[0xF0, 0x7D, b'R', b'9', KIND_FOCUS]);
+        let message = encode(KIND_RUN, &payload);
+        assert_eq!(&message[..5], &[0xF0, 0x7D, b'R', b'9', KIND_RUN]);
         assert_eq!(*message.last().unwrap(), 0xF7);
         assert!(message[1..message.len() - 1].iter().all(|b| *b < 0x80));
-        assert_eq!(decode(&message), Some((KIND_FOCUS, payload)));
+        assert_eq!(decode(&message), Some((KIND_RUN, payload)));
     }
 
     #[test]
@@ -684,14 +639,25 @@ mod tests {
 
     #[test]
     fn timeouts_say_which_step_failed() {
-        assert!(explain_timeout(None).contains("old R9 Chords Link"));
-        let only_key = json!({"trace": ["1.00 key press from R9-CLOUD {}"]});
+        assert!(explain_timeout(None).contains("did not answer"));
+        assert!(explain_timeout(Some(&json!({"mode": "cut-paste", "trace": []}))).contains("previous"));
+        let only_key = json!({"mode": "menu", "trace": ["1.00 key press from R9-CLOUD {}", "1.10 tools menu"]});
         let text = explain_timeout(Some(&only_key));
-        assert!(text.contains("repeated another script") && text.contains("Details: 1.00 key press"), "{text}");
-        let changed = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=4"]});
-        assert!(explain_timeout(Some(&changed)).contains("did not report them as a pattern change"));
-        let started = json!({"trace": ["1 key press from R9-CLOUD {}", "2 FL changed flags=1024", "3 start: pattern 'Bass'"]});
-        assert!(explain_timeout(Some(&started)).contains("did not finish"));
+        assert!(text.contains("did not run") && text.contains("Details: 1.00 key press"), "{text}");
+        let changed = json!({"mode": "menu", "trace": ["1 key press from R9-CLOUD {}", "2 tools menu", "3 FL changed flags=131328"]});
+        assert!(explain_timeout(Some(&changed)).contains("not moved"));
+    }
+
+    #[test]
+    fn only_scripts_named_after_ours_block_the_menu() {
+        let names: Vec<String> = ["Arpeggiator", "Select by velocity and more", "zz mine", "~ tilde", "R9 Bass to Chords", "\u{266b} R9 Chords to Next Pattern"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(scripts_after_ours(&names).is_empty(), "{:?}", scripts_after_ours(&names));
+        let mut with_emoji = names.clone();
+        with_emoji.push("\u{2728} sparkle".into());
+        assert_eq!(scripts_after_ours(&with_emoji), vec!["\u{2728} sparkle".to_string()]);
     }
 
     #[test]

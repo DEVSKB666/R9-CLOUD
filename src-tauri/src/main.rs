@@ -13,6 +13,7 @@ mod playback_issue;
 mod presets;
 mod remote;
 mod chords;
+mod fl_devices;
 mod fl_link;
 mod stems;
 use samplevault_library::{
@@ -735,7 +736,6 @@ fn main() {
             fl_link::chords_link_settings,
             fl_link::chords_save_link_settings,
             fl_link::fl_link_install,
-            fl_link::fl_link_allow_keys,
             fl_link::fl_link_pause_shortcut,
             stems::stem_player_load,
             stems::stem_player_control,

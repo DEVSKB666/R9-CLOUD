@@ -1,12 +1,10 @@
 import { useEffect, useState } from "react";
 import { GlassSwitch } from "../../components/glassyui/glass-switch";
-import { AlertTriangle, Cable, Check, Download, Keyboard, LoaderCircle, MousePointerClick, Piano, RefreshCw, ShieldCheck, Wand2 } from "lucide-react";
+import { AlertTriangle, Cable, Check, Download, Keyboard, LoaderCircle, Piano, RefreshCw, Wand2 } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { acceleratorFromEvent, clashesWithFl, shortcutLabel, type LinkStatus } from "./useFlLink";
 
 const MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
-/** FL Studio's own "Run last script again". */
-const FL_RERUN = MAC ? "⌘ ⌥ Y" : "Ctrl Alt Y";
 
 interface Props {
   status: LinkStatus | null;
@@ -16,7 +14,6 @@ interface Props {
   onInstall: () => void;
   onShortcut: (accelerator: string) => void;
   onChordChannel: (name: string) => void;
-  onAllowKeys: () => void;
   onNewPattern: (on: boolean) => void;
   onPauseShortcut: (paused: boolean) => void;
 }
@@ -73,10 +70,10 @@ function ShortcutRecorder({ value, onChange, onPause }: { value: string; onChang
   );
 }
 
-export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, onChordChannel, onAllowKeys, onNewPattern, onPauseShortcut }: Props) {
+export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, onChordChannel, onNewPattern, onPauseShortcut }: Props) {
   const state = connection(status);
   const connected = state.tone === "ok";
-  const oldScript = connected && status?.fl?.mode !== "cut-paste";
+  const oldScript = connected && status?.fl?.mode !== "menu";
   const channels = (status?.fl?.channels ?? []).filter((name) => name.trim());
   const picked = status?.chordChannel ?? "";
   const last = status?.lastRun;
@@ -97,20 +94,12 @@ export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, o
         </span>
       </header>
 
-      <ol className="link-how">
-        <li>
-          <MousePointerClick size={15} aria-hidden="true" />
-          <span>
-            {t("First time only: in the bass piano roll choose Tools > Scripts > R9 Chords to Next Pattern.")}
-          </span>
-        </li>
-        <li>
-          <Keyboard size={15} aria-hidden="true" />
-          <span>
-            {t("After that, play your bass and press")} <kbd>{shortcut || t("No shortcut")}</kbd> {t("(or FL's own")} <kbd>{FL_RERUN}</kbd>{t(").")}
-          </span>
-        </li>
-      </ol>
+      <p className="link-how">
+        <Keyboard size={15} aria-hidden="true" />
+        <span>
+          {t("In FL Studio, play your bass in its piano roll and press")} <kbd>{shortcut || t("No shortcut")}</kbd>{t(". The chords go into a new pattern.")}
+        </span>
+      </p>
 
       <div className="link-grid">
         <label className="link-field">
@@ -147,15 +136,10 @@ export function LinkCard({ status, busy, onRun, onPing, onInstall, onShortcut, o
           {busy ? <LoaderCircle size={16} className="spin" /> : <Wand2 size={16} />}
           {t("Write chords in FL now")}
         </button>
-        {MAC && status && !status.canPressKeys && (
-          <button className="button secondary" onClick={onAllowKeys}>
-            <ShieldCheck size={15} />
-            {t("Allow R9 to press the key in FL")}
-          </button>
-        )}
       </div>
 
       {oldScript && <p className="link-warn"><AlertTriangle size={14} />{t("FL Studio still runs the previous Link script. Restart FL Studio once to load the new one.")}</p>}
+      {status?.menuProblem && <p className="link-warn"><AlertTriangle size={14} />{status.menuProblem}</p>}
       {status?.shortcutError && <p className="link-warn"><AlertTriangle size={14} />{t("This shortcut is taken by another app")}: {status.shortcutError}</p>}
       {status?.shortcut && clashesWithFl(status.shortcut) && <p className="link-warn"><AlertTriangle size={14} />{t("FL Studio uses this shortcut too. Pick another one.")}</p>}
       {last && (

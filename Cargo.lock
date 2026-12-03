@@ -5240,8 +5240,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
- "core-foundation 0.10.1",
- "core-graphics 0.24.0",
  "cpal",
  "crossbeam-queue",
  "drag",
@@ -5271,7 +5269,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "windows-sys 0.52.0",
  "zip 2.6.1",
 ]
 

@@ -65,7 +65,6 @@ fn main() {
             "chords_link_settings",
             "chords_save_link_settings",
             "fl_link_install",
-            "fl_link_allow_keys",
             "fl_link_pause_shortcut",
             "stem_player_load",
             "stem_player_control",
