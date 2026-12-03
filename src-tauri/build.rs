@@ -47,6 +47,7 @@ fn main() {
             "chord_ai_open",
             "chord_ai_save",
             "chord_ai_delete",
+            "chord_ai_rekey",
             "chord_ai_play",
             "stems_status",
             "stems_job",

@@ -6,7 +6,7 @@ use crate::stems::assets::{self as stem_assets, Asset};
 use crate::{err, Response, State};
 use anyhow::{ensure, Context, Result};
 use samplevault_library::{
-    chord_ai::{Models, Transcript, MODEL_FILES},
+    chord_ai::{self as ai, Key, Models, Transcript, MODEL_FILES},
     stems_torch::library_file_name,
 };
 use serde::{Deserialize, Serialize};
@@ -195,7 +195,13 @@ fn read_chart(path: &Path) -> Result<Chart> {
     let mut chart: Chart =
         serde_json::from_slice(&std::fs::read(path)?).context("This chord chart is damaged")?;
     chart.file = path.to_string_lossy().into_owned();
+    chart.transcript.fill_in();
     Ok(chart)
+}
+
+/// The chord model's probabilities for a chart, next to it.
+fn probs_path(chart: &Path) -> PathBuf {
+    chart.with_extension("probs")
 }
 
 fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cancel: &AtomicBool) -> Result<Chart> {
@@ -204,7 +210,7 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
         emit(app, json!({"jobId": id, "stage": stage, "done": done, "total": total, "title": title}));
     };
     send("decoding", 0, 1);
-    let mono = samplevault_library::chord_ai::load_mono(source)?;
+    let mono = ai::load_mono(source)?;
     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
     send("loading", 0, 1);
     let mut guard = models().lock().unwrap_or_else(|e| e.into_inner());
@@ -212,7 +218,7 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
         *guard = Some(Models::load(&stem_assets::runtime_dir(state), &model_dir(state), true)?);
     }
     let m = guard.as_mut().expect("models loaded");
-    let transcript = samplevault_library::chord_ai::transcribe(
+    let analysis = ai::transcribe(
         &mono,
         &mut m.chords,
         &mut m.beats,
@@ -221,10 +227,13 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
         &mut |stage, done, total| send(stage, done, total),
         cancel,
     )?;
+    let width: usize = m.info.heads.iter().sum();
     drop(guard);
     let root = charts_root(state);
     std::fs::create_dir_all(&root)?;
     let path = unique_file(&root, &file_label(&title));
+    ai::write_probs(&probs_path(&path), &analysis.probs, width)?;
+    let transcript = analysis.transcript;
     let chart = Chart {
         title,
         source: source.to_string_lossy().into_owned(),
@@ -376,9 +385,30 @@ pub async fn chord_ai_save(
     .await
 }
 
+/// Decode the chart's chords again, held to another key, from the saved
+/// probabilities (no listening again). Edits to chords are replaced.
+#[tauri::command]
+pub async fn chord_ai_rekey(state: tauri::State<'_, State>, file: String, key: Key) -> Response<Chart> {
+    let path = guard(&state, Path::new(&file)).map_err(err)?;
+    let models = model_dir(&state);
+    crate::blocking(move || {
+        let (info, vocab) = ai::load_vocab(&models)?;
+        let probs = ai::read_probs(&probs_path(&path), info.heads.iter().sum())?;
+        let mut chart = read_chart(&path)?;
+        let (chords, key) = ai::decode_song(&probs, &info.heads, &vocab, Some(key));
+        chart.transcript.chords = chords;
+        chart.transcript.key = key;
+        chart.edited = false;
+        std::fs::write(&path, serde_json::to_vec_pretty(&chart)?)?;
+        read_chart(&path)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chord_ai_delete(state: tauri::State<'_, State>, file: String) -> Response<()> {
     let path = guard(&state, Path::new(&file)).map_err(err)?;
+    let _ = std::fs::remove_file(probs_path(&path));
     std::fs::remove_file(path).map_err(err)
 }
 

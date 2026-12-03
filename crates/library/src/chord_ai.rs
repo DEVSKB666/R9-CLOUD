@@ -56,7 +56,24 @@ pub fn parse_vocab(json: &str) -> Result<Vec<VocabEntry>> {
         .collect())
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Another chord a span could be (the model's free choice, or a choice in
+/// the key).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Guess {
+    pub label: String,
+    pub root: Option<u8>,
+    pub quality: Option<String>,
+    pub bass: Option<u8>,
+}
+
+impl Guess {
+    fn of(label: &str) -> Self {
+        let (root, quality, bass) = parse_label(label);
+        Self { label: label.to_string(), root, quality, bass }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChordSpan {
     pub start: f64,
     pub end: f64,
@@ -68,6 +85,42 @@ pub struct ChordSpan {
     pub quality: Option<String>,
     /// Pitch class of the bass note when it is not the root.
     pub bass: Option<u8>,
+    /// Share of the span where the model, free of the key, hears this same
+    /// chord (0..1). Missing on charts from before the key lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+    /// What the model hears most in the span when free of the key, when that
+    /// is another chord.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<Guess>,
+    /// The next likeliest chords in the key, likeliest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Guess>,
+}
+
+/// The song's constant tempo grid: beat `k` sounds at `offset + k * 60 / bpm`
+/// seconds, and a bar starts on every beat where `k % per_bar == 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grid {
+    pub bpm: f64,
+    /// A downbeat, in `[0, one bar)` seconds.
+    pub offset: f64,
+    pub per_bar: u32,
+    /// Most beats sit on the grid. When false the song's tempo moves (a live
+    /// band, a tempo change) and the chart follows the detected beats.
+    #[serde(default = "yes")]
+    pub steady: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub tonic: u8,
+    pub minor: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -77,6 +130,33 @@ pub struct Transcript {
     pub beats: Vec<f64>,
     pub downbeats: Vec<f64>,
     pub chords: Vec<ChordSpan>,
+    #[serde(default)]
+    pub grid: Option<Grid>,
+    #[serde(default)]
+    pub key: Option<Key>,
+}
+
+impl Transcript {
+    /// Charts saved before the grid and key existed get them from their
+    /// beats and chords.
+    pub fn fill_in(&mut self) {
+        if self.grid.is_none() {
+            self.grid = Some(fit_grid(&self.beats, &self.downbeats));
+        }
+        if let Some(grid) = self.grid {
+            self.bpm = grid.bpm;
+        }
+        if self.key.is_none() {
+            self.key = song_key(&self.chords);
+        }
+    }
+}
+
+/// A transcript and the chord model's probabilities it was decoded from
+/// (frames x heads), kept so the chords can be decoded again in another key.
+pub struct Analysis {
+    pub transcript: Transcript,
+    pub probs: Vec<f32>,
 }
 
 /// `progress(stage, done, total)`; stages are "chords" and "beats".
@@ -88,22 +168,71 @@ pub fn transcribe(
     vocab: &[VocabEntry],
     progress: &mut dyn FnMut(&'static str, usize, usize),
     cancel: &AtomicBool,
-) -> Result<Transcript> {
+) -> Result<Analysis> {
     ensure!(info.sample_rate == SAMPLE_RATE, "The chord models expect 22.05 kHz audio");
     ensure!(mono.len() >= SAMPLE_RATE as usize, "The song is shorter than a second");
     let probs = chord_probs(mono, chords, info, progress, cancel)?;
     let logits = beat_logits(mono, beats, info, progress, cancel)?;
     let beat_times = peaks(&logits.iter().map(|f| f[0]).collect::<Vec<_>>());
     let downbeats = snap(&peaks(&logits.iter().map(|f| f[1]).collect::<Vec<_>>()), &beat_times);
-    let width: usize = info.heads.iter().sum();
-    let chords = decode(&probs, width, &info.heads, vocab);
-    Ok(Transcript {
+    let grid = fit_grid(&beat_times, &downbeats);
+    let (chords, key) = decode_song(&probs, &info.heads, vocab, None);
+    let transcript = Transcript {
         duration: mono.len() as f64 / SAMPLE_RATE as f64,
-        bpm: bpm(&beat_times),
+        bpm: grid.bpm,
         beats: beat_times,
         downbeats,
         chords,
-    })
+        grid: Some(grid),
+        key,
+    };
+    Ok(Analysis { transcript, probs })
+}
+
+/// The chords in a key (the song's own when `key` is None): the model's free
+/// decode finds the key, a decode that may only choose chords in that key
+/// gives the chart, and each chord is scored against the free decode.
+pub fn decode_song(probs: &[f32], heads: &[usize; 6], vocab: &[VocabEntry], key: Option<Key>) -> (Vec<ChordSpan>, Option<Key>) {
+    let width: usize = heads.iter().sum();
+    let frames = probs.len() / width;
+    if frames == 0 || vocab.is_empty() {
+        return (Vec::new(), key);
+    }
+    let obs = observations(probs, width, heads, vocab);
+    let m = vocab.len();
+    let free = viterbi(&obs, m, None);
+    let free_spans = spans(&free, vocab);
+    let Some(key) = key.or_else(|| song_key(&free_spans)) else {
+        return (free_spans, None);
+    };
+    let allowed: Vec<bool> = vocab.iter().enumerate().map(|(j, v)| j == 0 || in_key(&v.name, key)).collect();
+    let locked = viterbi(&obs, m, Some(&allowed));
+    let mut out = spans(&locked, vocab);
+    let frame = |seconds: f64| ((seconds * SAMPLE_RATE as f64 / HOP as f64).round() as usize).min(frames);
+    for span in out.iter_mut() {
+        let (a, b) = (frame(span.start), frame(span.end));
+        if b <= a {
+            continue;
+        }
+        let chosen = locked[a];
+        let mut counts = vec![0usize; m];
+        let mut mean = vec![0.0f64; m];
+        for t in a..b {
+            counts[free[t]] += 1;
+            for j in 0..m {
+                mean[j] += obs[t * m + j] as f64;
+            }
+        }
+        span.confidence = Some(counts[chosen] as f32 / (b - a) as f32);
+        let heard = argmax(&counts.iter().map(|&c| c as f64).collect::<Vec<_>>());
+        if heard != chosen {
+            span.heard = Some(Guess::of(&vocab[heard].name));
+        }
+        let mut ranked: Vec<usize> = (1..m).filter(|&j| allowed[j] && j != chosen).collect();
+        ranked.sort_by(|&x, &y| mean[y].total_cmp(&mean[x]));
+        span.options = ranked.into_iter().take(3).map(|j| Guess::of(&vocab[j].name)).collect();
+    }
+    (out, Some(key))
 }
 
 /// The two exported models, their info and the chord vocabulary, loaded from
@@ -117,16 +246,44 @@ pub struct Models {
 
 pub const MODEL_FILES: [&str; 5] = ["chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json", "NOTICE.txt"];
 
+/// The model info and chord vocabulary, without the networks (enough to
+/// decode saved probabilities again).
+pub fn load_vocab(model_dir: &std::path::Path) -> Result<(ModelInfo, Vec<VocabEntry>)> {
+    let info: ModelInfo = serde_json::from_slice(
+        &std::fs::read(model_dir.join("info.json")).context("Cannot read the chord model info")?,
+    )
+    .context("Bad chord model info")?;
+    let vocab = parse_vocab(
+        &std::fs::read_to_string(model_dir.join("chord_list.json")).context("Cannot read the chord list")?,
+    )?;
+    Ok((info, vocab))
+}
+
+const PROBS_MAGIC: &[u8; 4] = b"R9P1";
+
+/// Saved probabilities: `R9P1`, the row width (u32 LE), then f32 LE values.
+pub fn write_probs(path: &std::path::Path, probs: &[f32], width: usize) -> Result<()> {
+    let mut bytes = Vec::with_capacity(8 + probs.len() * 4);
+    bytes.extend_from_slice(PROBS_MAGIC);
+    bytes.extend_from_slice(&(width as u32).to_le_bytes());
+    for p in probs {
+        bytes.extend_from_slice(&p.to_le_bytes());
+    }
+    std::fs::write(path, bytes).context("Cannot save the chord probabilities")
+}
+
+pub fn read_probs(path: &std::path::Path, width: usize) -> Result<Vec<f32>> {
+    let bytes = std::fs::read(path).context("This chart has no saved chord probabilities; listen to the song again")?;
+    ensure!(bytes.len() >= 8 && &bytes[..4] == PROBS_MAGIC, "The saved chord probabilities are damaged");
+    ensure!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize == width, "The chord model changed; listen to the song again");
+    ensure!((bytes.len() - 8) % (4 * width) == 0, "The saved chord probabilities are damaged");
+    Ok(bytes[8..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+}
+
 impl Models {
     pub fn load(runtime_dir: &std::path::Path, model_dir: &std::path::Path, use_gpu: bool) -> Result<Self> {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        let info: ModelInfo = serde_json::from_slice(
-            &std::fs::read(model_dir.join("info.json")).context("Cannot read the chord model info")?,
-        )
-        .context("Bad chord model info")?;
-        let vocab = parse_vocab(
-            &std::fs::read_to_string(model_dir.join("chord_list.json")).context("Cannot read the chord list")?,
-        )?;
+        let (info, vocab) = load_vocab(model_dir)?;
         let load = |name: &str| {
             crate::stems_torch::TorchModel::load(runtime_dir, &model_dir.join(name), threads, use_gpu)
         };
@@ -139,7 +296,7 @@ impl Models {
         path: &std::path::Path,
         progress: &mut dyn FnMut(&'static str, usize, usize),
         cancel: &AtomicBool,
-    ) -> Result<Transcript> {
+    ) -> Result<Analysis> {
         let mono = load_mono(path)?;
         transcribe(&mono, &mut self.chords, &mut self.beats, &self.info, &self.vocab, progress, cancel)
     }
@@ -311,41 +468,121 @@ fn snap(downbeats: &[f64], beats: &[f64]) -> Vec<f64> {
     out
 }
 
-fn bpm(beats: &[f64]) -> f64 {
-    let mut gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
+/// A constant tempo through the detected beats. Each beat gets its number
+/// from the gap to the one before (so a breakdown without beats still counts
+/// its beats), a least-squares line through (number, time) gives the tempo,
+/// beats more than 60 ms off the line are dropped and the line fitted again.
+/// A tempo within 0.15 BPM of a whole number is taken as that number, as songs
+/// are made at whole tempos. The downbeats vote for where bars start.
+pub fn fit_grid(beats: &[f64], downbeats: &[f64]) -> Grid {
+    let fallback = Grid { bpm: 120.0, offset: 0.0, per_bar: 4, steady: false };
+    if beats.len() < 4 {
+        return fallback;
+    }
+    let mut gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.05).collect();
     if gaps.is_empty() {
-        return 0.0;
+        return fallback;
     }
     gaps.sort_by(f64::total_cmp);
-    60.0 / gaps[gaps.len() / 2]
+    // The beat model times beats to 20 ms: average the gaps near the median.
+    let median = gaps[gaps.len() / 2];
+    let near: Vec<f64> = gaps.iter().copied().filter(|g| (g - median).abs() <= 0.15 * median).collect();
+    let rough = near.iter().sum::<f64>() / near.len() as f64;
+    // Number the beats from gap to gap; a beat too close to the last one is
+    // a false beat and is left out.
+    let mut points: Vec<(f64, f64)> = vec![(0.0, beats[0])];
+    for &t in &beats[1..] {
+        let (k, last) = points[points.len() - 1];
+        let steps = ((t - last) / rough).round();
+        if steps >= 1.0 {
+            points.push((k + steps, t));
+        }
+    }
+    let (mut a, mut b) = line(&points);
+    for _ in 0..3 {
+        // Number every beat against the line, drop the ones far off it.
+        points = beats
+            .iter()
+            .map(|&t| (((t - a) / b).round(), t))
+            .filter(|&(k, t)| (a + b * k - t).abs() <= 0.06)
+            .collect();
+        if points.len() < 4 {
+            break;
+        }
+        (a, b) = line(&points);
+    }
+    let on_grid = beats.iter().filter(|&&t| (a + b * ((t - a) / b).round() - t).abs() <= 0.06).count();
+    let steady = on_grid as f64 >= 0.8 * beats.len() as f64;
+    let mut bpm = 60.0 / b;
+    if !steady {
+        bpm = 60.0 / rough;
+    }
+    if (bpm - bpm.round()).abs() <= 0.15 {
+        bpm = bpm.round();
+        b = 60.0 / bpm;
+        a = points.iter().map(|&(k, t)| t - b * k).sum::<f64>() / points.len() as f64;
+    }
+    // Downbeats: the beats per bar and the phase most of them agree with.
+    let numbered: Vec<i64> = downbeats.iter().map(|&d| ((d - a) / b).round() as i64).collect();
+    let mut bar_gaps: Vec<i64> = numbered.windows(2).map(|w| w[1] - w[0]).filter(|g| (2..=6).contains(g)).collect();
+    bar_gaps.sort();
+    let per_bar: i64 = if bar_gaps.get(bar_gaps.len() / 2) == Some(&3) { 3 } else { 4 };
+    let mut votes = vec![0usize; per_bar as usize];
+    for k in &numbered {
+        votes[k.rem_euclid(per_bar) as usize] += 1;
+    }
+    let phase = argmax(&votes.iter().map(|&v| v as f64).collect::<Vec<_>>()) as f64;
+    let bar = b * per_bar as f64;
+    let offset = (a + b * phase).rem_euclid(bar);
+    Grid { bpm, offset, per_bar: per_bar as u32, steady }
 }
 
-/// lv-chordia XHMMDecoder.decode: Viterbi over the vocabulary, a fixed
-/// penalty for changing chord, starting from no chord.
-fn decode(probs: &[f32], width: usize, heads: &[usize; 6], vocab: &[VocabEntry]) -> Vec<ChordSpan> {
+/// Least squares `t = a + b k` over (k, t).
+fn line(points: &[(f64, f64)]) -> (f64, f64) {
+    let n = points.len() as f64;
+    let mk = points.iter().map(|p| p.0).sum::<f64>() / n;
+    let mt = points.iter().map(|p| p.1).sum::<f64>() / n;
+    let sxx: f64 = points.iter().map(|p| (p.0 - mk) * (p.0 - mk)).sum();
+    let sxy: f64 = points.iter().map(|p| (p.0 - mk) * (p.1 - mt)).sum();
+    let b = if sxx > 0.0 { sxy / sxx } else { 0.5 };
+    (mt - b * mk, b)
+}
+
+/// Log probability of every vocabulary chord in every frame (frames x m).
+fn observations(probs: &[f32], width: usize, heads: &[usize; 6], vocab: &[VocabEntry]) -> Vec<f32> {
     let frames = probs.len() / width;
-    if frames == 0 || vocab.is_empty() {
-        return Vec::new();
-    }
     let mut offsets = [0usize; 6];
     for i in 1..6 {
         offsets[i] = offsets[i - 1] + heads[i - 1];
     }
-    let observe = |t: usize, v: &VocabEntry| -> f64 {
-        let row = &probs[t * width..(t + 1) * width];
-        let mut lp = (row[offsets[0] + v.triad] as f64).ln();
-        if v.bass >= 0 {
-            lp += (row[offsets[1] + v.bass as usize] as f64).ln();
-        }
-        for (k, &e) in v.ext.iter().enumerate() {
-            if e >= 0 {
-                lp += (row[offsets[2 + k] + e as usize] as f64).ln();
-            }
-        }
-        lp
-    };
     let m = vocab.len();
-    let mut score: Vec<f64> = (0..m).map(|j| if j == 0 { observe(0, &vocab[0]) } else { f64::NEG_INFINITY }).collect();
+    let mut out = vec![0.0f32; frames * m];
+    for t in 0..frames {
+        let row = &probs[t * width..(t + 1) * width];
+        for (j, v) in vocab.iter().enumerate() {
+            let mut lp = (row[offsets[0] + v.triad] as f64).ln();
+            if v.bass >= 0 {
+                lp += (row[offsets[1] + v.bass as usize] as f64).ln();
+            }
+            for (k, &e) in v.ext.iter().enumerate() {
+                if e >= 0 {
+                    lp += (row[offsets[2 + k] + e as usize] as f64).ln();
+                }
+            }
+            out[t * m + j] = lp as f32;
+        }
+    }
+    out
+}
+
+/// lv-chordia XHMMDecoder.decode: Viterbi over the vocabulary, a fixed
+/// penalty for changing chord, starting from no chord. `allowed` limits the
+/// chords it may choose.
+fn viterbi(obs: &[f32], m: usize, allowed: Option<&[bool]>) -> Vec<usize> {
+    let frames = obs.len() / m;
+    let ok = |j: usize| allowed.is_none_or(|a| a[j]);
+    let observe = |t: usize, j: usize| if ok(j) { obs[t * m + j] as f64 } else { f64::NEG_INFINITY };
+    let mut score: Vec<f64> = (0..m).map(|j| if j == 0 { observe(0, 0) } else { f64::NEG_INFINITY }).collect();
     let mut back = vec![0u32; frames * m];
     let mut next = vec![0.0f64; m];
     for t in 1..frames {
@@ -354,7 +591,7 @@ fn decode(probs: &[f32], width: usize, heads: &[usize; 6], vocab: &[VocabEntry])
         for j in 0..m {
             let (from, value) = if score[j] > change { (j, score[j]) } else { (best, change) };
             back[t * m + j] = from as u32;
-            next[j] = value + observe(t, &vocab[j]);
+            next[j] = value + observe(t, j);
         }
         std::mem::swap(&mut score, &mut next);
     }
@@ -363,16 +600,125 @@ fn decode(probs: &[f32], width: usize, heads: &[usize; 6], vocab: &[VocabEntry])
     for t in (1..frames).rev() {
         path[t - 1] = back[t * m + path[t]] as usize;
     }
+    path
+}
+
+fn spans(path: &[usize], vocab: &[VocabEntry]) -> Vec<ChordSpan> {
     let seconds = |frame: usize| frame as f64 * HOP as f64 / SAMPLE_RATE as f64;
-    let mut spans = Vec::new();
+    let mut out = Vec::new();
     let mut start = 0;
-    for t in 0..frames {
-        if t + 1 == frames || path[t + 1] != path[t] {
-            spans.push(span(seconds(start), seconds(t + 1), &vocab[path[t]].name));
+    for t in 0..path.len() {
+        if t + 1 == path.len() || path[t + 1] != path[t] {
+            out.push(span(seconds(start), seconds(t + 1), &vocab[path[t]].name));
             start = t + 1;
         }
     }
-    spans
+    out
+}
+
+#[cfg(test)]
+fn decode(probs: &[f32], width: usize, heads: &[usize; 6], vocab: &[VocabEntry]) -> Vec<ChordSpan> {
+    let obs = observations(probs, width, heads, vocab);
+    spans(&viterbi(&obs, vocab.len(), None), vocab)
+}
+
+/// The app's chord qualities as intervals from the root (as theory.ts).
+pub fn intervals(quality: &str) -> &'static [u8] {
+    match quality {
+        "min" => &[0, 3, 7],
+        "dim" => &[0, 3, 6],
+        "aug" => &[0, 4, 8],
+        "sus2" => &[0, 2, 7],
+        "sus4" => &[0, 5, 7],
+        "maj7" => &[0, 4, 7, 11],
+        "7" => &[0, 4, 7, 10],
+        "m7" => &[0, 3, 7, 10],
+        "m7b5" => &[0, 3, 6, 10],
+        "dim7" => &[0, 3, 6, 9],
+        "7sus4" => &[0, 5, 7, 10],
+        "maj9" => &[0, 4, 7, 11, 2],
+        "9" => &[0, 4, 7, 10, 2],
+        "m9" => &[0, 3, 7, 10, 2],
+        _ => &[0, 4, 7],
+    }
+}
+
+const MAJOR: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+const MINOR: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
+
+/// The key's scale as pitch classes.
+pub fn scale(key: Key) -> [u8; 7] {
+    let steps = if key.minor { MINOR } else { MAJOR };
+    steps.map(|s| (key.tonic + s) % 12)
+}
+
+/// Whether a chord (Harte label) belongs in the key: all its notes and its
+/// bass in the scale. In a minor key the major V and the diminished vii of the
+/// harmonic minor belong too.
+pub fn in_key(label: &str, key: Key) -> bool {
+    let (Some(root), Some(quality), bass) = parse_label(label) else {
+        return false;
+    };
+    let pcs: Vec<u8> = intervals(&quality).iter().map(|i| (root + i) % 12).collect();
+    let fits = |scale: &[u8]| pcs.iter().chain(bass.iter()).all(|pc| scale.contains(pc));
+    let natural = scale(key);
+    if fits(&natural) {
+        return true;
+    }
+    if key.minor {
+        let mut harmonic = natural;
+        harmonic[6] = (key.tonic + 11) % 12;
+        let degree = (root + 12 - key.tonic) % 12;
+        return (degree == 7 || degree == 11) && fits(&harmonic);
+    }
+    false
+}
+
+/// The song's key from its chords: the major or minor scale that holds the
+/// most chord time (each chord note counts), then the time on the key's
+/// tonic chord, then the first and last chords (as songChart.ts did).
+pub fn song_key(chords: &[ChordSpan]) -> Option<Key> {
+    let known: Vec<(&ChordSpan, u8, &str)> = chords
+        .iter()
+        .filter(|c| c.end > c.start)
+        .filter_map(|c| Some((c, c.root?, c.quality.as_deref()?)))
+        .collect();
+    if known.is_empty() {
+        return None;
+    }
+    let mut weight = [0.0f64; 12];
+    let mut time = 0.0;
+    for (c, root, quality) in &known {
+        time += c.end - c.start;
+        for i in intervals(quality) {
+            weight[((root + i) % 12) as usize] += c.end - c.start;
+        }
+    }
+    let total: f64 = weight.iter().sum::<f64>().max(1e-9);
+    let home = |key: Key, root: u8, quality: &str| {
+        root == key.tonic
+            && if key.minor {
+                matches!(quality, "min" | "m7" | "m9")
+            } else {
+                matches!(quality, "maj" | "maj7" | "7" | "9" | "maj9" | "sus2" | "sus4")
+            }
+    };
+    let (first, last) = (known[0], known[known.len() - 1]);
+    let mut best: Option<(Key, f64)> = None;
+    for minor in [false, true] {
+        for tonic in 0..12u8 {
+            let key = Key { tonic, minor };
+            let notes = scale(key);
+            let inside: f64 = notes.iter().map(|&pc| weight[pc as usize]).sum();
+            let on_home: f64 = known.iter().filter(|(_, r, q)| home(key, *r, q)).map(|(c, _, _)| c.end - c.start).sum();
+            let ends = [first, last].iter().filter(|(_, r, q)| home(key, *r, q)).count() as f64 * 0.05;
+            let score = inside / total + 0.5 * on_home / time + ends;
+            if best.is_none_or(|(_, s)| score > s + 1e-9) {
+                best = Some((key, score));
+            }
+        }
+    }
+    best.map(|(k, _)| k)
 }
 
 fn argmax(values: &[f64]) -> usize {
@@ -387,7 +733,7 @@ fn argmax(values: &[f64]) -> usize {
 
 fn span(start: f64, end: f64, label: &str) -> ChordSpan {
     let (root, quality, bass) = parse_label(label);
-    ChordSpan { start, end, label: label.to_string(), root, quality, bass }
+    ChordSpan { start, end, label: label.to_string(), root, quality, bass, ..Default::default() }
 }
 
 fn pitch_class(name: &str) -> Option<u8> {
@@ -468,7 +814,15 @@ mod tests {
         let runtime = dirs_runtime();
         let started = std::time::Instant::now();
         let mut models = Models::load(&runtime, &dir, true).unwrap();
-        let out = models.transcribe_file(&song, &mut |_, _, _| {}, &AtomicBool::new(false)).unwrap();
+        let analysis = models.transcribe_file(&song, &mut |_, _, _| {}, &AtomicBool::new(false)).unwrap();
+        for c in decode(&analysis.probs, 100, &models.info.heads, &models.vocab).iter().take(25) {
+            eprint!("{:.1} {} | ", c.start, c.label);
+        }
+        eprintln!();
+        let out = analysis.transcript;
+        eprintln!("grid {:?} key {:?}", out.grid, out.key);
+        let unsure = out.chords.iter().filter(|c| c.confidence.is_some_and(|x| x < 0.6) || c.heard.is_some()).count();
+        eprintln!("{} chords, {} to check", out.chords.len(), unsure);
         eprintln!("{:.1}s, {:.0} bpm, {} beats, {} downbeats", started.elapsed().as_secs_f64(), out.bpm, out.beats.len(), out.downbeats.len());
         let json = serde_json::to_string(&out).unwrap();
         if let Ok(path) = std::env::var("R9_CHORDS_OUT") {
@@ -477,6 +831,18 @@ mod tests {
         for c in out.chords.iter().take(12) {
             eprintln!("{:7.2} {:7.2} {}", c.start, c.end, c.label);
         }
+    }
+
+    /// R9_CHART=chart.json cargo test -p samplevault-library --lib chord_ai::tests::saved -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn saved_chart_grid_and_key() {
+        let chart: serde_json::Value = serde_json::from_slice(&std::fs::read(std::env::var("R9_CHART").expect("R9_CHART")).unwrap()).unwrap();
+        let mut t: Transcript = serde_json::from_value(chart["transcript"].clone()).unwrap();
+        t.grid = None;
+        t.key = None;
+        t.fill_in();
+        eprintln!("grid {:?} key {:?}", t.grid, t.key);
     }
 
     fn dirs_runtime() -> std::path::PathBuf {
@@ -507,7 +873,120 @@ mod tests {
     #[test]
     fn downbeats_snap_to_beats() {
         assert_eq!(snap(&[0.98, 2.03], &[0.0, 0.5, 1.0, 1.5, 2.0]), vec![1.0, 2.0]);
-        assert!((bpm(&[0.0, 0.5, 1.0, 1.5]) - 120.0).abs() < 1e-9);
+    }
+
+    /// 160 BPM from 0.31 s, bars from beat 2, beats on a 20 ms grid (as the
+    /// beat model gives them), an 8 s breakdown without beats, a few missed.
+    #[test]
+    fn the_grid_keeps_the_tempo_through_a_breakdown() {
+        let spb = 60.0 / 160.0;
+        let at = |k: i64| 0.31 + spb * k as f64;
+        let mut beats = Vec::new();
+        for k in 0..520i64 {
+            let t = at(k);
+            if (60.0..68.0).contains(&t) || k % 37 == 5 {
+                continue;
+            }
+            beats.push((t * 50.0).round() / 50.0);
+        }
+        let downbeats: Vec<f64> = beats.iter().copied().filter(|&t| (((t - 0.31) / spb).round() as i64 - 2) % 4 == 0).collect();
+        let grid = fit_grid(&beats, &downbeats);
+        assert_eq!(grid.bpm, 160.0);
+        assert_eq!(grid.per_bar, 4);
+        assert!(grid.steady);
+        // the first downbeat is beat 2 = 1.06 s, within the first bar (1.5 s)
+        assert!((grid.offset - at(2)).abs() < 0.012, "{}", grid.offset);
+        // a beat after the breakdown is still on the grid
+        let late = at(400);
+        let k = ((late - grid.offset) / spb).round();
+        assert!((grid.offset + k * spb - late).abs() < 0.012);
+    }
+
+    #[test]
+    fn an_odd_tempo_is_kept() {
+        let beats: Vec<f64> = (0..300).map(|k| 0.2 + k as f64 * 60.0 / 127.5).collect();
+        let grid = fit_grid(&beats, &[0.2]);
+        assert!((grid.bpm - 127.5).abs() < 0.01, "{}", grid.bpm);
+        assert!((grid.offset - 0.2).abs() < 1e-6);
+        // a band speeding up from 120 to 132 is not steady
+        let mut t = 0.0;
+        let drifting: Vec<f64> = (0..400).map(|k| { t += 60.0 / (120.0 + 12.0 * k as f64 / 400.0); t }).collect();
+        assert!(!fit_grid(&drifting, &[]).steady);
+    }
+
+    #[test]
+    fn chords_in_and_out_of_the_key() {
+        let c = Key { tonic: 0, minor: false };
+        let am = Key { tonic: 9, minor: true };
+        for label in ["C:maj", "A:min7", "G:7", "F:maj7", "C:maj/5", "D:min9", "B:hdim7", "G:sus4"] {
+            assert!(in_key(label, c), "{label}");
+        }
+        for label in ["E:maj", "D:maj", "Bb:maj", "C:maj/b7", "A:maj"] {
+            assert!(!in_key(label, c), "{label}");
+        }
+        // A minor: the major V and the leading-tone diminished come from harmonic minor
+        assert!(in_key("E:maj", am) && in_key("E:7", am) && in_key("G#:dim7", am));
+        assert!(!in_key("D:maj", am) && !in_key("N", am));
+    }
+
+    fn chord(label: &str, start: f64, end: f64) -> ChordSpan {
+        span(start, end, label)
+    }
+
+    #[test]
+    fn the_key_comes_from_the_chords() {
+        // Everything (Dabin): C F Am G, C/G - C major
+        let song = [chord("C:maj", 0.0, 4.0), chord("F:maj", 4.0, 6.0), chord("A:min", 6.0, 8.0), chord("C:maj/5", 8.0, 9.0), chord("G:maj", 9.0, 10.0), chord("C:maj", 10.0, 12.0)];
+        assert_eq!(song_key(&song), Some(Key { tonic: 0, minor: false }));
+        let minor = [chord("A:min", 0.0, 4.0), chord("F:maj", 4.0, 6.0), chord("C:maj", 6.0, 8.0), chord("G:maj", 8.0, 10.0), chord("A:min", 10.0, 12.0)];
+        assert_eq!(song_key(&minor), Some(Key { tonic: 9, minor: true }));
+        assert_eq!(song_key(&[chord("N", 0.0, 1.0)]), None);
+    }
+
+    #[test]
+    fn the_key_lock_replaces_a_chord_out_of_key_and_flags_it() {
+        // C major with a stretch the model hears as D major (out of the key).
+        let vocab = parse_vocab(r#"[["N",0,0,-1,-1,-1,-1],["C:maj",1,1,0,0,0,0],["A:min",22,10,0,0,0,0],["D:maj",3,3,0,0,0,0]]"#).unwrap();
+        let heads = [73usize, 13, 4, 4, 3, 3];
+        let width = 100;
+        let mut frames = vec![1usize; 60];
+        frames.extend(vec![3usize; 30]); // D major: out of C major
+        frames.extend(vec![1usize; 60]);
+        let mut probs = vec![1e-4f32; frames.len() * width];
+        for (t, &which) in frames.iter().enumerate() {
+            let row = &mut probs[t * width..(t + 1) * width];
+            let (triad, bass) = [(0, 0), (1, 1), (22, 10), (3, 3)][which];
+            row[triad] = 0.9;
+            row[73 + bass] = 0.9;
+            if which == 3 {
+                row[22] = 0.05; // A minor: second best
+                row[73 + 10] = 0.05;
+            }
+            for head in [86, 90, 94, 97] {
+                row[head] = 0.9;
+            }
+        }
+        let (free, _) = decode_song(&probs, &heads, &vocab[..], Some(Key { tonic: 2, minor: false }));
+        assert!(free.iter().any(|c| c.label == "D:maj"));
+        let (locked, key) = decode_song(&probs, &heads, &vocab[..], None);
+        assert_eq!(key, Some(Key { tonic: 0, minor: false }));
+        assert!(locked.iter().all(|c| c.label != "D:maj"), "{locked:?}");
+        let flagged = locked.iter().find(|c| c.heard.is_some()).expect("a flagged chord");
+        assert_eq!(flagged.heard.as_ref().unwrap().label, "D:maj");
+        assert!(flagged.confidence.unwrap() < 0.5);
+        let sure = locked.iter().find(|c| c.label == "C:maj").unwrap();
+        assert_eq!(sure.confidence, Some(1.0));
+        assert!(sure.heard.is_none());
+        assert!(sure.options.iter().all(|o| o.label != "D:maj" && o.label != "C:maj"));
+    }
+
+    #[test]
+    fn probabilities_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.probs");
+        write_probs(&path, &[0.5, 0.25, 1.0, 0.0], 2).unwrap();
+        assert_eq!(read_probs(&path, 2).unwrap(), vec![0.5, 0.25, 1.0, 0.0]);
+        assert!(read_probs(&path, 3).is_err());
     }
 
     #[test]
@@ -592,7 +1071,7 @@ mod tests {
         let mut chords = Fake { calls: 0, frames: info.chord_frames, width: 100 };
         let mut beats = Fake { calls: 0, frames: 1500, width: 2 };
         let mut stages = Vec::new();
-        let out = transcribe(&song, &mut chords, &mut beats, &info, &vocab(), &mut |s, d, t| stages.push((s, d, t)), &AtomicBool::new(false)).unwrap();
+        let out = transcribe(&song, &mut chords, &mut beats, &info, &vocab(), &mut |s, d, t| stages.push((s, d, t)), &AtomicBool::new(false)).unwrap().transcript;
         assert_eq!(chords.calls, 2); // 0-120 s and 80-200 s
         assert!(beats.calls >= 7);
         assert!((out.duration - 200.0).abs() < 1e-6);

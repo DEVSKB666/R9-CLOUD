@@ -719,6 +719,7 @@ fn main() {
             chord_ai::chord_ai_open,
             chord_ai::chord_ai_save,
             chord_ai::chord_ai_delete,
+            chord_ai::chord_ai_rekey,
             chord_ai::chord_ai_play,
             stems::stems_status,
             stems::stems_job,

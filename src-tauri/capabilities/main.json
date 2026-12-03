@@ -57,6 +57,7 @@
     "allow-chord-ai-open",
     "allow-chord-ai-save",
     "allow-chord-ai-delete",
+    "allow-chord-ai-rekey",
     "allow-chord-ai-play",
     "allow-stems-status",
     "allow-stems-job",
