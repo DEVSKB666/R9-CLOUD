@@ -153,6 +153,7 @@ function Start({ song, dropping }: { song: Song; dropping: boolean }) {
         <strong>{dropping ? t("Drop to listen") : t("Choose a song")}</strong>
         <small>{t("or drop an audio file here. A 4-minute song takes about half a minute.")}</small>
       </button>
+      <small className="song-credit">{t("Chord AI: Music X Lab (ISMIR 2019) and Beat This! (JKU Linz), MIT licence. Runs on this computer.")}</small>
       {song.history.length > 0 && (
         <ul className="song-history" aria-label={t("Songs you listened to")}>
           {song.history.slice(0, 6).map((item) => (

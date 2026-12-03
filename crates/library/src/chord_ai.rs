@@ -115,7 +115,7 @@ pub struct Models {
     pub vocab: Vec<VocabEntry>,
 }
 
-pub const MODEL_FILES: [&str; 4] = ["chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json"];
+pub const MODEL_FILES: [&str; 5] = ["chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json", "NOTICE.txt"];
 
 impl Models {
     pub fn load(runtime_dir: &std::path::Path, model_dir: &std::path::Path, use_gpu: bool) -> Result<Self> {

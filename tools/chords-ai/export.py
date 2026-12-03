@@ -27,6 +27,7 @@ import hashlib
 import importlib.resources
 import json
 import pathlib
+import shutil
 import sys
 
 import torch
@@ -149,6 +150,8 @@ def main():
         traced.save(str(args.out / "beats.ts.pt"))
 
     (args.out / "chord_list.json").write_text(json.dumps(chord_vocabulary()))
+    # The models' MIT notices travel with them.
+    shutil.copy(pathlib.Path(__file__).with_name("NOTICE.txt"), args.out / "NOTICE.txt")
     info = {
         "chord_samples": CHORD_SAMPLES,
         "chord_frames": CHORD_FRAMES,
@@ -161,7 +164,7 @@ def main():
         info[name] = {"sha256": sha(args.out / name), "size": (args.out / name).stat().st_size}
     (args.out / "info.json").write_text(json.dumps(info, indent=2))
     files = {}
-    for name in ("chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json"):
+    for name in ("chords.ts.pt", "beats.ts.pt", "chord_list.json", "info.json", "NOTICE.txt"):
         path = (args.out / name).resolve()
         url = args.base_url.rstrip("/") + "/" + name if args.base_url else str(path)
         files[name] = {"url": url, "sha256": sha(path), "size": path.stat().st_size}

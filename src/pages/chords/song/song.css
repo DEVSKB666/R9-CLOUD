@@ -76,6 +76,11 @@
   color: var(--fog);
 }
 
+.song-credit {
+  color: var(--dim);
+  font-size: 0.78rem;
+}
+
 .song-history {
   display: grid;
   gap: 2px;

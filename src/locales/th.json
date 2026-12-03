@@ -1253,5 +1253,6 @@
   "No chords to put in FL": "ไม่มีคอร์ดให้ใส่ลง FL",
   "The R9 chords script did not take the chords. Press Put in FL again.": "สคริปต์คอร์ด R9 ไม่รับคอร์ด กด ใส่ลง FL อีกครั้ง",
   "FL did not make a new pattern. Try again.": "FL ไม่ได้สร้าง pattern ใหม่ ลองอีกครั้ง",
-  "Chords from a song is not available for download yet": "คอร์ดจากเพลงยังไม่เปิดให้ดาวน์โหลด"
+  "Chords from a song is not available for download yet": "คอร์ดจากเพลงยังไม่เปิดให้ดาวน์โหลด",
+  "Chord AI: Music X Lab (ISMIR 2019) and Beat This! (JKU Linz), MIT licence. Runs on this computer.": "AI คอร์ด: Music X Lab (ISMIR 2019) และ Beat This! (JKU Linz) สัญญาอนุญาต MIT ทำงานในเครื่องนี้"
 }
