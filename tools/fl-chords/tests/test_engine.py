@@ -128,11 +128,19 @@ class Behaviour(unittest.TestCase):
 
     def test_all_rhythms_and_voicings_render(self):
         line = bars(A - 12, F - 12, C, G - 12)
-        for rhythm in ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp"):
+        for rhythm in ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp", "Sam Cha"):
             for voicing in ("Close", "Open", "Drop-2", "Wide", "Rootless"):
                 result = run(line, options=Options(rhythm=rhythm, voicing=voicing))
                 self.assertTrue(result.events, (rhythm, voicing))
                 self.assertTrue(all(e.length > 0 and 0 < e.velocity <= 1 for e in result.events))
+
+    def test_sam_cha_stabs_every_and_with_a_sixteenth(self):
+        line = bars(A - 12, F - 12, C, G - 12)
+        result = run(line, options=Options(rhythm="Sam Cha"))
+        beat = 96
+        starts = sorted({e.time for e in result.events})
+        self.assertEqual(starts, [b * beat + beat // 2 for b in range(16)])
+        self.assertTrue(all(e.length == beat // 4 for e in result.events))
 
     def test_empty_input(self):
         result = run([])

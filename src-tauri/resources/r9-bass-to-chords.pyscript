@@ -1058,7 +1058,7 @@ so the two parts lock into one groove. Randomness (humanize) comes from a fixed
 seed so FL's live preview shows the same result every time it re-runs.
 """
 
-RHYTHMS = ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp")
+RHYTHMS = ("Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp", "Sam Cha")
 
 
 class _Rng(object):
@@ -1119,6 +1119,8 @@ def hits_for(seg, span, rhythm, timing):
         return out
     if rhythm == "Stabs":
         return [(t, beat * 0.5) for t in _grid(start, end, beat)]
+    if rhythm == "Sam Cha":  # Thai dance: a short 1/16 stab on every "and"
+        return [(t, beat * 0.25) for t in _grid(start, end, beat, beat / 2.0)]
     if rhythm == "Offbeat":
         return [(t, beat * 0.4) for t in _grid(start, end, beat, beat / 2.0)]
     if rhythm == "Pulse 1/8":

@@ -1200,5 +1200,6 @@
   "No shortcut": "ไม่มีคีย์ลัด",
   "This shortcut is taken by another app": "คีย์ลัดนี้มีแอปอื่นใช้อยู่",
   "FL Studio uses this shortcut too. Pick another one.": "FL Studio ใช้คีย์ลัดนี้อยู่แล้ว เลือกอันอื่น",
-  "Windows: install loopMIDI and create two ports named \"R9 Chords\" and \"R9 Chords Reply\", then restart FL Studio.": "Windows: ติดตั้ง loopMIDI แล้วสร้าง 2 พอร์ตชื่อ \"R9 Chords\" และ \"R9 Chords Reply\" แล้วเปิด FL Studio ใหม่"
+  "Windows: install loopMIDI and create two ports named \"R9 Chords\" and \"R9 Chords Reply\", then restart FL Studio.": "Windows: ติดตั้ง loopMIDI แล้วสร้าง 2 พอร์ตชื่อ \"R9 Chords\" และ \"R9 Chords Reply\" แล้วเปิด FL Studio ใหม่",
+  "Sam Cha": "สามช่า (แดนซ์)"
 }

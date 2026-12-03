@@ -11,7 +11,7 @@ export const DEFAULT_OPTIONS: OptionInput = {
   extensions: "auto",
   change: "auto",
   voicing: null,
-  rhythm: "Follow bass",
+  rhythm: "Sam Cha",
   strictKey: true,
   voices: 4,
   register: 67,
@@ -21,12 +21,16 @@ export const DEFAULT_OPTIONS: OptionInput = {
   keyMode: null,
 };
 
-const STORE = "r9.chords.options.v2";
+const STORE = "r9.chords.options.v3";
+/** Before Sam Cha became the default rhythm: kept, except the rhythm. */
+const OLD_STORE = "r9.chords.options.v2";
 
 function load(): OptionInput {
   try {
     const raw = localStorage.getItem(STORE);
-    return raw ? { ...DEFAULT_OPTIONS, ...JSON.parse(raw) } : DEFAULT_OPTIONS;
+    if (raw) return { ...DEFAULT_OPTIONS, ...JSON.parse(raw) };
+    const old = localStorage.getItem(OLD_STORE);
+    return old ? { ...DEFAULT_OPTIONS, ...JSON.parse(old), rhythm: DEFAULT_OPTIONS.rhythm } : DEFAULT_OPTIONS;
   } catch {
     return DEFAULT_OPTIONS;
   }

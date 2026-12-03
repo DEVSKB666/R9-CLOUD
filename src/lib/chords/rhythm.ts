@@ -3,7 +3,7 @@ import type { Chord } from "./theory";
 import type { Segment, Timing } from "./segment";
 import type { Shape } from "./voicing";
 
-export const RHYTHMS = ["Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp"] as const;
+export const RHYTHMS = ["Sustain", "Follow bass", "Stabs", "Offbeat", "Pulse 1/8", "Arp", "Sam Cha"] as const;
 export type Rhythm = (typeof RHYTHMS)[number];
 
 /** Python's round(): halves go to the even neighbour. */
@@ -74,6 +74,8 @@ function hitsFor(seg: Segment, span: [number, number], rhythm: Rhythm, timing: T
     });
   }
   if (rhythm === "Stabs") return grid(start, end, beat).map((t) => [t, beat * 0.5]);
+  // Thai dance (3 cha): a short 1/16 stab on every "and".
+  if (rhythm === "Sam Cha") return grid(start, end, beat, beat / 2.0).map((t) => [t, beat * 0.25]);
   if (rhythm === "Offbeat") return grid(start, end, beat, beat / 2.0).map((t) => [t, beat * 0.4]);
   if (rhythm === "Pulse 1/8") return grid(start, end, beat / 2.0).map((t) => [t, (beat / 2.0) * 0.85]);
   return [[start, end - start]];

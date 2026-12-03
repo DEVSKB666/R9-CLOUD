@@ -102,7 +102,7 @@ describe("Chords page", () => {
     await userEvent.click(screen.getByRole("radio", { name: t("Stabs") }));
     await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "Pop", rhythm: "Stabs" }));
     await userEvent.click(screen.getByRole("button", { name: t("Reset") }));
-    await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "EDM / Future Bass", rhythm: "Follow bass" }));
+    await waitFor(() => expect(saved().at(-1)?.options).toMatchObject({ style: "EDM / Future Bass", rhythm: "Sam Cha" }));
   });
 
   it("pauses the current shortcut while recording and saves the new one", async () => {

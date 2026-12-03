@@ -100,7 +100,7 @@ impl Default for LinkSettings {
                 "style": "EDM / Future Bass",
                 "spice": 0.0,
                 "strict_key": true,
-                "rhythm": "Follow bass",
+                "rhythm": "Sam Cha",
                 "change": "auto",
             }),
             chord_channel: String::new(),
@@ -593,10 +593,10 @@ mod tests {
     }
 
     #[test]
-    fn default_settings_are_the_walking_preset() {
+    fn default_settings_are_the_sam_cha_preset() {
         let settings = LinkSettings::default();
         assert_eq!(settings.shortcut, DEFAULT_SHORTCUT);
-        assert_eq!(settings.options["rhythm"], "Follow bass");
+        assert_eq!(settings.options["rhythm"], "Sam Cha");
         assert_eq!(settings.options["strict_key"], true);
         let parsed: LinkSettings = serde_json::from_str("{\"shortcut\":\"\"}").unwrap();
         assert_eq!(parsed.shortcut, "");
@@ -615,7 +615,7 @@ mod tests {
         assert!(!body.contains("'''"));
         let parsed: Value = serde_json::from_str(body).expect("valid JSON inside the raw string");
         assert_eq!(parsed["chord_channel"], "Serum '''Pad\" 2");
-        assert_eq!(parsed["options"]["rhythm"], "Follow bass");
+        assert_eq!(parsed["options"]["rhythm"], "Sam Cha");
     }
 
     #[test]

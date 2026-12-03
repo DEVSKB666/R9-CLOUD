@@ -254,7 +254,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
             <GlassSwitch checked={locked} onCheckedChange={(v) => setOptions({ strictKey: v, variation: 0 })} aria-label={t("Lock to key")} />
           </label>
 
-          <Chips label="Rhythm" value={options.rhythm ?? "Follow bass"} options={RHYTHMS.map((r) => [r, r] as [string, string])} onPick={(rhythm) => setOptions({ rhythm })} />
+          <Chips label="Rhythm" value={options.rhythm ?? "Sam Cha"} options={[...RHYTHMS].sort((a, b) => Number(b === "Sam Cha") - Number(a === "Sam Cha")).map((r) => [r, r] as [string, string])} onPick={(rhythm) => setOptions({ rhythm })} />
           <Chips label="Chord change" value={options.change ?? "auto"} options={CHANGES} onPick={(change) => setOptions({ change })} />
 
           <button className="chords-more-toggle" aria-expanded={more} onClick={() => setMore((m) => !m)}>
