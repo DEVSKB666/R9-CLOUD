@@ -1,0 +1,314 @@
+/* Chords from a song: the chart is the one loud thing; everything else stays quiet. */
+
+.song-card.is-dropping {
+  border-color: var(--signal);
+}
+
+.song-install,
+.song-listening,
+.song-start {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.song-install p {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--fog);
+  line-height: 1.55;
+}
+.song-install .button,
+.song-listening .chords-text-button {
+  align-self: flex-start;
+}
+
+.song-meter {
+  position: relative;
+  height: 34px;
+  overflow: hidden;
+  border-radius: var(--r-control);
+  background: var(--separator);
+  border: 1px solid var(--border);
+}
+.song-meter span {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  background: var(--signal-soft);
+  transition: transform 0.3s ease;
+}
+.song-meter small {
+  position: relative;
+  display: block;
+  padding: 8px 12px;
+  color: var(--paper);
+  font-size: 0.86rem;
+}
+
+.song-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 22px;
+  border-radius: var(--r-card);
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--paper);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.song-drop:hover,
+.song-drop.is-over {
+  border-color: var(--signal);
+  background: var(--signal-soft);
+}
+.song-drop:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.song-drop strong {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+}
+.song-drop small {
+  color: var(--fog);
+}
+
+.song-history {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.song-history li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.song-history-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--paper);
+  text-align: left;
+  cursor: pointer;
+}
+.song-history-open:hover {
+  background: var(--separator);
+}
+.song-history-open strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.song-history-open small {
+  flex: none;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.song-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.song-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.song-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+.song-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+}
+.song-title small {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The chart: bars read left to right like a lead sheet, four to a line. */
+.song-bars {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-height: 340px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-left: 1px solid var(--line);
+  scroll-behavior: smooth;
+}
+@media (min-width: 1280px) {
+  .song-bars {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+.song-bar {
+  position: relative;
+  display: flex;
+  min-height: 58px;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--separator);
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+.song-bar.is-outside {
+  opacity: 0.38;
+}
+.song-bar.is-current {
+  background: var(--signal-soft);
+  box-shadow: inset 0 -2px 0 var(--signal);
+}
+.song-bar-number {
+  align-self: flex-start;
+  min-width: 24px;
+  min-height: 20px;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.song-bar-number:hover,
+.song-bar-number:focus-visible {
+  color: var(--signal);
+}
+.song-bar-chords {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 8px;
+  min-width: 0;
+}
+.song-chord {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 4px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--paper);
+  font-family: var(--font-display);
+  font-size: 1.12rem;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.song-bar-chords .song-chord:only-child {
+  font-size: 1.3rem;
+}
+.song-chord.is-carried {
+  color: var(--dim);
+  font-weight: 400;
+}
+.song-chord:hover {
+  border-color: var(--line);
+}
+.song-chord.is-editing {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+.song-chord:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
+}
+.song-bar-empty {
+  color: var(--dim);
+}
+
+.song-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--signal);
+}
+.song-editor-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.song-editor-head strong {
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  color: var(--signal);
+}
+.song-editor-head small {
+  flex: 1;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.song-fl {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--separator);
+}
+.song-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 18px;
+}
+.song-range .chords-field {
+  min-width: 96px;
+}
+.song-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--fog);
+}
+.song-send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.song-send small {
+  color: var(--dim);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .song-meter span,
+  .song-bar,
+  .song-drop {
+    transition: none;
+  }
+  .song-bars {
+    scroll-behavior: auto;
+  }
+}

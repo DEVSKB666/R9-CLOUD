@@ -30,6 +30,7 @@ import { useEffects } from "../../motion/EffectsProvider";
 import { FlConsole } from "./FlConsole";
 import { ChangeGlyph, RhythmGlyph } from "./Glyphs";
 import { PreviewCard } from "./PreviewCard";
+import { SongCard } from "./song/SongCard";
 import { useChordSettings } from "./useChordSettings";
 import { runMessage, useFlLink, type RunRecord } from "./useFlLink";
 import "./chords.css";
@@ -185,8 +186,12 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
         />
       </motion.div>
 
+      <motion.div {...enter(2)}>
+        <SongCard options={options} notify={notify} />
+      </motion.div>
+
       <div className="chords-columns">
-        <motion.section className="chords-card chords-style-card" aria-labelledby="chords-style-title" {...enter(2)}>
+        <motion.section className="chords-card chords-style-card" aria-labelledby="chords-style-title" {...enter(3)}>
           <header className="chords-card-head">
             <Sparkles size={16} aria-hidden="true" />
             <h2 id="chords-style-title">{t("Chord style")}</h2>
@@ -331,7 +336,7 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           </AnimatePresence>
         </motion.section>
 
-        <motion.div className="chords-side" {...enter(3)}>
+        <motion.div className="chords-side" {...enter(4)}>
           <PreviewCard options={options} setOptions={setOptions} />
           <Recent items={link.history} onClear={link.clearHistory} />
         </motion.div>
