@@ -88,6 +88,7 @@ describe("Basic style", () => {
         notes[3] = [notes[3][0] + 1, notes[3][1], notes[3][2]]; // one note outside the key
         const result = run(notes, 96, 4, 4, new Options({ style: "Basic", spice: 1, extensions: "9ths", strictKey: false, keyRoot: tonic, keyMode: mode }));
         expect(result.chords.every((c) => c.quality === "maj" || c.quality === "min")).toBe(true);
+        expect(result.chords.every((c) => [0, 5, 7].includes((c.root - tonic + 12) % 12))).toBe(true);
         expect(result.events.every((e) => scale.has(e.pitch % 12))).toBe(true);
       }
     }

@@ -162,6 +162,8 @@ class Behaviour(unittest.TestCase):
                         for chord in result.chords:
                             self.assertIn(chord.quality, ("maj", "min"), (tonic, mode, steps))
                             self.assertTrue(chord_pcs(chord.root, chord.quality) <= key, (tonic, mode, steps, chord.root))
+                            if given:
+                                self.assertIn((chord.root - tonic) % 12, (0, 5, 7), (tonic, mode, steps))
                         self.assertTrue(all(e.pitch % 12 in key for e in result.events))
 
     def test_empty_input(self):

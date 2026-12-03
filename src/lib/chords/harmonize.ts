@@ -93,6 +93,7 @@ export function functionOf(chord: Chord, key: Key): string {
   return table[mod(chord.root - key.tonic, 12)];
 }
 
+const BASIC_DEGREES = [0, 5, 7]; // I, IV, V
 const sorted = (s: Set<number>) => [...s].sort((a, b) => a - b);
 
 export function universe(key: Key, settings: Settings): Chord[] {
@@ -106,6 +107,11 @@ export function universe(key: Key, settings: Settings): Chord[] {
   };
   for (const root of sorted(scale)) {
     for (const q of qualities) if (isSubset(chordPcs(root, q), scale)) add(new Chord(root, q, "diatonic"));
+  }
+  if (STYLES[settings.style].basic) {
+    // The three main chords only: I, IV and V (every scale note is in one).
+    const main = [...chords.values()].filter((c) => BASIC_DEGREES.includes((((c.root - key.tonic) % 12) + 12) % 12));
+    return main.length ? main : [...chords.values()];
   }
   if (settings.strictKey) return [...chords.values()];
   for (const [mode, cost] of BORROW[key.mode] ?? []) {

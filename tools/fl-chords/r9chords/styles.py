@@ -54,12 +54,12 @@ STYLES = {
         "minor": [(0, 5, 0, 5), (0, 10, 0, 10), (0, 7, 0, 7), (0, 8, 10, 0), (0, 3, 5, 10)],
         "retro": True, "rhythm": "Offbeat", "voicing": "Close",
     },
-    # Dance basics: plain major and minor chords of the song's scale only, so
-    # nothing ever sounds off in any key (no dim, 7ths or borrowed chords).
+    # Dance basics: the three main chords of the key (I, IV, V) as plain major
+    # or minor triads, so nothing ever sounds off in any key.
     "Basic": {
         "quality": {"maj": 0.4, "min": 0.37},
-        "major": [(0, 7, 9, 5), (9, 5, 0, 7), (0, 5, 7, 5), (5, 7, 9, 9), (0, 9, 5, 7)],
-        "minor": [(0, 8, 3, 10), (0, 5, 8, 10), (0, 10, 8, 10), (0, 8, 10, 0), (0, 3, 10, 8)],
+        "major": [(0, 5, 7, 0), (0, 7, 5, 7), (0, 5, 0, 7), (0, 0, 5, 7)],
+        "minor": [(0, 5, 7, 0), (0, 5, 0, 7), (0, 7, 5, 0), (0, 0, 5, 7)],
         "retro": True, "rhythm": "Sam Cha", "voicing": "Close", "basic": True,
     },
 }

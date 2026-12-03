@@ -42,6 +42,7 @@ MAJOR_FUNCTIONS = {0: "T", 9: "T", 4: "T", 3: "T", 5: "PD", 2: "PD", 8: "PD", 10
 MINOR_FUNCTIONS = {0: "T", 3: "T", 8: "PD", 5: "PD", 2: "PD", 1: "PD", 4: "PD", 9: "PD",
                    7: "D", 10: "D", 11: "D", 6: "D"}
 CANDIDATES_PER_SLOT = 16
+BASIC_DEGREES = (0, 5, 7)  # I, IV, V
 
 
 class Settings(object):
@@ -100,6 +101,10 @@ def universe(key, settings):
         for q in qualities:
             if chord_pcs(root, q) <= scale:
                 add(Chord(root, q, "diatonic"))
+    if STYLES[settings.style].get("basic"):
+        # The three main chords only: I, IV and V (every scale note is in one).
+        main = [c for c in chords.values() if (c.root - key.tonic) % 12 in BASIC_DEGREES]
+        return main or list(chords.values())
     if settings.strict_key:
         return list(chords.values())
     for mode, cost in BORROW.get(key.mode, ()):
