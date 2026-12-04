@@ -16,6 +16,7 @@ import type {
   Session,
   Settings,
 } from "../lib/types";
+
 export interface Pack {
   id: string;
   name: string;
@@ -50,7 +51,7 @@ const emptySession: Session = {
   role: "guest",
   credits: 0,
 };
-type CatalogConnection = "online" | "offline" | "unavailable";
+import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
@@ -78,7 +79,6 @@ export function useWorkspace() {
     tracks = useRef(new Map<string, Sample>()),
     mounted = useRef(true);
   selection.current = selected;
-  const lastConnectionAlert = useRef<CatalogConnection | null>(null);
   const notify = useCallback(
     (message: string, error = false) =>
       void toast(t(message), error ? "error" : "success"),
@@ -210,30 +210,29 @@ export function useWorkspace() {
       }
     };
     const a = listen("library-changed", () => {
+      retryCovers(); // covers that failed may be there now
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => void flush(), 300);
     });
     const b = listen("cloud-notification", () => {
       void loadNotifications();
     });
-    const c = listen<{ status: CatalogConnection }>("catalog-status", ({ payload: { status } }) => {
-      const previous = lastConnectionAlert.current;
-      if (previous !== status) {
-        if (status === "offline") {
-          notify("Server connection lost. R9-CLOUD will retry automatically.", true);
-        } else if (status === "unavailable") {
-          notify("The cloud library is temporarily unavailable. Your local library is still available.", true);
-        } else if (previous) {
-          notify("Cloud library connection restored.");
-          void refreshSession();
-        }
-        lastConnectionAlert.current = status;
-      }
-      setConnection(status);
+    const alerts = connectionAlerts({
+      lost: (status) =>
+        status === "offline"
+          ? notify("Server connection lost. R9-CLOUD will retry automatically.", true)
+          : notify("The cloud library is temporarily unavailable. Your local library is still available.", true),
+      restored: () => {
+        notify("Cloud library connection restored.");
+        void refreshSession();
+      },
+      status: setConnection,
     });
+    const c = listen<{ status: CatalogConnection }>("catalog-status", ({ payload: { status } }) => alerts.update(status));
     return () => {
       disposed = true;
       clearTimeout(refreshTimer);
+      alerts.dispose();
       dirty = false;
       void a.then((f) => f());
       void b.then((f) => f());
