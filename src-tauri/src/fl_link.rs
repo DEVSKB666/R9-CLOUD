@@ -486,6 +486,9 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
         }),
     )?;
     if let Some(reply) = wait_reply(KIND_RUN_REPLY, before, Duration::from_secs(14)).await {
+        if reply["ok"] != true {
+            keep_trace(app, state, "key", &reply).await;
+        }
         return Ok(reply);
     }
     // Ask the Link script what it saw, to say which step failed.
@@ -494,6 +497,22 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
     let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
     tracing::warn!(?trace, "FL Studio chords did not arrive");
     bail!("{}", explain_timeout(trace.as_ref()))
+}
+
+/// When FL says it failed, keep what its Link script saw (the steps, FL's
+/// focus and menus) in `<data>/logs/fl-link-last.json`, to tell why.
+async fn keep_trace(app: &tauri::AppHandle, state: &State, what: &str, reply: &Value) {
+    let asked = reply_count();
+    let _ = send(app, KIND_TRACE, &json!({}));
+    let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
+    tracing::warn!(?trace, ?reply, "FL Studio {what} failed");
+    let dir = state.library.config.data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("fl-link-last.json"),
+        serde_json::to_vec_pretty(&json!({"what": what, "at": chrono::Utc::now().to_rfc3339(), "reply": reply, "trace": trace}))
+            .unwrap_or_default(),
+    );
 }
 
 /// Bring FL Studio to the front and wait until macOS says it is there (keys
@@ -613,6 +632,9 @@ async fn import(app: &tauri::AppHandle, state: &State, request: &ImportRequest) 
     }
     sent?;
     if let Some(reply) = reply {
+        if reply["ok"] != true {
+            keep_trace(app, state, "import", &reply).await;
+        }
         return Ok(reply);
     }
     let asked = reply_count();

@@ -166,9 +166,9 @@ def is_instrument(index):
 
 def chords_channel(bass_channel):
     """The instrument for the chords: the one picked in R9-CLOUD, else a channel
-    named like a chords instrument, else the next plugin channel after the bass,
-    else the bass's own instrument (FL scripts cannot add channels). Never a
-    drum sample."""
+    named like a chords instrument, else another plugin channel, else the
+    bass's own instrument (FL scripts cannot add channels). Never a drum
+    sample or an audio clip."""
     names = channel_names()
     wanted = STATE["chord_channel"] if STATE["chord_channel"] is not None else settings().get("chord_channel")
     wanted = (wanted or "").strip()
@@ -179,10 +179,13 @@ def chords_channel(bass_channel):
     for i, name in enumerate(names):
         if i != bass_channel and any(word in name.lower() for word in CHORD_WORDS):
             return i
-    for i in range(bass_channel + 1, len(names)):
+    # The next plugin after the selected channel, then any plugin before it.
+    # The selected channel itself only when it is a plugin: an audio clip
+    # (a song dropped in the playlist) or a sample has no piano roll to write in.
+    for i in list(range(bass_channel + 1, len(names))) + list(range(0, max(0, bass_channel))):
         if is_instrument(i):
             return i
-    if 0 <= bass_channel < len(names):
+    if 0 <= bass_channel < len(names) and is_instrument(bass_channel):
         return bass_channel
     return None
 
@@ -351,7 +354,7 @@ def open_tools(job, after, now):
     close_menu()
     focus_piano_roll()
     press(midi.FPT_ItemMenu)
-    note("tools menu (%s)" % after)
+    note("tools menu (%s) focused=%s form=%s popup=%s" % (after, piano_roll_has_focus(), ui.getFocusedFormID(), ui.isInPopupMenu()))
     job.update(step="pick", after=after, since=now, tries=1)
 
 
@@ -438,6 +441,8 @@ def step():
             if job["tries"] < MENU_TRIES and now - job["since"] > MENU_RETRY:
                 retry_tools(job, now)
             elif now - job["since"] > MENU_WAIT:
+                note("no menu: focused=%s form=%s visible=%s" % (piano_roll_has_focus(), ui.getFocusedFormID(),
+                                                                 ui.getVisible(midi.widPianoRoll)))
                 finish(False, "FL Studio's piano roll did not answer. Open the piano roll of your bass (F7), click inside it, then press the key again.")
             return
         ui.up()  # from no selection, Up selects the last item: the R9 chords script

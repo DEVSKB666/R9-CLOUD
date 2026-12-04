@@ -151,6 +151,7 @@ class FakeFL(object):
         ui.hideWindow = hide
         ui.setFocused = lambda wid: setattr(fl, "focused_form", wid) if fl.focused_form != -1 else None
         ui.getFocusedFormID = lambda: fl.focused_form
+        ui.getVisible = lambda form: 1
         ui.isInPopupMenu = lambda: fl.menu_open
         ui.getProgTitle = lambda: "ขึ้นใจ.flp - FL Studio 2025"
         ui.closeAllMenu = lambda: None  # leaves the Tools menu open in FL 2026 (measured)
@@ -412,6 +413,24 @@ class OneKey(unittest.TestCase):
         reply = self.press_key()
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["channel"], "Lead")
+
+    def test_a_song_clip_selected_is_never_where_chords_go(self):
+        # A song dropped in the playlist: FL selects its audio clip channel,
+        # which has no piano roll. The chords go on a plugin before it.
+        self.fl.channels = ["Keys", "Kick", "Jillian Rossi - On My Own"]
+        self.fl.types = {1: 0, 2: 4}
+        self.fl.selected = 2
+        reply = self.import_song(self.SONG, name="Song", bass=False)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["channel"], "Keys")
+
+    def test_only_a_song_clip_and_samples_asks_for_an_instrument(self):
+        self.fl.channels = ["Kick", "Jillian Rossi - On My Own"]
+        self.fl.types = {0: 0, 1: 4}
+        self.fl.selected = 1
+        reply = self.import_song(self.SONG, name="Song", bass=False)
+        self.assertFalse(reply["ok"])
+        self.assertTrue(reply.get("needs_channel"), reply)
 
     def import_song(self, chords, **payload):
         """R9-CLOUD's Put in FL: the chart's chords in the script, then IMPORT."""
