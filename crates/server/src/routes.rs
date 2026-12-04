@@ -182,7 +182,8 @@ pub(crate) fn catalog_response(value: Value, headers: &HeaderMap) -> ApiResult<R
 }
 pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query(
-        "SELECT * FROM packs WHERE status='published' ORDER BY created_at DESC LIMIT 200",
+        // A pack with no published sound yet (or any more) has nothing to show.
+        "SELECT * FROM packs p WHERE p.status='published' AND EXISTS(SELECT 1 FROM samples s WHERE s.pack_id=p.id AND s.status='published') ORDER BY p.created_at DESC LIMIT 200",
     )
     .fetch_all(&s.db)
     .await?;
