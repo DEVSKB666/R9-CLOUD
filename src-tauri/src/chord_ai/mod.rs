@@ -232,7 +232,16 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
     let width: usize = m.info.heads.iter().sum();
     drop(guard);
     let mut analysis = analysis;
-    analysis.transcript.played = Some(played(state, source, &send, cancel)?);
+    // The chords stand on their own: if the notes cannot be had, the chart
+    // has none (FL then voices the chords) rather than no chart at all.
+    analysis.transcript.played = match played(state, source, &send, cancel) {
+        Ok(p) => Some(p),
+        Err(_) if cancel.load(Ordering::Relaxed) => anyhow::bail!("Cancelled"),
+        Err(e) => {
+            eprintln!("[chords] the song's notes: {e:#}");
+            None
+        }
+    };
     let root = charts_root(state);
     std::fs::create_dir_all(&root)?;
     let path = unique_file(&root, &file_label(&title));
