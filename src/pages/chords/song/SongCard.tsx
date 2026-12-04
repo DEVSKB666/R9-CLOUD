@@ -15,6 +15,9 @@ import {
   chordAt,
   chordName,
   chordsForFl,
+  hasPlayed,
+  notesForFl,
+  type FlNote,
   chordsInKey,
   degreeOf,
   EDIT_QUALITIES,
@@ -318,6 +321,9 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
   const [editing, setEditing] = useState<number | null>(null);
   const [withBass, setWithBass] = useState(true);
   const [withTempo, setWithTempo] = useState(true);
+  const songNotes = hasPlayed(chart.transcript);
+  const [useSongNotes, setUseSongNotes] = useState(true);
+  const real = songNotes && useSongNotes;
   const position = song.player?.position ?? -1;
   const playing = !!song.player?.playing;
   const current = playing || position > 0 ? bars.findIndex((b) => position >= b.start && position < b.end) : -1;
@@ -333,11 +339,32 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
   }, [current, playing]);
 
   const forFl = useMemo(() => chordsForFl(chart.transcript, bars, from, to), [chart.transcript, bars, from, to]);
+  const played = useMemo(
+    () =>
+      real
+        ? { notes: notesForFl(chart.transcript, bars, from, to, "keys"), bass_notes: withBass ? notesForFl(chart.transcript, bars, from, to, "bass") : [] }
+        : null,
+    [real, chart.transcript, bars, from, to, withBass],
+  );
   const preview = useMemo(() => {
     const limit = PREVIEW_BARS * 4;
     const ticks = forFl.filter(([s]) => s < limit).map(([s, e, r, q, b]) => [s * PPQ, Math.min(e, limit) * PPQ, r, q, b] as typeof forFl[number]);
-    return runFromChords(ticks, PPQ, 4, 4, new Options(options));
-  }, [forFl, options]);
+    const voiced = runFromChords(ticks, PPQ, 4, 4, new Options(options));
+    if (!played) return voiced;
+    // The song's own notes, under the chord names.
+    const inView = (n: FlNote) => n[0] < limit;
+    return {
+      ...voiced,
+      events: played.notes.filter(inView).map(([s, l, pitch, velocity], hit) => ({
+        pitch,
+        time: s * PPQ,
+        length: Math.min(l, limit - s) * PPQ,
+        velocity,
+        hit,
+      })),
+      bass: played.bass_notes.filter(inView).map(([s, l, pitch]) => [pitch, s * PPQ, Math.min(l, limit - s) * PPQ] as [number, number, number]),
+    };
+  }, [forFl, options, played]);
 
   const edited = editing == null ? null : chart.transcript.chords[editing];
   const playingChord = position >= 0 ? chordAt(chart.transcript.chords, position) : null;
@@ -512,6 +539,12 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
               ))}
             </select>
           </label>
+          {songNotes && (
+            <label className="song-toggle">
+              <span>{t("The song's own notes")}</span>
+              <GlassSwitch checked={useSongNotes} onCheckedChange={setUseSongNotes} aria-label={t("The song's own notes")} />
+            </label>
+          )}
           <label className="song-toggle">
             <span>{t("Bass pattern too")}</span>
             <GlassSwitch checked={withBass} onCheckedChange={setWithBass} aria-label={t("Bass pattern too")} />
@@ -529,13 +562,15 @@ function ChartView({ chart, options, song }: { chart: Chart; options: OptionInpu
             {from === 0
               ? t("Place the pattern where the song's audio clip starts: the chords line up with it.")
               : `${t("The pattern starts at the song's bar")} ${bars[from]?.number ?? ""}.`}{" "}
-            {t("Uses your chord style below: voicing, rhythm and register.")}
+            {real
+              ? t("FL gets the notes the song plays (its instruments and bass line), not chords voiced by the app.")
+              : t("Uses your chord style below: voicing, rhythm and register.")}
             {!time.steady ? ` ${t("The tempo moves in this song; FL's notes follow it on average.")}` : ""}
           </small>
           <button
             className="button primary"
-            disabled={song.sending || !forFl.length}
-            onClick={() => void song.putInFl(forFl, withBass, withTempo ? flTempo(chart.transcript) : null)}
+            disabled={song.sending || (!forFl.length && !played?.notes.length)}
+            onClick={() => void song.putInFl(forFl, withBass, withTempo ? flTempo(chart.transcript) : null, played)}
           >
             <Send size={15} />
             {song.sending ? t("Putting in FL…") : t("Put in FL")}

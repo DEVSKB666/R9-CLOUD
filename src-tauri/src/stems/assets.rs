@@ -276,25 +276,6 @@ pub async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
     Ok(status(state))
 }
 
-/// Install only the runtime (other features, e.g. chords, share it).
-pub async fn install_runtime(app: &tauri::AppHandle, state: &State) -> Result<()> {
-    if runtime_dir(state).join(library_file_name()).is_file() {
-        return Ok(());
-    }
-    let manifest = manifest(state).await?;
-    let key = platform();
-    let runtime = manifest
-        .runtimes
-        .get(&key)
-        .with_context(|| format!("The AI runtime is not available for {key} yet"))?
-        .clone();
-    let mut installed = read_installed(state);
-    tokio::fs::create_dir_all(root(state)).await?;
-    install_runtime_from(app, state, &runtime, &mut installed).await?;
-    std::fs::write(root(state).join("installed.json"), serde_json::to_vec(&installed)?)?;
-    Ok(())
-}
-
 async fn install_runtime_from(
     app: &tauri::AppHandle,
     state: &State,

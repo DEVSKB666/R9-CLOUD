@@ -31,7 +31,7 @@ fn player() -> &'static player::StemPlayer {
 }
 
 /// The loaded network is kept for the session; loading costs a few seconds.
-fn model_cache() -> &'static Mutex<Option<TorchModel>> {
+pub(crate) fn model_cache() -> &'static Mutex<Option<TorchModel>> {
     static MODEL: OnceLock<Mutex<Option<TorchModel>>> = OnceLock::new();
     MODEL.get_or_init(|| Mutex::new(None))
 }

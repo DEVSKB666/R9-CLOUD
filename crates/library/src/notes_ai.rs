@@ -334,6 +334,25 @@ mod tests {
         std::fs::write(dir.join("notes.json"), serde_json::to_vec(&notes).unwrap()).unwrap();
     }
 
+    /// R9_SONG=loop.wav cargo test --release -p samplevault-library --lib notes_ai::tests::real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_audio_notes() {
+        let path = std::path::PathBuf::from(std::env::var("R9_SONG").expect("R9_SONG"));
+        let audio = crate::audio::decode_long(&path).unwrap();
+        let mono = crate::audio::resample_hq(&audio.mono(), 1, audio.sample_rate, SAMPLE_RATE).unwrap();
+        let t = std::time::Instant::now();
+        let notes = transcribe(&mono, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        let mut pcs = [0.0f64; 12];
+        for n in &notes {
+            pcs[n.pitch as usize % 12] += n.end - n.start;
+        }
+        eprintln!("{} notes in {:.1}s for {:.0}s of audio", notes.len(), t.elapsed().as_secs_f64(), mono.len() as f64 / SAMPLE_RATE as f64);
+        eprintln!("time per pitch class: {:?}", names.iter().zip(pcs).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>());
+        eprintln!("{:?}", &notes[..notes.len().min(24)].iter().map(|n| format!("{:.2}-{:.2} {}{}", n.start, n.end, names[n.pitch as usize % 12], n.pitch / 12 - 1)).collect::<Vec<_>>());
+    }
+
     #[test]
     fn time_runs_on_across_windows() {
         assert_eq!(frame_time(0), 0.0);

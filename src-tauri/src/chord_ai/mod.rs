@@ -57,7 +57,8 @@ pub struct Status {
 fn status(state: &State) -> Status {
     let stems = stem_assets::status(state);
     let runtime = stem_assets::runtime_dir(state).join(library_file_name()).is_file();
-    let model = MODEL_FILES.iter().all(|f| model_dir(state).join(f).is_file());
+    // The song's notes come from its separated parts: the stem model too.
+    let model = MODEL_FILES.iter().all(|f| model_dir(state).join(f).is_file()) && stems.model;
     Status { installed: runtime && model, runtime, model, supported: stems.supported }
 }
 
@@ -104,7 +105,8 @@ async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
     }
     // A new model replaces the loaded one on the next job.
     *models().lock().unwrap_or_else(|e| e.into_inner()) = None;
-    stem_assets::install_runtime(app, state).await?;
+    // The runtime, and the stem model that separates a song's parts for its notes.
+    stem_assets::install(app, state).await?;
     Ok(status(state))
 }
 
@@ -229,6 +231,8 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
     )?;
     let width: usize = m.info.heads.iter().sum();
     drop(guard);
+    let mut analysis = analysis;
+    analysis.transcript.played = Some(played(state, source, &send, cancel)?);
     let root = charts_root(state);
     std::fs::create_dir_all(&root)?;
     let path = unique_file(&root, &file_label(&title));
@@ -244,6 +248,54 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
     };
     std::fs::write(&path, serde_json::to_vec_pretty(&chart)?)?;
     read_chart(&path)
+}
+
+/// The notes the song plays: its bass and instruments separated (HTDemucs,
+/// without vocals and drums), then Basic Pitch on each.
+fn played(state: &State, source: &Path, send: &dyn Fn(&str, usize, usize), cancel: &AtomicBool) -> Result<ai::Played> {
+    use samplevault_library::stems::{self, Mode, Options, Stage, Stem};
+    use samplevault_library::{audio, notes_ai};
+    let song = audio::decode_long(source)?;
+    let options = Options { stems: vec![Stem::Bass, Stem::Instruments], mode: Mode::Standard, ..Options::default() };
+    let total = stems::planned_segments(&song, &options);
+    send("separating", 0, total);
+    let parts = {
+        let mut cache = crate::stems::model_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.is_none() {
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            *cache = Some(samplevault_library::stems_torch::TorchModel::load(
+                &stem_assets::runtime_dir(state),
+                &stem_assets::model_file(state),
+                threads,
+                true,
+            )?);
+        }
+        let model = cache.as_mut().expect("stem model loaded");
+        stems::separate(
+            model,
+            &song,
+            &options,
+            &mut |stage, done, _| {
+                if stage == Stage::Separate {
+                    send("separating", done, total)
+                }
+            },
+            cancel,
+        )?
+    };
+    ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+    let mut played = ai::Played::default();
+    let count = parts.len();
+    for (i, part) in parts.iter().enumerate() {
+        let mono = audio::resample_hq(&part.audio.mono(), 1, part.audio.sample_rate, notes_ai::SAMPLE_RATE)?;
+        let notes = notes_ai::transcribe(&mono, &mut |done, n| send("notes", i * n + done, count * n), cancel)?;
+        match part.stem {
+            Some(Stem::Bass) => played.bass = notes_ai::bass_line(notes, 60),
+            Some(Stem::Instruments) => played.keys = notes,
+            _ => {}
+        }
+    }
+    Ok(played)
 }
 
 #[tauri::command]

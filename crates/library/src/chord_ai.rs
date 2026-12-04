@@ -134,6 +134,17 @@ pub struct Transcript {
     pub grid: Option<Grid>,
     #[serde(default)]
     pub key: Option<Key>,
+    /// The notes the song plays (Basic Pitch on its separated parts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played: Option<Played>,
+}
+
+/// The notes a song plays, in seconds: its instruments (without vocals and
+/// drums) and its bass line.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Played {
+    pub keys: Vec<crate::notes_ai::Note>,
+    pub bass: Vec<crate::notes_ai::Note>,
 }
 
 impl Transcript {
@@ -185,6 +196,7 @@ pub fn transcribe(
         chords,
         grid: Some(grid),
         key,
+        played: None,
     };
     Ok(Analysis { transcript, probs })
 }

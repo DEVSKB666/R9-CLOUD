@@ -7,6 +7,8 @@ const STEPS: { stages: SongJob["stage"][]; label: string }[] = [
   { stages: ["decoding", "loading"], label: "Opening the song" },
   { stages: ["chords"], label: "Listening for chords" },
   { stages: ["beats"], label: "Finding the beat" },
+  { stages: ["separating"], label: "Separating the instruments" },
+  { stages: ["notes"], label: "Writing down the notes" },
 ];
 
 /** The listening meter: it moves every frame (smooth between the AI's

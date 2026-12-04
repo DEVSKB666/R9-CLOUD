@@ -5,7 +5,7 @@ import { call, errorMessage } from "../../../lib/api";
 import { t } from "../../../lib/i18n";
 import type { KnownChord } from "../../../lib/chords/engine";
 import type { Transfer } from "../../../hooks/useDelivery";
-import type { Chart, ChordSpan } from "./songChart";
+import type { Chart, ChordSpan, FlNote } from "./songChart";
 
 export interface FeatureStatus {
   installed: boolean;
@@ -16,7 +16,7 @@ export interface FeatureStatus {
 
 export interface SongJob {
   jobId: string;
-  stage: "decoding" | "loading" | "chords" | "beats" | "done" | "error" | "cancelled";
+  stage: "decoding" | "loading" | "chords" | "beats" | "separating" | "notes" | "done" | "error" | "cancelled";
   done?: number;
   total?: number;
   title?: string;
@@ -78,9 +78,13 @@ export function songJobFraction(job: SongJob | null): number {
     case "loading":
       return 0.08;
     case "chords":
-      return 0.08 + 0.72 * part;
+      return 0.08 + 0.42 * part;
     case "beats":
-      return 0.8 + 0.18 * part;
+      return 0.5 + 0.08 * part;
+    case "separating":
+      return 0.58 + 0.34 * part;
+    case "notes":
+      return 0.92 + 0.07 * part;
     case "done":
       return 1;
     default:
@@ -99,9 +103,13 @@ export function songJobCeiling(job: SongJob | null): number {
     case "loading":
       return 0.08;
     case "chords":
-      return 0.08 + 0.72 * next;
+      return 0.08 + 0.42 * next;
     case "beats":
-      return 0.8 + 0.18 * next;
+      return 0.5 + 0.08 * next;
+    case "separating":
+      return 0.58 + 0.34 * next;
+    case "notes":
+      return 0.92 + 0.07 * next;
     case "done":
       return 1;
     default:
@@ -169,7 +177,7 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
       if (next.stage === "error" && next.error) notify(next.error, true);
     });
     const transfer = listen<Transfer>("transfer-progress", (event) => {
-      if (event.payload.id.startsWith("chords-") || event.payload.id.startsWith("stems-runtime"))
+      if (event.payload.id.startsWith("chords-") || event.payload.id.startsWith("stems-"))
         setTransfers((v) => ({ ...v, [event.payload.id]: event.payload }));
     });
     return () => {
@@ -337,12 +345,12 @@ export function useSongChords(notify: (message: string, error?: boolean) => void
   }, []);
 
   const putInFl = useCallback(
-    async (chords: KnownChord[], bass: boolean, tempo: number | null) => {
+    async (chords: KnownChord[], bass: boolean, tempo: number | null, played: { notes: FlNote[]; bass_notes: FlNote[] } | null = null) => {
       if (!chart) return;
       setSending(true);
       try {
         const reply = await call<ImportReply>("fl_link_import", {
-          request: { name: chart.title, chords, bass, bass_channel: null, tempo },
+          request: { name: chart.title, chords, bass, bass_channel: null, tempo, notes: played?.notes ?? [], bass_notes: played?.bass_notes ?? [] },
         });
         if (reply.ok) {
           const where = [reply.channel, reply.bass_channel].filter(Boolean).join(" + ");

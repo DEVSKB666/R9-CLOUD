@@ -46,6 +46,22 @@ export interface Transcript {
   chords: ChordSpan[];
   grid?: Grid | null;
   key?: { tonic: number; minor: boolean } | null;
+  /** The notes the song plays (seconds), from its separated parts. */
+  played?: { keys: PlayedNote[]; bass: PlayedNote[] } | null;
+}
+
+export interface PlayedNote {
+  start: number;
+  end: number;
+  pitch: number;
+  velocity: number;
+}
+
+/** [start, length, MIDI pitch, velocity 0..1], in beats as FL takes them. */
+export type FlNote = [number, number, number, number];
+
+export function hasPlayed(transcript: Transcript): boolean {
+  return !!transcript.played && (transcript.played.keys.length > 0 || transcript.played.bass.length > 0);
 }
 
 export interface Chart {
@@ -258,6 +274,28 @@ export function chordsForFl(transcript: Transcript, bars: Bar[], from: number, t
     out.push([start, end, c.root, c.quality, c.bass ?? null]);
   }
   return out;
+}
+
+/** The song's own notes for FL, on the same beats as chordsForFl: from the
+ *  song's start (bar 1) or the chosen bar, cut at the last bar. */
+export function notesForFl(transcript: Transcript, bars: Bar[], from: number, to: number, part: "keys" | "bass"): FlNote[] {
+  const notes = transcript.played?.[part];
+  if (!bars.length || !notes?.length) return [];
+  const time = timeline(transcript);
+  const a = bars[Math.max(0, Math.min(from, bars.length - 1))];
+  const b = bars[Math.max(0, Math.min(to, bars.length - 1))];
+  const origin = from <= 0 ? time.zero : a.beat;
+  const lowest = from <= 0 ? -Infinity : a.beat;
+  const finish = b === bars[bars.length - 1] ? time.beatAt(transcript.duration) : b.beat + time.perBar;
+  const round = (x: number) => Math.round(x * 1e4) / 1e4;
+  const out: FlNote[] = [];
+  for (const n of notes) {
+    const s = time.beatAt(n.start);
+    const e = Math.min(finish, time.beatAt(n.end));
+    if (s < lowest || s >= finish || e - s < 0.02) continue;
+    out.push([round(Math.max(0, s - origin)), round(e - s), n.pitch, Math.round(n.velocity * 100) / 100]);
+  }
+  return out.sort((x, y) => x[0] - y[0] || x[2] - y[2]);
 }
 
 /** The FL tempo for the chart: the grid's, to a tenth of a BPM. */
