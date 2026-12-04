@@ -242,7 +242,7 @@ class OneKey(unittest.TestCase):
         payload.setdefault("menu_ok", True)
         body = json.dumps(payload).encode("ascii")
         self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x12]) + body + bytes([0xF7])))
-        for _ in range(40):
+        for _ in range(200):  # FL idles until the job is done (or gives up)
             self.link["OnIdle"]()
         return replies(self.fl, 0x11)[-1]
 
@@ -422,7 +422,7 @@ class OneKey(unittest.TestCase):
         payload.setdefault("bass", True)
         body = json.dumps(payload).encode("ascii")
         self.link["OnSysEx"](Event(bytes([0xF0, 0x7D, ord("R"), ord("9"), 0x16]) + body + bytes([0xF7])))
-        for _ in range(40):
+        for _ in range(200):  # FL idles until the job is done (or gives up)
             self.link["OnIdle"]()
         return replies(self.fl, 0x11)[-1]
 

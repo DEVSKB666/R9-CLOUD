@@ -473,12 +473,7 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
     write_bridge_settings(app, &settings, now + 30)?;
     let problem = menu_problem(app);
     if bring_fl_forward {
-        if let Some(path) = crate::chords::fl_studio_path(app) {
-            if cfg!(target_os = "macos") {
-                let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
-                tokio::time::sleep(Duration::from_millis(400)).await;
-            }
-        }
+        bring_fl_to_front(app).await;
     }
     let before = reply_count();
     send(
@@ -499,6 +494,37 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
     let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
     tracing::warn!(?trace, "FL Studio chords did not arrive");
     bail!("{}", explain_timeout(trace.as_ref()))
+}
+
+/// Bring FL Studio to the front and wait until macOS says it is there (keys
+/// and menus only reach the front app). Up to 3 s, then go on anyway.
+async fn bring_fl_to_front(app: &tauri::AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(path) = crate::chords::fl_studio_path(app) else { return };
+    let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
+    for _ in 0..30 {
+        if fl_is_front() {
+            tokio::time::sleep(Duration::from_millis(150)).await; // its windows settle
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tracing::warn!("FL Studio did not come to the front");
+}
+
+fn fl_is_front() -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("/usr/bin/lsappinfo")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let front = run(&["front"]);
+    let front = front.trim();
+    !front.is_empty() && run(&["info", "-only", "name", front]).contains("FL Studio")
 }
 
 /// Why no chords arrived, from the Link script's trace (None: it did not answer).
@@ -562,12 +588,7 @@ async fn import(app: &tauri::AppHandle, state: &State, request: &ImportRequest) 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     install_script_text(app, script_with(import_body(&settings, request, now + 30)))?;
     let problem = menu_problem(app);
-    if let Some(path) = crate::chords::fl_studio_path(app) {
-        if cfg!(target_os = "macos") {
-            let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        }
-    }
+    bring_fl_to_front(app).await;
     let before = reply_count();
     let sent = send(
         app,

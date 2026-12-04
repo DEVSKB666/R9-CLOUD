@@ -60,9 +60,9 @@ CHORD_WORDS = ("chord", "pad", "keys", "piano", "rhodes", "organ", "synth", "plu
 # What FL reports when a piano roll script edits notes: HW_Dirty_Undo (0x20000)
 # on FL Studio 2026; HW_Dirty_Patterns on others.
 NOTES_CHANGED = 0x20000 | 1024
-MENU_WAIT = 1.5  # seconds for the Tools menu to open
-MENU_RETRY = 0.35  # no menu yet: show the piano roll again and press once more
-MENU_TRIES = 3
+MENU_WAIT = 1.5  # seconds for the Tools menu to open after the last try
+MENU_RETRY = 0.45  # no menu yet: show the piano roll again and press once more
+MENU_TRIES = 10  # FL may still be coming to the front: keep trying for ~4.5 s
 SCRIPT_WAIT = 8.0  # seconds for the chords script to report its edit
 SETTLE = 0.03  # seconds after FL's edit report before going on
 STATE = {"job": None, "changed": None,
@@ -361,8 +361,9 @@ def retry_tools(job, now):
     once more."""
     close_menu()
     show_channel(roll_channel(job))
+    focus_piano_roll()
     press(midi.FPT_ItemMenu)
-    note("tools menu again (try %d)" % (job["tries"] + 1))
+    note("tools menu again (try %d, focused %s)" % (job["tries"] + 1, piano_roll_has_focus()))
     job.update(since=now, tries=job["tries"] + 1)
 
 
