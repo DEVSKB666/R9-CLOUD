@@ -289,3 +289,34 @@ fn duplicate_pack_names_in_two_producer_collection_keep_boundaries() {
         l.pack_title("Collection.zip", paths[1])
     );
 }
+
+#[test]
+fn logic_song_projects_are_one_pack_named_after_the_top_folder() {
+    let paths = [
+        "Remake Projects/Unfold - LOGIC PRO X/Audio Files/vocal.wav",
+        "Remake Projects/Unfold - LOGIC PRO X/Bounces/drums.wav",
+        "Remake Projects/Mother - LOGIC PRO X/Audio Files/pad.wav",
+        "Remake Projects/Look at the Sky - LOGIC PRO X/Audio Files/lead.wav",
+        "Remake Projects/Get Your Wish - LOGIC PRO X/Samples/kick.wav",
+        "Remake Projects/Something Comforting - LOGIC PRO X/Audio Files/keys.wav",
+    ];
+    let layout = Layout::detect("Remake Projects", paths);
+    assert_eq!(layout.groups().len(), 1, "{:?}", layout.groups());
+    assert_eq!(layout.groups()[0].name, "Remake Projects");
+    for path in paths {
+        assert_eq!(layout.pack_title("Remake Projects", path), "Remake Projects");
+    }
+    // The song folders stay inside the pack, as its folders.
+    assert_eq!(layout.categories(paths[2])[0], "Mother - LOGIC PRO X");
+}
+
+#[test]
+fn logicx_bundles_are_one_pack() {
+    let paths = [
+        "Song Starters/Night.logicx/Media/Audio Files/a.wav",
+        "Song Starters/Dawn.logicx/Media/Audio Files/b.wav",
+        "Song Starters/Rain.logicx/Alternatives/000/Freeze Files/c.aif",
+    ];
+    let layout = Layout::detect("Song Starters Bundle", paths);
+    assert_eq!(layout.groups().len(), 1, "{:?}", layout.groups());
+}

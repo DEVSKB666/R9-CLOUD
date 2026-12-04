@@ -133,6 +133,17 @@ fn content(path: &str) -> bool {
     crate::audio::validate_audio_extension(std::path::Path::new(path)).is_ok()
         || std::path::Path::new(path).extension().and_then(|v|v.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(),"fst"|"mid"|"midi"|"fxp"|"fxb"|"serumpreset"|"vstpreset"))
 }
+/// A folder that is a song project for a DAW, not a pack of its own.
+fn daw_project(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.split('/').any(|p| p.ends_with(".logicx") || p.ends_with(".band") || p.ends_with(" project")) {
+        return true;
+    }
+    let words = crate::taxonomy::words(name);
+    [" logic pro ", " logic project ", " ableton project ", " fl studio project ", " project files ", " daw template ", " logic template "]
+        .iter()
+        .any(|m| words.contains(m))
+}
 fn genre_folder(name: &str) -> bool {
     let text = crate::taxonomy::words(name);
     let normalized = text.trim();
@@ -426,7 +437,28 @@ impl Layout {
                 || folders
                     .iter()
                     .any(|g| folders.iter().filter(|v| v.name == g.name).count() > 1);
-            if common.is_some() || !bundle {
+            // Song projects for a DAW ("Unfold - LOGIC PRO X", "Mother - LOGIC
+            // PRO X", a ".logicx" bundle) are one product: the top folder.
+            let suffixes = folders
+                .iter()
+                .map(|g| {
+                    [" - ", " – ", " — "]
+                        .iter()
+                        .find_map(|sep| g.name.rsplit_once(sep).map(|(_, s)| crate::taxonomy::words(s)))
+                })
+                .collect::<Vec<_>>();
+            let common_suffix = suffixes.first().cloned().flatten().filter(|s| {
+                s.trim().len() >= 3 && suffixes.iter().all(|v| v.as_deref() == Some(s.as_str()))
+            });
+            let projects = folders.iter().all(|g| daw_project(&g.folder) || daw_project(&g.name));
+            if common_suffix.is_some() || projects {
+                folders = vec![PackFolder {
+                    folder: String::new(),
+                    name: group_title.to_owned(),
+                    basis: "daw-projects".into(),
+                    needs_review: false,
+                }];
+            } else if common.is_some() || !bundle {
                 folders = vec![PackFolder {
                     folder: String::new(),
                     name: common.unwrap_or_else(|| group_title.to_owned()),
