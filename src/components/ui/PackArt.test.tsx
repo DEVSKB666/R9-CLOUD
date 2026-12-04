@@ -20,3 +20,44 @@ it("loads a pack cover again after sign-in when the first attempts failed", asyn
   expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/webp;base64,AAAA");
   vi.useRealTimers();
 });
+
+it("keeps trying a missing cover, less and less often, and shows it when it arrives", async () => {
+  vi.useFakeTimers();
+  const { PackArt, resetCoversForTests } = await import("./Waveform");
+  resetCoversForTests();
+  call.mockReset();
+  call.mockRejectedValue(new Error("not made yet"));
+  const { container } = render(<PackArt name="Late" coverAssetId="cover-late" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  const tries = call.mock.calls.length;
+  expect(tries).toBeGreaterThan(5);
+  expect(tries).toBeLessThan(12);
+  call.mockResolvedValue("data:image/webp;base64,BBBB");
+  await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/webp;base64,BBBB");
+  vi.useRealTimers();
+});
+
+it("loads at most six covers at once", async () => {
+  vi.useFakeTimers();
+  const { PackArt, resetCoversForTests } = await import("./Waveform");
+  resetCoversForTests();
+  call.mockReset();
+  let open = 0, most = 0;
+  call.mockImplementation(() => {
+    open++; most = Math.max(most, open);
+    return new Promise((r) => setTimeout(() => { open--; r("data:image/webp;base64,CC"); }, 100));
+  });
+  render(<>{Array.from({ length: 20 }, (_, i) => <PackArt key={i} coverAssetId={`c${i}`} />)}</>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(call).toHaveBeenCalledTimes(20);
+  expect(most).toBe(6);
+  vi.useRealTimers();
+});
+
+it("a pack without artwork shows its initials", async () => {
+  const { monogram } = await import("./Waveform");
+  expect(monogram("DVRKCLOUD Melodic Bass Vol.2")).toBe("DM");
+  expect(monogram("Lonely Studios History Rocktronic Sample Pack")).toBe("LS");
+  expect(monogram("HIT KIT V3")).toBe("HK");
+});

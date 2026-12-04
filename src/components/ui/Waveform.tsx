@@ -4,8 +4,55 @@ import { call, time } from "../../lib/api";
 import { WaveCanvas } from "./WaveCanvas";
 import type { WaveformLevelV4 } from "../../hooks/waveforms";
 
-const coverCache = new Map<string, Promise<string>>();
 const COVER_RETRY_EVENT = "samplevault-covers-retry";
+/** Covers that loaded (data URLs), newest last. Failures are never kept. */
+const coverCache = new Map<string, string>();
+const coverRequests = new Map<string, Promise<string>>();
+const COVER_CACHE_SIZE = 300;
+/** At most this many covers load at once (a pack list mounts many). */
+const COVER_PARALLEL = 6;
+let coverRunning = 0;
+const coverQueue: (() => void)[] = [];
+/** Wait before each new try after a cover failed: grows, then stays at a minute. */
+export const COVER_RETRY_MS = [1500, 3000, 6000, 12_000, 24_000, 48_000, 60_000];
+
+function fetchCover(id: string): Promise<string> {
+  const cached = coverCache.get(id);
+  if (cached) return Promise.resolve(cached);
+  let request = coverRequests.get(id);
+  if (request) return request;
+  request = new Promise<string>((resolve, reject) => {
+    const run = () => {
+      coverRunning++;
+      call<string>("cover_preview", { id })
+        .then((url) => {
+          if (typeof url !== "string" || !url.startsWith("data:image/")) throw new Error("Not an image");
+          coverCache.delete(id);
+          coverCache.set(id, url);
+          if (coverCache.size > COVER_CACHE_SIZE) coverCache.delete(coverCache.keys().next().value!);
+          resolve(url);
+        })
+        .catch(reject)
+        .finally(() => {
+          coverRunning--;
+          coverRequests.delete(id);
+          coverQueue.shift()?.();
+        });
+    };
+    if (coverRunning < COVER_PARALLEL) run();
+    else coverQueue.push(run);
+  });
+  coverRequests.set(id, request);
+  return request;
+}
+
+/** For tests: forget every loaded cover. */
+export function resetCoversForTests() {
+  coverCache.clear();
+  coverRequests.clear();
+  coverQueue.length = 0;
+  coverRunning = 0;
+}
 /** Ask every pack cover that failed (e.g. before sign-in) to load again. */
 export function retryCovers() {
   window.dispatchEvent(new Event(COVER_RETRY_EVENT));
@@ -257,6 +304,15 @@ export const Waveform = memo(function Waveform({
     </div>
   );
 });
+/** Two letters for a pack without artwork: "DVRKCLOUD Melodic Bass" → "DM". */
+export function monogram(name: string): string {
+  const words = name
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w && !/^(vol|the|of|and|sample|samples|pack|by)$/i.test(w));
+  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "").slice(0, 2)).toUpperCase();
+}
+
 export function PackArt({
   color = "mint",
   name = "",
@@ -268,49 +324,63 @@ export function PackArt({
   small?: boolean;
   coverAssetId?: string | null;
 }) {
-  const [cover, setCover] = useState<{ id: string; url: string } | null>(null);
+  const [cover, setCover] = useState<{ id: string; url: string } | null>(() =>
+    coverAssetId && coverCache.has(coverAssetId) ? { id: coverAssetId, url: coverCache.get(coverAssetId)! } : null,
+  );
+  const [broken, setBroken] = useState(0);
   useEffect(() => {
     if (!coverAssetId) return;
     let active = true;
     let retry: number | undefined;
     let loaded = false;
+    let tries = 0;
     const id = coverAssetId;
-    const load = (retries: number) => {
-      let request = coverCache.get(id);
-      if (!request) {
-        request = call<string>("cover_preview", { id });
-        coverCache.set(id, request);
-        if (coverCache.size > 100) coverCache.delete(coverCache.keys().next().value!);
-      }
-      void request.then((url) => {
-        if (active && url.startsWith("data:image/")) {
+    const load = () => {
+      window.clearTimeout(retry);
+      fetchCover(id).then(
+        (url) => {
+          if (!active) return;
           loaded = true;
           setCover({ id, url });
-        }
-      }).catch(() => {
-        if (coverCache.get(id) === request) coverCache.delete(id);
-        if (active && retries > 0) {
-          retry = window.setTimeout(() => load(retries - 1), (3 - retries) * 1500);
-        }
-      });
+        },
+        () => {
+          if (!active) return;
+          // Not there yet (signed out, not made on the server yet, network):
+          // keep trying while the cover is on screen, less and less often.
+          retry = window.setTimeout(load, COVER_RETRY_MS[Math.min(tries++, COVER_RETRY_MS.length - 1)]);
+        },
+      );
     };
-    load(2);
-    // Covers need a signed-in session. Load again after sign-in or sync
-    // instead of staying on the placeholder for the rest of the session.
+    load();
+    // Sign-in, a sync, the network or the window coming back: try now.
     const again = () => {
-      if (loaded) return;
-      window.clearTimeout(retry);
-      load(2);
+      if (loaded || !active) return;
+      tries = 0;
+      load();
     };
     window.addEventListener(COVER_RETRY_EVENT, again);
+    window.addEventListener("online", again);
+    window.addEventListener("focus", again);
     return () => {
       active = false;
       window.clearTimeout(retry);
       window.removeEventListener(COVER_RETRY_EVENT, again);
+      window.removeEventListener("online", again);
+      window.removeEventListener("focus", again);
     };
-  }, [coverAssetId]);
+  }, [coverAssetId, broken]);
   if (cover && cover.id === coverAssetId)
-    return <div className={`pack-art cover-art ${small ? "small" : ""}`} aria-hidden="true"><img src={cover.url} alt="" loading="lazy" onError={() => setCover(null)} /></div>;
+    return <div className={`pack-art cover-art ${small ? "small" : ""}`} aria-hidden="true"><img
+          src={cover.url}
+          alt=""
+          loading="lazy"
+          onError={() => {
+            // A bad image: forget it and load it again.
+            coverCache.delete(cover.id);
+            setCover(null);
+            setBroken((n) => n + 1);
+          }}
+        /></div>;
   return (
     <div
       className={`pack-art ${color} ${small ? "small" : ""}`}
@@ -318,6 +388,7 @@ export function PackArt({
     >
       <div className="art-orbit" />
       <div className="art-lines" />
+      {small && name && <span className="art-monogram">{monogram(name)}</span>}
       {!small && (
         <>
           <span className="art-label">{t("R9-CLOUD COLLECTION")}</span>

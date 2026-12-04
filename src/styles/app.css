@@ -4467,3 +4467,18 @@ body { line-height:1.6; }
 .import-worker-status > div { flex:1; }
 .import-worker-status h3,.import-worker-status p { margin:0; }
 .import-worker-status p,.import-worker-status > span { color:var(--muted); }
+
+/* A small pack art without a cover: the pack's initials on its colour. */
+.pack-art .art-monogram {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display, inherit);
+  font-size: 0.82em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: rgb(255 255 255 / 0.92);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+}
