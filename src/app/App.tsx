@@ -272,22 +272,38 @@ export default function App() {
             >
               {w.notifications.length ? (
                 <AnimatedList className="notification-list">
-                  {w.notifications.map((n) => (
-                    <article key={n.id}>
-                      <span className="notification-icon">
-                        <Package size={16} />
-                      </span>
-                      <div>
-                        <strong>{t(n.title)}</strong>
-                        <p>{notificationBody(n.body)}</p>
-                        <time>
-                          {new Date(n.createdAt).toLocaleString(
-                            w.preferences?.language === "th" ? "th-TH" : "en",
-                          )}
-                        </time>
-                      </div>
-                    </article>
-                  ))}
+                  {w.notifications.map((n) => {
+                    const pack = n.pack ? w.packs.find((p) => p.name === n.pack || p.id === n.pack) : undefined;
+                    return (
+                      <article
+                        key={n.id}
+                        className={pack ? "is-pack" : undefined}
+                        role={pack ? "button" : undefined}
+                        tabIndex={pack ? 0 : undefined}
+                        onClick={pack ? () => { setNotificationsOpen(false); w.openPack(pack.id); } : undefined}
+                        onKeyDown={pack ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setNotificationsOpen(false); w.openPack(pack.id); } } : undefined}
+                      >
+                        {pack ? (
+                          <span className="notification-art">
+                            <PackArt small color={pack.color} name={pack.name} coverAssetId={pack.coverAssetId} />
+                          </span>
+                        ) : (
+                          <span className="notification-icon">
+                            <Package size={16} />
+                          </span>
+                        )}
+                        <div>
+                          <strong>{n.pack ? n.pack : t(n.title)}</strong>
+                          <p>{n.pack ? `${t(n.title)} · ${notificationBody(n.body)}` : notificationBody(n.body)}</p>
+                          <time>
+                            {new Date(n.createdAt).toLocaleString(
+                              w.preferences?.language === "th" ? "th-TH" : "en",
+                            )}
+                          </time>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </AnimatedList>
               ) : (
                 <div className="popover-empty">
@@ -676,6 +692,8 @@ function Sidebar({
   );
 }
 function notificationBody(body: string) {
-  const match = /^(\d+) sounds added to your library$/.exec(body);
-  return match ? `${match[1]} ${t("sounds added to your library")}` : body;
+  const added = /^(\d+) sounds added to your library$/.exec(body);
+  if (added) return `${Number(added[1]).toLocaleString()} ${t("sounds added to your library")}`;
+  const sounds = /^(\d+) sounds$/.exec(body);
+  return sounds ? `${Number(sounds[1]).toLocaleString()} ${t("sounds")}` : body;
 }

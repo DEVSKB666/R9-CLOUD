@@ -1303,5 +1303,8 @@
   "Writing down the notes": "ถอดโน้ต",
   "The song's own notes": "โน้ตจริงจากเพลง",
   "FL gets the notes the song plays (its instruments and bass line), not chords voiced by the app.": "FL จะได้โน้ตที่เพลงเล่นจริง (เครื่องดนตรีและเบสไลน์) ไม่ใช่คอร์ดที่แอปเรียงให้",
-  "Add an instrument channel for the chords (any plugin), then try again": "โปรเจคนี้ยังไม่มีเครื่องดนตรีให้ใส่คอร์ด เพิ่มปลั๊กอินเครื่องดนตรีสักตัวใน Channel Rack (เช่น FLEX) แล้วกดใส่ลง FL อีกครั้ง"
+  "Add an instrument channel for the chords (any plugin), then try again": "โปรเจคนี้ยังไม่มีเครื่องดนตรีให้ใส่คอร์ด เพิ่มปลั๊กอินเครื่องดนตรีสักตัวใน Channel Rack (เช่น FLEX) แล้วกดใส่ลง FL อีกครั้ง",
+  "And": "และอีก",
+  "more packs": "แพ็ก",
+  "New pack arrived": "แพ็กใหม่มาแล้ว"
 }

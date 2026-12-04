@@ -43,3 +43,34 @@ describe("Toaster", () => {
     expect(getToasts()).toEqual([]);
   });
 });
+
+describe("a pack that just arrived", () => {
+  afterEach(() => act(() => clearToasts()));
+
+  it("shows its name and count, and opens it", async () => {
+    const { packToast } = await import("../../lib/toast");
+    const open = vi.fn();
+    render(<Toaster />);
+    act(() => {
+      packToast({ name: "DVRKCLOUD Melodic Bass Vol.2", count: 204, newPack: true, open });
+    });
+    const card = screen.getByRole("status");
+    expect(card.textContent).toContain("DVRKCLOUD Melodic Bass Vol.2");
+    expect(card.textContent).toContain("204");
+    expect(card.className).toContain("is-new");
+    fireEvent.click(screen.getByText("DVRKCLOUD Melodic Bass Vol.2"));
+    expect(open).toHaveBeenCalledOnce();
+    expect(getToasts()).toHaveLength(0);
+  });
+
+  it("the same pack again updates its card", async () => {
+    const { packToast } = await import("../../lib/toast");
+    render(<Toaster />);
+    act(() => {
+      packToast({ name: "HIT KIT V3", count: 10, newPack: false, open: () => {} });
+      packToast({ name: "HIT KIT V3", count: 25, newPack: false, open: () => {} });
+    });
+    expect(getToasts()).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toContain("25");
+  });
+});

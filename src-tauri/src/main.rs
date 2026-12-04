@@ -170,6 +170,7 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
         err(error)
     })?;
     let _ = app.emit("library-changed", ());
+    drive::announce(&app, &result);
     Ok(result)
 }
 #[tauri::command]

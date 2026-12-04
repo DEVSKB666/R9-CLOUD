@@ -4,7 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { call, errorMessage, isUiPreview } from "../lib/api";
 import { applyPreferences, t } from "../lib/i18n";
-import { toast } from "../lib/toast";
+import { packToast, toast } from "../lib/toast";
 import { retryCovers } from "../components/ui/Waveform";
 import { controlPlayback, getPlayback, beginPlaybackSelection, failPlaybackSelection } from "./playback";
 import type {
@@ -26,10 +26,20 @@ export interface Pack {
   coverAssetId?: string | null;
   folders: string[];
 }
+interface ArrivedPackEvent {
+  pack: string;
+  packId: string;
+  count: number;
+  newPack: boolean;
+  coverAssetId?: string | null;
+}
+
 export interface Notification {
   id: string;
   title: string;
   body: string;
+  /** The pack it is about (empty for library-wide news). */
+  pack?: string;
   createdAt: number;
   read: boolean;
 }
@@ -53,6 +63,7 @@ const emptySession: Session = {
 };
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
+  const openPackRef = useRef<(id: string) => void>(() => {});
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
     [search, setSearch] = useState(""),
@@ -229,6 +240,19 @@ export function useWorkspace() {
       status: setConnection,
     });
     const c = listen<{ status: CatalogConnection }>("catalog-status", ({ payload: { status } }) => alerts.update(status));
+    // Packs that just arrived: a card each (the newest three), the rest counted.
+    const d = listen<ArrivedPackEvent[]>("packs-arrived", ({ payload }) => {
+      const shown = [...payload].sort((x, y) => Number(y.newPack) - Number(x.newPack) || y.count - x.count);
+      for (const p of shown.slice(0, 3))
+        packToast({
+          name: p.pack,
+          count: p.count,
+          newPack: p.newPack,
+          coverAssetId: p.coverAssetId,
+          open: () => openPackRef.current(p.packId || p.pack),
+        });
+      if (shown.length > 3) toast(`${t("And")} ${shown.length - 3} ${t("more packs")}`, "info");
+    });
     return () => {
       disposed = true;
       clearTimeout(refreshTimer);
@@ -237,6 +261,7 @@ export function useWorkspace() {
       void a.then((f) => f());
       void b.then((f) => f());
       void c.then((f) => f());
+      void d.then((f) => f());
     };
   }, [refreshAll, loadNotifications, notify, refreshSession]);
   const play = useCallback(
@@ -317,6 +342,7 @@ export function useWorkspace() {
     setSearch("");
     setQuery({ text: "", offset: 0, limit: 100 });
   }, []);
+  openPackRef.current = openPack;
   const searchFor = useCallback((value: string) => {
     setSearch(value);
     setQuery((q) => ({ ...q, offset: 0 }));

@@ -451,6 +451,8 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
         .unwrap_or_default();
     let mut added = 0usize;
     let mut changed = 0usize;
+    // Sounds that arrived (new, or back after being removed), by pack.
+    let mut arrived: std::collections::BTreeMap<String, Arrival> = Default::default();
     loop {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("cursor", &cursor)
@@ -488,6 +490,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             );
             let existing = state.library.record(id).ok();
             let fresh = existing.is_none();
+            let returned = existing.as_ref().is_some_and(|r| r.sample.cloud_state == "removed");
             let mut sample = existing
                 .as_ref()
                 .map(|v| v.sample.clone())
@@ -589,6 +592,14 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             if fresh {
                 added += 1;
             }
+            if fresh || returned {
+                let entry = arrived.entry(sample.pack.clone()).or_default();
+                entry.count += 1;
+                entry.pack_id = sample.pack_id.clone();
+                if entry.cover_asset_id.is_none() {
+                    entry.cover_asset_id = sample.cover_asset_id.clone();
+                }
+            }
             changed += 1;
         }
         cursor = result["cursor"]
@@ -601,20 +612,40 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             break;
         }
     }
-    if added > 0 {
-        let catalog = samplevault_library::cloud::Catalog::new(state.library.clone())?;
-        catalog.notify(
-            if initial {
-                "Library connected"
-            } else {
-                "New sounds"
-            },
-            &format!("{added} sounds added to your library"),
-            "",
-            "",
-        )?;
+    let catalog = samplevault_library::cloud::Catalog::new(state.library.clone())?;
+    let mut packs = Vec::new();
+    if initial {
+        if added > 0 {
+            catalog.notify("Library connected", &format!("{added} sounds added to your library"), "", "")?;
+        }
+    } else {
+        for (pack, arrival) in &arrived {
+            // A pack whose every sound just arrived is a new pack.
+            let total = state.library.pack_sample_count(pack)?;
+            let new_pack = total <= arrival.count;
+            catalog.notify(
+                if new_pack { "New pack arrived" } else { "New sounds" },
+                &format!("{} sounds", arrival.count),
+                "",
+                pack,
+            )?;
+            packs.push(json!({
+                "pack": pack,
+                "packId": arrival.pack_id,
+                "count": arrival.count,
+                "newPack": new_pack,
+                "coverAssetId": arrival.cover_asset_id,
+            }));
+        }
     }
-    Ok(json!({"added":added,"changed":changed,"cursor":cursor}))
+    Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs}))
+}
+
+#[derive(Default)]
+struct Arrival {
+    count: usize,
+    pack_id: String,
+    cover_asset_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -650,16 +681,25 @@ pub fn catalog_failure_status(error: &anyhow::Error) -> &'static str {
     }
 }
 
+/// Tell the app what a catalog sync brought: the library changed, the bell
+/// has news, and which packs just arrived (for the new-pack card).
+pub fn announce(app: &tauri::AppHandle, result: &Value) {
+    if result["changed"].as_u64().unwrap_or(0) > 0 {
+        let _ = app.emit("library-changed", ());
+        let _ = app.emit("cloud-notification", ());
+    }
+    if result["packs"].as_array().is_some_and(|p| !p.is_empty()) {
+        let _ = app.emit("packs-arrived", result["packs"].clone());
+    }
+}
+
 pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
     let mut failures = 0;
     loop {
         let mut connected_at = None;
         let result: Result<()> = async {
             let initial = sync_catalog(&state).await?;
-            if initial["changed"].as_u64().unwrap_or(0) > 0 {
-                let _ = app.emit("library-changed", ());
-                let _ = app.emit("cloud-notification", ());
-            }
+            announce(&app, &initial);
             let settings = state.library.settings()?;
             let url = remote::api_url(&settings, "/v1/events")?;
             let client = reqwest::Client::builder()
@@ -681,10 +721,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 }
                 if decoder.push(&chunk)? > 0 {
                     let result = sync_catalog(&state).await?;
-                    if result["changed"].as_u64().unwrap_or(0) > 0 {
-                        let _ = app.emit("library-changed", ());
-                        let _ = app.emit("cloud-notification", ());
-                    }
+                    announce(&app, &result);
                 }
             }
             Ok(())
@@ -1109,6 +1146,50 @@ mod transfer_tests {
         let result=remote::FORBID_AUTH_LOOKUP.scope(true,sync_catalog(&state)).await.unwrap();
         assert_eq!(result["changed"],0);assert_eq!(state.library.get_value("remote_catalog_cursor").unwrap().as_deref(),Some("00000000000000000001"));
         server.await.unwrap();
+    }
+
+    /// One catalog page served for each sync, in order.
+    async fn catalog_pages(pages: Vec<String>) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for body in pages {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![0; 8192];
+                let _ = socket.read(&mut bytes).await.unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+                socket.write_all(body.as_bytes()).await.unwrap();
+            }
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn new_sounds_are_told_pack_by_pack() {
+        let sample = |id: char, pack: &str| json!({"action":"upsert","sample":{"id":id.to_string().repeat(64),"name":"S","filename":"s.wav","packName":pack,"packId":format!("id-{pack}"),"coverAssetId":"c".repeat(64)}});
+        let first = json!({"cursor":"00000000000000000001","hasMore":false,"events":[sample('a',"Old Pack")]}).to_string();
+        let second = json!({"cursor":"00000000000000000004","hasMore":false,"events":[sample('b',"Fresh Pack"),sample('c',"Fresh Pack"),sample('d',"Old Pack")]}).to_string();
+        let t = tempfile::tempdir().unwrap();
+        let (port, server) = catalog_pages(vec![first, second]).await;
+        let state = state(&t, port);
+        let connected = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        assert_eq!(connected["packs"], json!([])); // the first sync is the library connecting, not news
+        let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            result["packs"],
+            json!([
+                {"pack":"Fresh Pack","packId":"id-Fresh Pack","count":2,"newPack":true,"coverAssetId":"c".repeat(64)},
+                {"pack":"Old Pack","packId":"id-Old Pack","count":1,"newPack":false,"coverAssetId":"c".repeat(64)},
+            ])
+        );
+        let told = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap().notifications(false).unwrap();
+        let told: Vec<(String, String, String)> = told.as_array().unwrap().iter()
+            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into()))
+            .collect();
+        assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "2 sounds".into())), "{told:?}");
+        assert!(told.contains(&("New sounds".into(), "Old Pack".into(), "1 sounds".into())), "{told:?}");
+        assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into())), "{told:?}");
     }
 
 }

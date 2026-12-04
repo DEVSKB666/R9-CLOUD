@@ -586,6 +586,16 @@ impl Library {
         Ok(Some(sample))
     }
 
+    /// Sounds of a pack (by name) the library has, not counting removed ones.
+    pub fn pack_sample_count(&self, pack: &str) -> Result<usize> {
+        let n: i64 = self.connect()?.query_row(
+            "SELECT count(*) FROM samples WHERE json_extract(payload,'$.pack')=?1 AND COALESCE(json_extract(payload,'$.cloudState'),'')!='removed'",
+            [pack],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     pub fn record(&self, id: &str) -> Result<SampleRecord> {
         use rusqlite::OptionalExtension;
         let db = self.connect()?;
