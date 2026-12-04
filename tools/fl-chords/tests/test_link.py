@@ -415,7 +415,9 @@ class OneKey(unittest.TestCase):
 
     def import_song(self, chords, **payload):
         """R9-CLOUD's Put in FL: the chart's chords in the script, then IMPORT."""
-        self.embed(options={"style": "Basic", "rhythm": "Sustain"}, **{"import": {"chords": chords, "bass": payload.get("bass", True)}})
+        job = {"chords": chords, "bass": payload.get("bass", True)}
+        job.update(payload.pop("played", {}))
+        self.embed(options={"style": "Basic", "rhythm": "Sustain"}, **{"import": job})
         payload.setdefault("menu_ok", True)
         payload.setdefault("bass", True)
         body = json.dumps(payload).encode("ascii")
@@ -451,6 +453,16 @@ class OneKey(unittest.TestCase):
         self.assertTrue(self.fl.score(2, 1).notes)
         self.assertFalse(self.fl.score(2, 0).notes)
         self.assertEqual(self.fl.rec_events, [])  # no tempo asked
+
+    def test_the_songs_own_notes_go_in_as_they_are(self):
+        played = {"notes": [[0, 1.5, 64, 0.8], [0, 1.5, 67, 0.7], [2.25, 0.5, 72, 0.9]],
+                  "bass_notes": [[0, 3.75, 33, 0.9]]}
+        reply = self.import_song(self.SONG, name="Song", played=played)
+        self.assertTrue(reply["ok"], reply)
+        ppq = self.fl.score(2, 1).PPQ
+        self.assertEqual(sorted((n.number, n.time, n.length) for n in self.fl.score(2, 1).notes),
+                         [(64, 0, int(1.5 * ppq)), (67, 0, int(1.5 * ppq)), (72, int(2.25 * ppq), ppq // 2)])
+        self.assertEqual([(n.number, n.time, n.length) for n in self.fl.score(2, 0).notes], [(33, 0, int(3.75 * ppq))])
 
     def test_trace_explains_the_last_press(self):
         self.press_key()

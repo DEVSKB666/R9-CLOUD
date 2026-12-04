@@ -133,6 +133,22 @@ def _r9_unpack(score, found, color):
         score.addNote(note)
 
 
+def _r9_played(items, ppq):
+    """The song's own notes, [(start, length, pitch, velocity)] in beats, in
+    ticks. None when the import has none (the chords are voiced here)."""
+    if not isinstance(items, list) or not items:
+        return None
+    out = []
+    for item in items:
+        try:
+            start, length, pitch, velocity = item
+            out.append((int(pitch), int(round(float(start) * ppq)), max(1, int(round(float(length) * ppq))),
+                        max(0.05, min(1.0, float(velocity)))))
+        except (TypeError, ValueError):
+            continue
+    return out or None
+
+
 def _r9_import(score, settings, job, color):
     """Chords from a song (R9-CLOUD's chord chart): write one part, the chords
     or their bass, into this piano roll. Times arrive in beats."""
@@ -152,7 +168,10 @@ def _r9_import(score, settings, job, color):
     bass_turn = [i for i in range(score.markerCount) if (score.getMarker(i).name or "") == IMPORT_MARKER]
     for i in sorted(bass_turn, reverse=True):
         score.deleteMarker(i)
-    if bass_turn:
+    played = _r9_played(job.get("bass_notes" if bass_turn else "notes"), ppq)
+    if played is not None:
+        notes = played  # the notes the song plays, heard by R9-CLOUD's AI
+    elif bass_turn:
         notes = bass_from_chords(chords)
     else:
         result = run_from_chords(chords, ppq=ppq, tsnum=score.tsnum, tsden=score.tsden, options=Options(**options))

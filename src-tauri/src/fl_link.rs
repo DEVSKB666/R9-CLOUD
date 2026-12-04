@@ -538,13 +538,20 @@ pub struct ImportRequest {
     pub bass_channel: Option<String>,
     #[serde(default)]
     pub tempo: Option<f64>,
+    /// The song's own notes, [start, length, pitch, velocity] in beats: FL
+    /// writes these instead of voicing the chords (and the bass line).
+    #[serde(default)]
+    pub notes: Vec<(f64, f64, u8, f32)>,
+    #[serde(default)]
+    pub bass_notes: Vec<(f64, f64, u8, f32)>,
 }
 
 /// The chords script's settings for an import: the saved options plus the
 /// chart, armed for this request.
 pub fn import_body(settings: &LinkSettings, request: &ImportRequest, armed_until: u64) -> Value {
     let mut body = bridge_body(settings, armed_until);
-    body["import"] = json!({"chords": request.chords, "bass": request.bass});
+    body["import"] = json!({"chords": request.chords, "bass": request.bass,
+        "notes": request.notes, "bass_notes": request.bass_notes});
     body
 }
 
@@ -677,8 +684,11 @@ mod tests {
             bass: true,
             bass_channel: None,
             tempo: Some(120.0),
+            notes: vec![(0.0, 1.5, 64, 0.8)],
+            bass_notes: vec![],
         };
         let body = import_body(&settings, &request, 99);
+        assert_eq!(body["import"]["notes"][0], json!([0.0, 1.5, 64, 0.800000011920929]));
         assert_eq!(body["armed_until"], 99);
         assert_eq!(body["import"]["bass"], true);
         assert_eq!(body["import"]["chords"][0], json!([0.0, 4.0, 9, "min", null]));
