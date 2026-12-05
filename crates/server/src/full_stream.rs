@@ -257,10 +257,13 @@ fn throttle(user: &str) -> ApiResult<()> {
 }
 pub async fn grant(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Listener(user): Listener,
     Json(input): Json<Input>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
+    let listener = user.sub.clone();
     let (mut g, access_ms, source_ms) = authorize_playback(&s, user, input).await?;
+    crate::admin_modules::record_usage(&s, &listener, "stream", &g.sample, &headers);
     let verified = g.verified.as_ref().ok_or_else(|| ApiError::config("Media source"))?;
     let (bytes, codec_start) = (verified.source.size, verified.codec_start);
     let url = grant_url(&s, &mut g)?;

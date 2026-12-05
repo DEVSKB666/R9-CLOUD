@@ -237,6 +237,11 @@ pub async fn set_member(
 pub struct ReasonInput {
     reason: String,
 }
+impl ReasonInput {
+    pub(crate) fn reason(&self) -> &str {
+        &self.reason
+    }
+}
 
 /// `POST /v1/admin/members/{user}/remove`: revoke a staff role and end their Admin Web sessions.
 pub async fn remove_member(

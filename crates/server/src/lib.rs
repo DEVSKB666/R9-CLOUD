@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_events;
+pub mod admin_modules;
 pub mod monitor;
 pub mod rbac;
 mod stream_cache;
@@ -128,6 +129,12 @@ const PROTECTED_TABLES:&[&str]=&[
                 "service_heartbeats",
                 "app_settings",
                 "metrics_minutely",
+                "usage_events",
+                "admin_notifications",
+                "admin_notification_reads",
+                "backup_runs",
+                "plugins",
+                "plugin_versions",
             ];
 
 /// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
@@ -174,6 +181,9 @@ impl AppState {
             // Every audit insert fires the event trigger; without migration 018 those writes would fail.
             sqlx::query("SELECT c.value,e.id,h.service,a.key,m.minute FROM admin_event_clock c,admin_events e,service_heartbeats h,app_settings a,metrics_minutely m LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 018) is missing: {e}"))?;
+            // Playback and sign-in record usage; without migration 019 those inserts only log, but the admin pages would fail.
+            sqlx::query("SELECT u.id,n.id,r.user_id,b.id,p.id,v.id FROM usage_events u,admin_notifications n,admin_notification_reads r,backup_runs b,plugins p,plugin_versions v LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 019) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -268,6 +278,7 @@ impl AppState {
             include_str!("../migrations/015_artists.sql"),
             include_str!("../migrations/017_admin_rbac.sql"),
             include_str!("../migrations/018_admin_events.sql"),
+            include_str!("../migrations/019_admin_modules.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -578,6 +589,32 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/events", get(admin_events::poll_events))
         .route("/v1/admin/system", get(monitor::system))
         .route("/v1/admin/metrics/history", get(monitor::history))
+        .route("/v1/admin/overview", get(admin_modules::overview))
+        .route("/v1/admin/accounts", get(admin_modules::accounts))
+        .route("/v1/admin/accounts/bulk", post(admin_modules::accounts_bulk))
+        .route("/v1/admin/accounts/{id}", get(admin_modules::account))
+        .route("/v1/admin/jobs", get(admin_modules::jobs))
+        .route("/v1/admin/jobs/stats", get(admin_modules::job_stats))
+        .route("/v1/admin/jobs/bulk", post(admin_modules::jobs_bulk))
+        .route("/v1/admin/jobs/{id}/{action}", post(admin_modules::job_action))
+        .route("/v1/admin/library/issues", get(admin_modules::library_issues))
+        .route("/v1/admin/library/reindex", post(admin_modules::library_reindex))
+        .route("/v1/admin/library/reanalyze", post(admin_modules::library_reanalyze))
+        .route("/v1/admin/storage", get(admin_modules::storage))
+        .route("/v1/admin/analytics", get(admin_modules::analytics))
+        .route("/v1/admin/analytics/export.csv", get(admin_modules::analytics_export))
+        .route("/v1/admin/settings", get(admin_modules::settings))
+        .route("/v1/admin/settings/{key}", put(admin_modules::set_setting))
+        .route("/v1/admin/notifications", get(admin_modules::notifications).post(admin_modules::announce))
+        .route("/v1/admin/notifications/read", post(admin_modules::notifications_read))
+        .route("/v1/admin/backups", get(admin_modules::backups))
+        .route("/v1/admin/backups/restore-request", post(admin_modules::restore_request))
+        .route("/v1/admin/releases", get(admin_modules::releases))
+        .route("/v1/admin/releases/{id}", post(admin_modules::release_action))
+        .route("/v1/admin/plugins", get(admin_modules::plugins))
+        .route("/v1/admin/plugins/{id}", put(admin_modules::save_plugin))
+        .route("/v1/admin/plugins/{id}/versions", post(admin_modules::add_plugin_version))
+        .route("/v1/admin/subscriptions", get(admin_modules::subscriptions))
         .route("/v1/admin/uploads", post(routes::create_upload))
         .route(
             "/v1/admin/uploads/{id}/complete",
@@ -618,6 +655,8 @@ pub fn router(state: AppState) -> Router {
 mod security_tests;
 #[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+mod admin_module_tests;
 
 fn missing_column<T>(result:Result<T,sqlx::Error>)->Result<bool,sqlx::Error>{
     match result {

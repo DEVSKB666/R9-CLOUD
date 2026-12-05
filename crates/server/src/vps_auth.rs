@@ -605,6 +605,9 @@ pub async fn exchange(
     let tokens = issue(&s, &mut tx, &user, now() + ttl, &meta).await?;
     tx.commit().await?;
     record_event(&s, Some(&user), "login", true, &client_kind, &info, "").await;
+    if client_kind == "desktop" {
+        crate::admin_modules::record_usage(&s, &user, "login", "", &headers);
+    }
     Ok((private_headers(), Json(tokens)))
 }
 

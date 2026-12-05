@@ -489,6 +489,8 @@ pub fn start(s: AppState) {
         let mut last_health: HashMap<String, String> = HashMap::new();
         let mut last_jobs: Option<HashMap<(String, String), i64>> = None;
         let mut written_minute = 0i64;
+        // Only failures reported after this process started raise notifications.
+        let mut backups_seen = now();
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             tick += 1;
@@ -511,6 +513,7 @@ pub fn start(s: AppState) {
                                 if state == "failed" && *n > before {
                                     let _ = admin_events::emit_now(&s, "job.failed", "job_kind", kind, Perm::Read,
                                         json!({"kind": kind, "newlyFailed": n - before, "failed": n})).await;
+                                    crate::admin_modules::rule_job_failed(&s, kind, n - before, *n).await;
                                 }
                                 if state == "complete" && *n > before {
                                     let _ = admin_events::emit_now(&s, "job.completed", "job_kind", kind, Perm::Read,
@@ -534,12 +537,17 @@ pub fn start(s: AppState) {
                         if !first && before.as_deref() != Some(status.as_str()) {
                             let _ = admin_events::emit_now(&s, "service.health.changed", "service", &name, Perm::Read,
                                 json!({"service": name, "from": before, "to": status})).await;
+                            crate::admin_modules::rule_service(&s, &name, &status).await;
                         }
                     }
                 }
             }
             if tick % 60 == 0 {
                 rollup(&s, &mut written_minute).await;
+                crate::admin_modules::rule_backups(&s, &mut backups_seen).await;
+            }
+            if tick % 900 == 0 {
+                crate::admin_modules::rule_storage(&s).await;
             }
             if tick % 3600 == 0 {
                 let _ = admin_events::prune(&s).await;

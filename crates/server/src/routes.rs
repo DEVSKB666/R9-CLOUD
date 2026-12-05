@@ -314,6 +314,7 @@ pub struct DownloadQuery {
 
 pub async fn download(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     User(user): User,
     Path(id): Path<String>,
     Query(query): Query<DownloadQuery>,
@@ -327,6 +328,7 @@ pub async fn download(
     if status != "active" {
         return Err(ApiError::forbidden());
     }
+    crate::admin_modules::record_usage(&s, &user.sub, "download", &id, &headers);
     let compact = query.delivery.as_deref() == Some("daw");
     let source = sqlx::query("SELECT a.root_id,a.file_id,a.payload FROM source_assets a JOIN samples x ON x.id=a.sample_id
         JOIN packs p ON p.id=x.pack_id WHERE x.id=$1 AND x.status='published' AND p.status='published'")
