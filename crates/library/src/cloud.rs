@@ -431,7 +431,45 @@ impl Catalog {
             json!({"id":id,"title":title,"body":body,"rootId":root,"pack":pack,"createdAt":created,"read":false}),
         )
     }
+    /// Older syncs wrote one "N sounds added" line without a pack. Name the
+    /// packs those sounds belong to (by when they arrived), one line each.
+    pub fn split_old_notifications(&self) -> Result<usize> {
+        let mut db = self.library.connect()?;
+        let old: Vec<(String, i64, Option<i64>)> = db
+            .prepare("SELECT id,created_at,read_at FROM notifications WHERE pack='' AND title='New sounds' ORDER BY created_at")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut split = 0;
+        for (id, at, read) in old {
+            let since: i64 = db.query_row(
+                "SELECT COALESCE(MAX(created_at),0) FROM notifications WHERE created_at<?1 AND id!=?2",
+                params![at, id],
+                |r| r.get(0),
+            )?;
+            let since = since.max(at - 30 * 60_000);
+            let packs: Vec<(String, i64, i64)> = db
+                .prepare("SELECT json_extract(payload,'$.pack') AS pack,count(*),(SELECT MIN(json_extract(t.payload,'$.createdAt')) FROM samples t WHERE json_extract(t.payload,'$.pack')=json_extract(s.payload,'$.pack')) FROM samples s WHERE json_extract(payload,'$.source')='cloud' AND json_extract(payload,'$.createdAt')>?1 AND json_extract(payload,'$.createdAt')<=?2 AND COALESCE(json_extract(payload,'$.pack'),'')!='' GROUP BY pack ORDER BY count(*) DESC")?
+                .query_map(params![since, at + 60_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            if packs.is_empty() {
+                continue;
+            }
+            let tx = db.transaction()?;
+            tx.execute("DELETE FROM notifications WHERE id=?1", [&id])?;
+            for (i, (pack, count, first)) in packs.iter().enumerate() {
+                let title = if *first > since { "New pack arrived" } else { "New sounds" };
+                tx.execute(
+                    "INSERT INTO notifications VALUES(?1,?2,?3,'',?4,?5,?6)",
+                    params![uuid::Uuid::new_v4().to_string(), title, format!("{count} sounds"), pack, at - i as i64, read],
+                )?;
+            }
+            tx.commit()?;
+            split += 1;
+        }
+        Ok(split)
+    }
     pub fn notifications(&self, mark_read: bool) -> Result<Value> {
+        let _ = self.split_old_notifications();
         let db = self.library.connect()?;
         if mark_read {
             db.execute(
@@ -531,4 +569,46 @@ fn source_audit(
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod old_notification_tests {
+    use super::*;
+
+    fn library(dir: &std::path::Path) -> Library {
+        Library::open(crate::LibraryConfig {
+            data_dir: dir.join("data"),
+            music_dir: dir.join("music"),
+            min_free_bytes: 0,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_old_sounds_added_line_becomes_one_line_per_pack() {
+        let t = tempfile::tempdir().unwrap();
+        let library = library(t.path());
+        let catalog = Catalog::new(library.clone()).unwrap();
+        let db = library.connect().unwrap();
+        let add = |id: &str, pack: &str, at: i64| {
+            let payload = json!({"id":id,"pack":pack,"source":"cloud","createdAt":at}).to_string();
+            db.execute("INSERT INTO samples VALUES(?1,?2,?3,'','cloud',NULL,0,0)", params![id, format!("remote:{id}"), payload]).unwrap();
+        };
+        add("a1", "Old Pack", 1_000);
+        add("a2", "Old Pack", 5_000_000);
+        add("b1", "Fresh Pack", 5_000_000);
+        add("b2", "Fresh Pack", 5_000_100);
+        db.execute("INSERT INTO notifications VALUES('n1','New sounds','3 sounds added to your library','','',5_000_200,7)", []).unwrap();
+        assert_eq!(catalog.split_old_notifications().unwrap(), 1);
+        let list = catalog.notifications(false).unwrap();
+        let lines: Vec<(String, String, String, bool)> = list.as_array().unwrap().iter()
+            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into(), n["read"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(lines, vec![
+            ("New pack arrived".into(), "Fresh Pack".into(), "2 sounds".into(), true),
+            ("New sounds".into(), "Old Pack".into(), "1 sounds".into(), true),
+        ]);
+        // Done once: nothing old is left to split.
+        assert_eq!(catalog.split_old_notifications().unwrap(), 0);
+    }
 }
