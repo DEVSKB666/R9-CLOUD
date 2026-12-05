@@ -1,3 +1,5 @@
+pub mod admin;
+pub mod rbac;
 mod stream_cache;
 mod zip_stream;
 pub mod full_stream;
@@ -116,7 +118,22 @@ const PROTECTED_TABLES:&[&str]=&[
                 "sample_waveforms",
                 "waveform_details",
                 "pilot_audio_cache",
+                "admin_members",
+                "admin_mfa",
+                "auth_events",
             ];
+
+/// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
+const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
+    ("login_flows", "client_kind", "TEXT NOT NULL DEFAULT 'desktop'"),
+    ("login_tickets", "client_kind", "TEXT NOT NULL DEFAULT 'desktop'"),
+    ("login_sessions", "client_kind", "TEXT"),
+    ("login_sessions", "user_agent", "TEXT"),
+    ("login_sessions", "ip_hash", "TEXT"),
+    ("login_sessions", "created_at", "BIGINT"),
+    ("login_sessions", "last_seen_at", "BIGINT"),
+    ("login_sessions", "mfa_at", "BIGINT"),
+];
 
 #[derive(Clone)]
 pub struct AppState {
@@ -139,6 +156,10 @@ impl AppState {
         if state.config.vps_auth.is_some() {
             sqlx::query("SELECT l.token_hash, g.google_sub FROM login_sessions l, google_identities g LIMIT 0")
                 .execute(&state.db).await?;
+            // Sign-in writes these columns; refuse to start (and let r9-deploy roll back)
+            // rather than break desktop sign-in when migration 017 was not applied.
+            sqlx::query("SELECT l.client_kind,l.user_agent,l.ip_hash,l.created_at,l.last_seen_at,l.mfa_at,f.client_kind,t.client_kind,m.role,a.mfa,e.kind FROM login_sessions l,login_flows f,login_tickets t,admin_members m,(SELECT user_id AS mfa FROM admin_mfa) a,auth_events e LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 017) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -230,8 +251,20 @@ impl AppState {
             include_str!("../migrations/013_media_previews.sql"),
             include_str!("../migrations/014_sound_features.sql"),
             include_str!("../migrations/015_artists.sql"),
+            include_str!("../migrations/017_admin_rbac.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
+        }
+        for (table, column, definition) in ADMIN_AUTH_COLUMNS {
+            if missing_column(sqlx::query(&format!("SELECT {column} FROM {table} LIMIT 0")).execute(&db).await)? {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&db).await?;
+            }
+        }
+        if sqlite {
+            sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END; CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END;")
+                .execute(&db).await?;
+        } else {
+            sqlx::raw_sql(AUDIT_APPEND_ONLY_PG).execute(&db).await?;
         }
         for (column, definition) in [
             ("cover_asset_id", "TEXT"),
@@ -342,6 +375,12 @@ impl AppState {
         Ok(state)
     }
 }
+/// PostgreSQL guard: audit rows can be added, never changed or removed (TRUNCATE
+/// stays possible for the database owner only, outside the app role's grants).
+pub const AUDIT_APPEND_ONLY_PG: &str = "CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();";
+
 pub fn router(state: AppState) -> Router {
     let origins: Vec<HeaderValue> = state
         .config
@@ -497,7 +536,20 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/users/{id}/status", put(routes::user_status))
         .route("/v1/admin/orders", get(routes::orders))
         .route("/v1/admin/credits/adjust", post(routes::adjust_credits))
-        .route("/v1/admin/audit", get(routes::audit))
+        .route("/v1/admin/audit", get(admin::audit_log))
+        .route("/v1/admin/audit/export.csv", get(admin::audit_export))
+        .route("/v1/admin/me", get(admin::me))
+        .route("/v1/admin/members", get(admin::members))
+        .route("/v1/admin/members/{user}", put(admin::set_member))
+        .route("/v1/admin/members/{user}/remove", post(admin::remove_member))
+        .route("/v1/admin/members/{user}/mfa-reset", post(admin::mfa_reset))
+        .route("/v1/admin/sessions", get(admin::sessions))
+        .route("/v1/admin/sessions/{id}/revoke", post(admin::revoke_session))
+        .route("/v1/admin/users/{id}/logout-all", post(admin::logout_all))
+        .route("/v1/admin/auth-events", get(admin::auth_events))
+        .route("/v1/admin/mfa/setup", post(admin::mfa_setup))
+        .route("/v1/admin/mfa/verify", post(admin::mfa_verify).layer(DefaultBodyLimit::max(4096)))
+        .route("/v1/admin/mfa/disable", post(admin::mfa_disable))
         .route("/v1/admin/uploads", post(routes::create_upload))
         .route(
             "/v1/admin/uploads/{id}/complete",
@@ -507,10 +559,12 @@ pub fn router(state: AppState) -> Router {
         .layer(
             CorsLayer::new()
                 .allow_origin(origins)
-                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH])
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE])
                 .allow_headers([
                     axum::http::header::CONTENT_TYPE,
                     axum::http::header::AUTHORIZATION,
+                    axum::http::HeaderName::from_static("idempotency-key"),
+                    axum::http::HeaderName::from_static("last-event-id"),
                 ]),
         )
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
@@ -531,6 +585,8 @@ pub fn router(state: AppState) -> Router {
 
 #[cfg(test)]
 mod security_tests;
+#[cfg(test)]
+mod admin_tests;
 
 fn missing_column<T>(result:Result<T,sqlx::Error>)->Result<bool,sqlx::Error>{
     match result {

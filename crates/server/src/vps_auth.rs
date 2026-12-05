@@ -21,6 +21,9 @@ use url::Url;
 
 const ACCESS_TTL: i64 = 300;
 const SESSION_TTL: i64 = 30 * 24 * 60 * 60;
+/// Admin Web sessions end after 12 hours regardless of refreshes.
+pub(crate) const ADMIN_SESSION_TTL: i64 = 12 * 60 * 60;
+pub(crate) const ADMIN_CLIENT: &str = "admin-web";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 fn now() -> i64 {
@@ -33,7 +36,7 @@ fn credential() -> String {
         uuid::Uuid::new_v4().simple()
     )
 }
-fn hash(s: &str) -> String {
+pub(crate) fn hash(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 fn challenge(s: &str) -> String {
@@ -73,6 +76,84 @@ fn loopback(value: &str) -> ApiResult<Url> {
     Ok(url)
 }
 
+/// Either the desktop loopback callback or the configured Admin Web callback
+/// (exact match). Returns the URL and the client kind it belongs to.
+fn redirect_target(s: &AppState, value: &str) -> ApiResult<(Url, &'static str)> {
+    let admin = &s.config.admin_web_callback_url;
+    if !admin.is_empty() && value == admin.as_str() {
+        let url = Url::parse(value).map_err(|_| ApiError::bad("Invalid sign-in callback"))?;
+        return Ok((url, ADMIN_CLIENT));
+    }
+    Ok((loopback(value)?, "desktop"))
+}
+
+#[cfg(test)]
+pub(crate) fn redirect_target_for_tests(s: &AppState, value: &str) -> ApiResult<&'static str> {
+    redirect_target(s, value).map(|(_, kind)| kind)
+}
+
+/// Where a request came from, for session lists and sign-in events.
+/// The IP is never stored: only a keyed hash, enough to tell sessions apart.
+pub(crate) struct ClientInfo {
+    pub user_agent: String,
+    pub ip_hash: String,
+}
+pub(crate) fn client_info(s: &AppState, headers: &HeaderMap) -> ClientInfo {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let ip = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let ip_hash = if ip.is_empty() || ip.len() > 64 {
+        String::new()
+    } else {
+        let salt = s
+            .config
+            .vps_auth
+            .as_ref()
+            .map(|a| hex::encode(&a.signing_key[..8]))
+            .unwrap_or_default();
+        hash(&format!("{salt}:{ip}"))[..16].to_owned()
+    };
+    ClientInfo { user_agent, ip_hash }
+}
+
+/// Append a sign-in event. Failures to record never block the sign-in itself.
+pub(crate) async fn record_event(
+    s: &AppState,
+    user: Option<&str>,
+    kind: &str,
+    ok: bool,
+    client_kind: &str,
+    info: &ClientInfo,
+    detail: &str,
+) {
+    // Unknown accounts are stored as '' (the Any driver cannot bind a NULL string).
+    let result = sqlx::query("INSERT INTO auth_events(id,user_id,kind,ok,client_kind,ip_hash,user_agent,detail,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(user.unwrap_or_default().to_owned())
+        .bind(kind)
+        .bind(ok as i64)
+        .bind(client_kind)
+        .bind(&info.ip_hash)
+        .bind(&info.user_agent)
+        .bind(detail)
+        .bind(crate::routes::now())
+        .execute(&s.db)
+        .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "auth event not recorded");
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Start {
     redirect_uri: String,
@@ -84,7 +165,7 @@ pub async fn start(
     Json(input): Json<Start>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
     let settings = config(&s)?;
-    let redirect = loopback(&input.redirect_uri)?;
+    let (redirect, client_kind) = redirect_target(&s, &input.redirect_uri)?;
     if input.challenge.len() != 43
         || !URL_SAFE_NO_PAD
             .decode(&input.challenge)
@@ -109,9 +190,9 @@ pub async fn start(
     let state = credential();
     let nonce = credential();
     let verifier = credential();
-    sqlx::query("INSERT INTO login_flows (state_hash, redirect_uri, desktop_challenge, provider_verifier, nonce, expires_at) VALUES ($1,$2,$3,$4,$5,$6)")
+    sqlx::query("INSERT INTO login_flows (state_hash, redirect_uri, desktop_challenge, provider_verifier, nonce, expires_at, client_kind) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(hash(&state)).bind(redirect.as_str()).bind(input.challenge).bind(&verifier)
-        .bind(&nonce).bind(now() + 300).execute(&s.db).await?;
+        .bind(&nonce).bind(now() + 300).bind(client_kind).execute(&s.db).await?;
     let mut authorization = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
     authorization
         .query_pairs_mut()
@@ -163,7 +244,7 @@ pub(crate) async fn loopback_oauth(
     state: String,
     code: Option<String>,
 ) -> ApiResult<(HeaderMap, Redirect)> {
-    callback(State(s), Query(Callback { state, code })).await
+    callback(State(s), HeaderMap::new(), Query(Callback { state, code })).await
 }
 
 #[derive(Deserialize)]
@@ -348,15 +429,20 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
 
 pub async fn callback(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Query(input): Query<Callback>,
 ) -> ApiResult<(HeaderMap, Redirect)> {
     config(&s)?;
     if !valid_credential(&input.state) {
         return Err(ApiError::unauthenticated());
     }
-    let flow = sqlx::query("DELETE FROM login_flows WHERE state_hash=$1 AND expires_at>=$2 RETURNING redirect_uri, desktop_challenge, provider_verifier, nonce")
+    let flow = sqlx::query("DELETE FROM login_flows WHERE state_hash=$1 AND expires_at>=$2 RETURNING redirect_uri, desktop_challenge, provider_verifier, nonce, client_kind")
         .bind(hash(&input.state)).bind(now()).fetch_optional(&s.db).await?.ok_or_else(ApiError::unauthenticated)?;
-    let mut redirect = loopback(&flow.try_get::<String, _>("redirect_uri")?)?;
+    let (mut redirect, client_kind) = redirect_target(&s, &flow.try_get::<String, _>("redirect_uri")?)?;
+    if flow.try_get::<String, _>("client_kind")? != client_kind {
+        return Err(ApiError::unauthenticated());
+    }
+    let info = client_info(&s, &headers);
     let Some(code) = input
         .code
         .filter(|code| !code.is_empty() && code.len() <= 2048)
@@ -376,13 +462,31 @@ pub async fn callback(
     {
         Ok(identity) => identity,
         Err(_) => {
+            record_event(&s, None, "login", false, client_kind, &info, "provider").await;
             redirect
                 .query_pairs_mut()
                 .append_pair("error", "provider_unavailable");
             return Ok((private_headers(), Redirect::to(redirect.as_str())));
         }
     };
-    let user = match account(&s, identity).await {
+    // Admin Web never creates accounts: only an existing, linked staff member continues.
+    let user = if client_kind == ADMIN_CLIENT {
+        let linked = sqlx::query_scalar::<_, String>("SELECT user_id FROM google_identities WHERE google_sub=$1")
+            .bind(&identity.sub)
+            .fetch_optional(&s.db)
+            .await?;
+        match linked {
+            Some(id) if crate::rbac::role_of(&s, &id).await?.is_some() => Ok(id),
+            other => {
+                record_event(&s, other.as_deref(), "login", false, client_kind, &info, "not_staff").await;
+                redirect.query_pairs_mut().append_pair("error", "not_staff");
+                return Ok((private_headers(), Redirect::to(redirect.as_str())));
+            }
+        }
+    } else {
+        account(&s, identity).await
+    };
+    let user = match user {
         Ok(user) => user,
         Err(error) if s.config.owner_only && error.0 == StatusCode::FORBIDDEN => {
             redirect
@@ -403,17 +507,27 @@ pub async fn callback(
         .bind(now())
         .execute(&s.db)
         .await?;
-    sqlx::query("INSERT INTO login_tickets(ticket_hash,desktop_challenge,user_id,expires_at) VALUES($1,$2,$3,$4)")
-        .bind(hash(&ticket)).bind(flow.try_get::<String,_>("desktop_challenge")?).bind(user).bind(now()+60).execute(&s.db).await?;
+    sqlx::query("INSERT INTO login_tickets(ticket_hash,desktop_challenge,user_id,expires_at,client_kind) VALUES($1,$2,$3,$4,$5)")
+        .bind(hash(&ticket)).bind(flow.try_get::<String,_>("desktop_challenge")?).bind(user).bind(now()+60).bind(client_kind).execute(&s.db).await?;
     redirect.query_pairs_mut().append_pair("code", &ticket);
     Ok((private_headers(), Redirect::to(redirect.as_str())))
 }
 
-async fn issue(
+/// What a refresh session remembers about where it came from.
+pub(crate) struct SessionMeta {
+    pub client_kind: String,
+    pub user_agent: String,
+    pub ip_hash: String,
+    pub created_at: i64,
+    pub mfa_at: Option<i64>,
+}
+
+pub(crate) async fn issue(
     s: &AppState,
     tx: &mut Transaction<'_, Any>,
     user: &str,
     expiry: i64,
+    meta: &SessionMeta,
 ) -> ApiResult<Value> {
     if s.config.owner_only && user != s.config.owner_user_id {
         return Err(ApiError::forbidden());
@@ -427,14 +541,25 @@ async fn issue(
     .ok_or_else(ApiError::forbidden)?;
     let access = jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
-        &json!({"sub":user,"iss":s.config.public_api_url,"aud":"samplevault","exp":now()+ACCESS_TTL,"email":email,"role":"authenticated"}),
+        &json!({"sub":user,"iss":s.config.public_api_url,"aud":"samplevault","exp":now()+ACCESS_TTL,"email":email,"role":"authenticated",
+            "amr":if meta.mfa_at.is_some() && meta.client_kind==ADMIN_CLIENT {"mfa"} else {"pwd"}}),
         &EncodingKey::from_secret(&config(s)?.signing_key),
     ).map_err(|_| ApiError::config("Session signing"))?;
     let refresh = credential();
-    sqlx::query("INSERT INTO login_sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)")
+    // SQL NULL literal: the sqlx Any driver cannot bind a NULL integer for PostgreSQL.
+    let mfa_sql = match meta.mfa_at {
+        Some(at) => at.to_string(),
+        None => "NULL".into(),
+    };
+    sqlx::query(&format!("INSERT INTO login_sessions(token_hash,user_id,expires_at,client_kind,user_agent,ip_hash,created_at,last_seen_at,mfa_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,{mfa_sql})"))
         .bind(hash(&refresh))
         .bind(user)
         .bind(expiry)
+        .bind(&meta.client_kind)
+        .bind(&meta.user_agent)
+        .bind(&meta.ip_hash)
+        .bind(meta.created_at)
+        .bind(now())
         .execute(&mut **tx)
         .await?;
     Ok(json!({"access_token":access,"refresh_token":refresh,"expires_in":ACCESS_TTL}))
@@ -448,22 +573,38 @@ pub struct Exchange {
 
 pub async fn exchange(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Json(input): Json<Exchange>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
     config(&s)?;
     if !valid_credential(&input.code) || !valid_credential(&input.verifier) {
         return Err(ApiError::unauthenticated());
     }
+    let info = client_info(&s, &headers);
     let mut tx = s.db.begin().await?;
-    let user: String = sqlx::query_scalar("DELETE FROM login_tickets WHERE ticket_hash=$1 AND desktop_challenge=$2 AND expires_at>=$3 RETURNING user_id")
+    let ticket = sqlx::query("DELETE FROM login_tickets WHERE ticket_hash=$1 AND desktop_challenge=$2 AND expires_at>=$3 RETURNING user_id, client_kind")
         .bind(hash(&input.code)).bind(challenge(&input.verifier)).bind(now())
         .fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
+    let user: String = ticket.try_get("user_id")?;
+    let client_kind: String = ticket.try_get("client_kind")?;
+    if client_kind == ADMIN_CLIENT && crate::rbac::role_of(&s, &user).await?.is_none() {
+        return Err(ApiError::forbidden());
+    }
     sqlx::query("DELETE FROM login_sessions WHERE expires_at < $1")
         .bind(now())
         .execute(&mut *tx)
         .await?;
-    let tokens = issue(&s, &mut tx, &user, now() + SESSION_TTL).await?;
+    let ttl = if client_kind == ADMIN_CLIENT { ADMIN_SESSION_TTL } else { SESSION_TTL };
+    let meta = SessionMeta {
+        client_kind: client_kind.clone(),
+        user_agent: info.user_agent.clone(),
+        ip_hash: info.ip_hash.clone(),
+        created_at: now(),
+        mfa_at: None,
+    };
+    let tokens = issue(&s, &mut tx, &user, now() + ttl, &meta).await?;
     tx.commit().await?;
+    record_event(&s, Some(&user), "login", true, &client_kind, &info, "").await;
     Ok((private_headers(), Json(tokens)))
 }
 
@@ -481,29 +622,48 @@ pub async fn refresh(
         return Err(ApiError::unauthenticated());
     }
     let mut tx = s.db.begin().await?;
-    let session = sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1 AND expires_at>=$2 RETURNING user_id,expires_at")
+    let session = sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1 AND expires_at>=$2 RETURNING user_id,expires_at,client_kind,user_agent,ip_hash,created_at,mfa_at")
         .bind(hash(&input.refresh_token)).bind(now()).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::unauthenticated)?;
-    let tokens = issue(
-        &s,
-        &mut tx,
-        &session.try_get::<String, _>("user_id")?,
-        session.try_get("expires_at")?,
-    )
-    .await?;
+    let user: String = session.try_get("user_id")?;
+    let meta = session_meta(&session)?;
+    // A removed staff role ends Admin Web sessions at the next refresh.
+    if meta.client_kind == ADMIN_CLIENT && crate::rbac::role_of(&s, &user).await?.is_none() {
+        tx.commit().await?;
+        return Err(ApiError::unauthenticated());
+    }
+    let tokens = issue(&s, &mut tx, &user, session.try_get("expires_at")?, &meta).await?;
     tx.commit().await?;
     Ok((private_headers(), Json(tokens)))
 }
 
+pub(crate) fn session_meta(row: &sqlx::any::AnyRow) -> ApiResult<SessionMeta> {
+    Ok(SessionMeta {
+        client_kind: row.try_get::<Option<String>, _>("client_kind")?.unwrap_or_else(|| "desktop".into()),
+        user_agent: row.try_get::<Option<String>, _>("user_agent")?.unwrap_or_default(),
+        ip_hash: row.try_get::<Option<String>, _>("ip_hash")?.unwrap_or_default(),
+        created_at: row.try_get::<Option<i64>, _>("created_at")?.unwrap_or_else(now),
+        mfa_at: row.try_get::<Option<i64>, _>("mfa_at")?,
+    })
+}
+
 pub async fn revoke(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Json(input): Json<Refresh>,
 ) -> ApiResult<StatusCode> {
     config(&s)?;
     if valid_credential(&input.refresh_token) {
-        sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1")
+        let row = sqlx::query("DELETE FROM login_sessions WHERE token_hash=$1 RETURNING user_id, client_kind")
             .bind(hash(&input.refresh_token))
-            .execute(&s.db)
+            .fetch_optional(&s.db)
             .await?;
+        if let Some(row) = row {
+            let kind = row
+                .try_get::<Option<String>, _>("client_kind")?
+                .unwrap_or_else(|| "desktop".into());
+            let user: String = row.try_get("user_id")?;
+            record_event(&s, Some(&user), "logout", true, &kind, &client_info(&s, &headers), "").await;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

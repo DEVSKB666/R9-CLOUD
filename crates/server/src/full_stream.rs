@@ -1,6 +1,6 @@
 //! Authenticated original-byte playback; no desktop derivative and no original staging.
 use crate::{
-    auth::{Claims, Owner},
+    auth::Claims,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -94,7 +94,7 @@ pub async fn internal_metrics(
     }
     Ok(Json(value))
 }
-pub async fn admin_status(State(s): State<AppState>, _: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_status(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let mut value = metrics(&s).await;
     if enabled(&s) {
         let base = std::env::var("MEDIA_INTERNAL_URL").unwrap_or("http://media:8788".into());

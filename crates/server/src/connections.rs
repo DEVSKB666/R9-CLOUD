@@ -1,6 +1,5 @@
 //! Owner-only Google authorization. Refresh tokens and upload sessions are sealed at rest.
 use crate::{
-    auth::Owner,
     config::Config,
     error::{ApiError, ApiResult},
     AppState,
@@ -226,7 +225,7 @@ pub(crate) fn rotated(c: &Config, new_token: Option<&str>) -> Result<()> {
 pub async fn migrate(s: &AppState) -> Result<()> {
     crate::drive_extract::migrate(s).await
 }
-pub async fn start(State(s): State<AppState>, Owner(owner): Owner) -> ApiResult<Json<Value>> {
+pub async fn start(State(s): State<AppState>, crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>) -> ApiResult<Json<Value>> {
     let (client_id, client_secret) = client(&s.config)?;
     if client_id.is_empty() || client_secret.is_empty() {
         return Err(ApiError::config("Google OAuth client"));
@@ -363,7 +362,7 @@ pub async fn callback(
     s.sources.wake.notify_one();
     Ok(Html("<!doctype html><meta charset='utf-8'><title>SampleVault</title><body style='font:18px system-ui;padding:48px'>Google Drive connected. You can close this tab and return to SampleVault.</body>").into_response())
 }
-pub async fn status(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let stored = saved(&s.config)?;
     let reauthorization_required = connected(&s.config) && rejected(&s.config)?;
     let is_owner = stored
@@ -373,7 +372,7 @@ pub async fn status(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<
         json!({"configured":client(&s.config).is_ok_and(|(i,k)|!i.is_empty()&&!k.is_empty()),"clientId":client(&s.config).map(|c|c.0).unwrap_or_default(),"clientSource":client_source(&s.config),"redirectUri":s.config.google_redirect_uri,"connected":!reauthorization_required&&connected(&s.config)&&(is_owner||!s.config.google_refresh_token.is_empty()),"reauthorizationRequired":reauthorization_required,"source":if is_owner{"oauth"}else if !s.config.google_refresh_token.is_empty(){"environment"}else{"none"},"scopes":stored.as_ref().and_then(|v|v["scopes"].as_str()).unwrap_or(SCOPES).split_whitespace().collect::<Vec<_>>(),"extractRootId":s.sources.catalog.library.get_value("drive_extract_root")?}),
     ))
 }
-pub async fn disconnect(State(s): State<AppState>, Owner(owner): Owner) -> ApiResult<Json<Value>> {
+pub async fn disconnect(State(s): State<AppState>, crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>) -> ApiResult<Json<Value>> {
     let refresh = refresh_token(&s.config).ok();
     let path = token_path(&s.config);
     if path.exists() {
@@ -430,7 +429,7 @@ pub struct ClientInput {
 /// belongs to the old client, so the owner connects again.
 pub async fn set_client(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
     Json(input): Json<ClientInput>,
 ) -> ApiResult<Json<Value>> {
     let id = input.client_id.trim();

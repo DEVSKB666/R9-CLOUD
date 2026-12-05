@@ -1,5 +1,5 @@
 //! Durable Drive cursor, notification wakeups and subtree work for a single VPS.
-use crate::{auth::Owner, error::{ApiError,ApiResult}, AppState};
+use crate::{error::{ApiError,ApiResult}, AppState};
 use anyhow::{ensure, Context, Result};
 use axum::{extract::State,http::{HeaderMap,StatusCode}, Json};
 use samplevault_library::cloud::{content_version, DriveFile, WatchRoot};
@@ -224,7 +224,7 @@ pub(crate) async fn work_folder(s:&AppState)->Result<()> {
     Ok(())
 }
 
-pub async fn status(State(s):State<AppState>,_:Owner)->ApiResult<Json<Value>> {
+pub async fn status(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::Read>)->ApiResult<Json<Value>> {
     if !enabled(&s){return Err(ApiError::not_found())}
     let checked:Option<i64>=sqlx::query_scalar("SELECT last_checked FROM drive_feed WHERE id='owner'").fetch_optional(&s.db).await?;
     let pages:i64=sqlx::query_scalar("SELECT count(*) FROM drive_feed_pages").fetch_one(&s.db).await?;

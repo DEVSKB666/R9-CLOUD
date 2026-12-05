@@ -1,7 +1,6 @@
 //! Owner inspector: which archives a source contains, what is inside them and
 //! why some members never reached the catalog.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -44,7 +43,7 @@ fn basename(path: &str) -> String {
 
 pub async fn archives(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Path(root): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if !safe_id(&root) || !s.sources.catalog.roots()?.iter().any(|r| r.id == root) {
@@ -148,7 +147,7 @@ pub async fn archives(
 
 pub async fn entries(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Path((root, file)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     if !safe_id(&root) || !safe_id(&file) {
@@ -227,7 +226,7 @@ pub async fn entries(
 
 pub async fn retry(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Path((root, file)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     if !safe_id(&root) || !safe_id(&file) {

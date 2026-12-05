@@ -56,6 +56,7 @@ pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
         r2_secret_key: "test-only".into(),
         allowed_origins: vec!["tauri://localhost".into()],
         billing_enabled: false,
+        admin_web_callback_url: "http://127.0.0.1:3100/api/auth/callback".into(),
     };
     let state = AppState::new(cfg).await.unwrap();
     state

@@ -1,5 +1,5 @@
 use crate::{
-    auth::{Owner, User},
+    auth::User,
     error::{ApiError, ApiResult},
     storage, AppState,
 };
@@ -425,7 +425,7 @@ pub async fn collection_add(
     Ok(Json(json!({"ok":true})))
 }
 
-pub async fn dashboard(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn dashboard(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let count = |sql: &'static str| {
         let db = s.db.clone();
         async move {
@@ -446,7 +446,7 @@ pub async fn dashboard(State(s): State<AppState>, _owner: Owner) -> ApiResult<Js
         json!({"publishedSamples":published,"draftSamples":drafts,"packs":packs,"customers":customers,"paidOrders":paid,"authConfigured":s.config.auth_ready(),"storageConfigured":s.config.storage_ready(),"billingConfigured":!s.config.stripe_secret_key.is_empty(),"paymentMode":"test","billingEnabled":s.config.billing_enabled}),
     ))
 }
-pub async fn admin_packs(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_packs(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT * FROM packs ORDER BY created_at DESC LIMIT 1000")
         .fetch_all(&s.db)
         .await?;
@@ -454,7 +454,7 @@ pub async fn admin_packs(State(s): State<AppState>, _owner: Owner) -> ApiResult<
         json!({"packs":rows.iter().map(pack_json).collect::<ApiResult<Vec<_>>>()?}),
     ))
 }
-pub async fn admin_samples(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_samples(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT * FROM samples ORDER BY created_at DESC LIMIT 1000")
         .fetch_all(&s.db)
         .await?;
@@ -462,7 +462,7 @@ pub async fn admin_samples(State(s): State<AppState>, _owner: Owner) -> ApiResul
         json!({"samples":rows.iter().map(sample_json).collect::<ApiResult<Vec<_>>>()?}),
     ))
 }
-pub async fn admin_plans(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_plans(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT * FROM plans ORDER BY price_minor LIMIT 100")
         .fetch_all(&s.db)
         .await?;
@@ -470,22 +470,15 @@ pub async fn admin_plans(State(s): State<AppState>, _owner: Owner) -> ApiResult<
         json!({"plans":rows.iter().map(plan_json).collect::<ApiResult<Vec<_>>>()?}),
     ))
 }
-pub async fn users(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn users(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::UsersRead>) -> ApiResult<Json<Value>> {
     let rows=sqlx::query("SELECT u.id,u.email,u.status,w.balance FROM users u JOIN wallets w ON w.user_id=u.id ORDER BY u.created_at DESC LIMIT 1000").fetch_all(&s.db).await?;
     let users=rows.iter().map(|r|Ok(json!({"id":r.try_get::<String,_>("id")?,"email":r.try_get::<String,_>("email")?,"status":r.try_get::<String,_>("status")?,"balance":r.try_get::<i64,_>("balance")?}))).collect::<ApiResult<Vec<Value>>>()?;
     Ok(Json(json!({"users":users})))
 }
-pub async fn orders(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn orders(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::BillingManage>) -> ApiResult<Json<Value>> {
     let rows=sqlx::query("SELECT o.*,u.email FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 1000").fetch_all(&s.db).await?;
     let orders=rows.iter().map(|r|Ok(json!({"id":r.try_get::<String,_>("id")?,"userId":r.try_get::<String,_>("user_id")?,"email":r.try_get::<String,_>("email")?,"kind":r.try_get::<String,_>("kind")?,"status":r.try_get::<String,_>("status")?,"currency":r.try_get::<String,_>("currency")?,"amountMinor":r.try_get::<i64,_>("amount_minor")?,"createdAt":r.try_get::<i64,_>("created_at")?}))).collect::<ApiResult<Vec<Value>>>()?;
     Ok(Json(json!({"orders":orders})))
-}
-pub async fn audit(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
-    let rows = sqlx::query("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 500")
-        .fetch_all(&s.db)
-        .await?;
-    let events=rows.iter().map(|r|Ok(json!({"id":r.try_get::<String,_>("id")?,"actorId":r.try_get::<String,_>("actor_id")?,"action":r.try_get::<String,_>("action")?,"targetId":r.try_get::<String,_>("target_id")?,"reason":r.try_get::<String,_>("reason")?,"createdAt":r.try_get::<i64,_>("created_at")?}))).collect::<ApiResult<Vec<Value>>>()?;
-    Ok(Json(json!({"events":events})))
 }
 async fn audit_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Any>,
@@ -544,7 +537,7 @@ fn usd() -> String {
 }
 pub async fn save_pack(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(p): Json<PackInput>,
 ) -> ApiResult<Json<Value>> {
     text(&p.title, 120)?;
@@ -614,7 +607,7 @@ pub struct PlanInput {
 }
 pub async fn save_plan(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::BillingManage>,
     Json(p): Json<PlanInput>,
 ) -> ApiResult<Json<Value>> {
     text(&p.name, 100)?;
@@ -681,7 +674,7 @@ pub struct SampleInput {
 }
 pub async fn save_sample(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(p): Json<SampleInput>,
 ) -> ApiResult<Json<Value>> {
     valid_id(&p.id)?;
@@ -753,7 +746,7 @@ pub struct Publish {
 }
 pub async fn publish_sample(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(key): Path<String>,
     Json(p): Json<Publish>,
 ) -> ApiResult<Json<Value>> {
@@ -799,7 +792,7 @@ pub struct AccountStatus {
 }
 pub async fn user_status(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::UsersWrite>,
     Path(user): Path<String>,
     Json(p): Json<AccountStatus>,
 ) -> ApiResult<Json<Value>> {
@@ -844,7 +837,7 @@ pub struct Adjustment {
 }
 pub async fn adjust_credits(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::BillingManage>,
     Json(p): Json<Adjustment>,
 ) -> ApiResult<Json<Value>> {
     valid_id(&p.user_id)?;
@@ -912,7 +905,7 @@ pub struct Upload {
 }
 pub async fn create_upload(
     State(s): State<AppState>,
-    Owner(_owner): Owner,
+    crate::rbac::Staff(_owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(p): Json<Upload>,
 ) -> ApiResult<Json<Value>> {
     valid_id(&p.sample_id)?;
@@ -971,7 +964,7 @@ pub async fn create_upload(
 }
 pub async fn complete_upload(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(upload): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = sqlx::query("SELECT * FROM uploads WHERE id=$1")

@@ -41,6 +41,8 @@ pub struct Config {
     pub google_redirect_uri: String,
     pub cloud_data_dir: std::path::PathBuf,
     pub public_api_url: String,
+    /// Exact Admin Web sign-in callback (`ADMIN_WEB_CALLBACK_URL`); empty disables web sign-in.
+    pub admin_web_callback_url: String,
 }
 
 #[derive(Clone)]
@@ -133,7 +135,23 @@ impl Config {
             uuid::Uuid::parse_str(&get("OWNER_USER_ID"))
                 .map_err(|_| anyhow::anyhow!("Owner pilot requires the provisioned Owner UUID"))?;
         }
+        let admin_web_callback_url = get("ADMIN_WEB_CALLBACK_URL").trim().to_owned();
+        if !admin_web_callback_url.is_empty() {
+            let url = url::Url::parse(&admin_web_callback_url)?;
+            ensure!(
+                (url.scheme() == "https"
+                    || (url.scheme() == "http"
+                        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))))
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.path() == "/api/auth/callback",
+                "ADMIN_WEB_CALLBACK_URL must be https://<admin host>/api/auth/callback"
+            );
+        }
         Ok(Self {
+            admin_web_callback_url,
             full_stream_enabled: get("FULL_STREAM_ENABLED")=="true",
             owner_pilot,
             owner_only: owner_pilot && get("SAMPLEVAULT_PUBLIC_SIGNIN") != "1",
