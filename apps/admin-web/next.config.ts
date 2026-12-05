@@ -13,7 +13,8 @@ const csp = [
   `img-src 'self' data: blob: ${mediaOrigins}`.trim(),
   `media-src 'self' blob: ${mediaOrigins}`.trim(),
   "font-src 'self'",
-  "connect-src 'self'",
+  // Plugin builds upload straight to R2 with a presigned URL (bucket CORS must allow this origin).
+  "connect-src 'self' https://*.r2.cloudflarestorage.com",
   "frame-ancestors 'none'",
   "form-action 'self'",
   "base-uri 'none'",

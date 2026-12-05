@@ -22,6 +22,10 @@
   --warning-soft: rgb(245 158 11 / 0.14);
   --destructive-soft: rgb(239 68 68 / 0.12);
   --ring: #635bff;
+  /* Chart series (validated: CVD, lightness, contrast vs #FFFFFF). */
+  --series-1: #635bff;
+  --series-2: #d9692a;
+  --series-3: #0e9a95;
   color-scheme: light;
 }
 
@@ -44,6 +48,10 @@
   --warning-soft: rgb(245 158 11 / 0.14);
   --destructive-soft: rgb(239 68 68 / 0.14);
   --ring: #8b85ff;
+  /* Chart series stepped for #18181B. */
+  --series-1: #7c75ff;
+  --series-2: #e2702e;
+  --series-3: #109c97;
   color-scheme: dark;
 }
 
