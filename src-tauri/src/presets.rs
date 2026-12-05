@@ -424,7 +424,14 @@ pub async fn open_google_auth(state: tauri::State<'_, State>) -> Response<Value>
         return Err("Invalid Google authorization URL".into());
     }
     open::that(url.as_str()).map_err(err)?;
-    Ok(json!({"flowId":value["flowId"],"status":"opened"}))
+    // The address Google sends the answer to. It must be listed, letter for
+    // letter, under the OAuth client's "Authorized redirect URIs".
+    let redirect = url
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    Ok(json!({"flowId":value["flowId"],"status":"opened","redirectUri":redirect}))
 }
 #[tauri::command]
 pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Response<String> {
