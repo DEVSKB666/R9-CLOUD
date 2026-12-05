@@ -547,13 +547,14 @@ pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate:
 }
 
 /// `POST /v1/admin/derive/retry`: requeue failed derive jobs.
-pub async fn retry(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::JobsManage>) -> ApiResult<Json<Value>> {
+pub async fn retry(State(s): State<AppState>, crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::JobsManage>) -> ApiResult<Json<Value>> {
     let n = sqlx::query("UPDATE source_jobs SET state='queued',attempts=0,next_attempt=$1,error='' WHERE kind=$2 AND state='failed'")
         .bind(crate::routes::now())
         .bind(JOB)
         .execute(&s.db)
         .await?
         .rows_affected();
+    crate::admin::audit_now(&s, &actor.sub, "job.retry", JOB, json!({"requeued": n}), "Retried failed instant previews").await?;
     Ok(Json(json!({"requeued": n})))
 }
 

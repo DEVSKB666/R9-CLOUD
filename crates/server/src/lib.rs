@@ -1,4 +1,6 @@
 pub mod admin;
+pub mod admin_events;
+pub mod monitor;
 pub mod rbac;
 mod stream_cache;
 mod zip_stream;
@@ -121,6 +123,11 @@ const PROTECTED_TABLES:&[&str]=&[
                 "admin_members",
                 "admin_mfa",
                 "auth_events",
+                "admin_event_clock",
+                "admin_events",
+                "service_heartbeats",
+                "app_settings",
+                "metrics_minutely",
             ];
 
 /// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
@@ -143,6 +150,10 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub verifier: Arc<auth::Verifier>,
     pub http: reqwest::Client,
+    /// Admin realtime fan-out (one poller per process).
+    pub events: Arc<admin_events::Hub>,
+    pub host: Arc<monitor::HostSampler>,
+    pub request_stats: Arc<monitor::RequestStats>,
 }
 impl AppState {
     /// The dedicated media process consumes an existing catalog. Schema/policy migrations
@@ -160,6 +171,9 @@ impl AppState {
             // rather than break desktop sign-in when migration 017 was not applied.
             sqlx::query("SELECT l.client_kind,l.user_agent,l.ip_hash,l.created_at,l.last_seen_at,l.mfa_at,f.client_kind,t.client_kind,m.role,a.mfa,e.kind FROM login_sessions l,login_flows f,login_tickets t,admin_members m,(SELECT user_id AS mfa FROM admin_mfa) a,auth_events e LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 017) is missing: {e}"))?;
+            // Every audit insert fires the event trigger; without migration 018 those writes would fail.
+            sqlx::query("SELECT c.value,e.id,h.service,a.key,m.minute FROM admin_event_clock c,admin_events e,service_heartbeats h,app_settings a,metrics_minutely m LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 018) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -184,7 +198,8 @@ impl AppState {
             else {for sql in ["SET statement_timeout='15s'","SET lock_timeout='5s'","SET idle_in_transaction_session_timeout='30s'"] {sqlx::query(sql).execute(&mut *connection).await?;}}Ok(())
         })).connect(&config.database_url).await?;
         sqlx::query("SELECT a.id FROM asset_registry a JOIN samples s ON s.id=a.id JOIN packs p ON p.id=s.pack_id JOIN users u ON 1=0 LIMIT 0").execute(&db).await?;
-        Ok(Self{sources:Arc::new(sources::Sources::new(&config)?),verifier:auth::verifier(&config),status_db:status_pool(&config,&db)?,db,config:Arc::new(config),http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(300)).build()?})
+        Ok(Self{sources:Arc::new(sources::Sources::new(&config)?),verifier:auth::verifier(&config),status_db:status_pool(&config,&db)?,db,config:Arc::new(config),http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(300)).build()?,
+            events:Default::default(),host:Default::default(),request_stats:Default::default()})
     }
     /// Prime bounded metadata/credential prerequisites only; never fetch audio.
     pub async fn warm_media(&self){
@@ -252,6 +267,7 @@ impl AppState {
             include_str!("../migrations/014_sound_features.sql"),
             include_str!("../migrations/015_artists.sql"),
             include_str!("../migrations/017_admin_rbac.sql"),
+            include_str!("../migrations/018_admin_events.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -259,6 +275,11 @@ impl AppState {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM {table} LIMIT 0")).execute(&db).await)? {
                 sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
+        }
+        if sqlite {
+            sqlx::raw_sql(&admin_events::audit_trigger_sqlite()).execute(&db).await?;
+        } else {
+            sqlx::raw_sql(&admin_events::audit_trigger_postgres()).execute(&db).await?;
         }
         if sqlite {
             sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END; CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END;")
@@ -335,6 +356,9 @@ impl AppState {
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .timeout(std::time::Duration::from_secs(300))
                 .build()?,
+            events: Default::default(),
+            host: Default::default(),
+            request_stats: Default::default(),
         };
         state.sources.migrate_on_demand(&state).await?;
         if state
@@ -550,6 +574,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/mfa/setup", post(admin::mfa_setup))
         .route("/v1/admin/mfa/verify", post(admin::mfa_verify).layer(DefaultBodyLimit::max(4096)))
         .route("/v1/admin/mfa/disable", post(admin::mfa_disable))
+        .route("/v1/admin/stream", get(admin_events::stream))
+        .route("/v1/admin/events", get(admin_events::poll_events))
+        .route("/v1/admin/system", get(monitor::system))
+        .route("/v1/admin/metrics/history", get(monitor::history))
         .route("/v1/admin/uploads", post(routes::create_upload))
         .route(
             "/v1/admin/uploads/{id}/complete",
@@ -579,7 +607,10 @@ pub fn router(state: AppState) -> Router {
     } else {
         api
     };
-    let api = api.with_state(state);
+    let stats = state.request_stats.clone();
+    let api = api
+        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(stats, monitor::track));
     hardening::harden(api, hardening::Limits::from_env(), true)
 }
 

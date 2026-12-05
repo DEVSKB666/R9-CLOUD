@@ -7,8 +7,10 @@ pub async fn status(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::
  let jobs=sqlx::query("SELECT state,COUNT(*) AS n FROM source_jobs WHERE kind='preview' GROUP BY state").fetch_all(&s.db).await?;
  Ok(Json(json!({"mode":std::env::var("MEDIA_WORKER_MODE").unwrap_or("embedded".into()),"analysis":rows.iter().map(|r|json!({"state":r.get::<String,_>("analysis_state"),"count":r.get::<i64,_>("n")})).collect::<Vec<_>>(),"jobs":jobs.iter().map(|r|json!({"state":r.get::<String,_>("state"),"count":r.get::<i64,_>("n")})).collect::<Vec<_>>()})))
 }
-pub async fn retry(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::JobsManage>)->ApiResult<Json<Value>>{
- sqlx::query("UPDATE source_jobs SET state='queued',attempts=0,next_attempt=0,error='' WHERE kind='preview' AND state IN ('failed','retry')").execute(&s.db).await?;Ok(Json(json!({"ok":true})))
+pub async fn retry(State(s):State<AppState>,crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::JobsManage>)->ApiResult<Json<Value>>{
+ let n=sqlx::query("UPDATE source_jobs SET state='queued',attempts=0,next_attempt=0,error='' WHERE kind='preview' AND state IN ('failed','retry')").execute(&s.db).await?.rows_affected();
+ crate::admin::audit_now(&s,&actor.sub,"job.retry","preview",json!({"requeued":n}),"Retried failed preview jobs").await?;
+ Ok(Json(json!({"ok":true,"requeued":n})))
 }
 pub async fn run(s:AppState)->anyhow::Result<()> {
  crate::catalog_audio::start(s.clone());

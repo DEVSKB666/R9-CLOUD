@@ -226,7 +226,7 @@ pub async fn entries(
 
 pub async fn retry(
     State(s): State<AppState>,
-    _owner: crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
+    crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Path((root, file)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     if !safe_id(&root) || !safe_id(&file) {
@@ -248,5 +248,6 @@ pub async fn retry(
         Ok(())
     })();
     s.sources.wake.notify_one();
+    crate::admin::audit_now(&s, &actor.sub, "archive.retry", &file, json!({"root": root, "jobs": updated}), "Retried archive indexing").await?;
     Ok(Json(json!({"ok":true,"jobs":updated})))
 }

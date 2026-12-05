@@ -266,3 +266,103 @@ async fn web_sign_in_accepts_only_the_exact_admin_callback() {
     let desktop = format!("http://127.0.0.1:53111/auth/callback/{}", "a".repeat(32));
     assert_eq!(crate::vps_auth::redirect_target_for_tests(&s, &desktop).unwrap(), "desktop");
 }
+
+// ------------------------------------------------------------ realtime (Phase 2)
+
+async fn audit_once(s: &AppState, action: &str, target: &str) {
+    let mut tx = s.db.begin().await.unwrap();
+    crate::admin::audit(&mut tx, OWNER, action, target, json!({}), json!({}), "Realtime test write").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn every_audit_write_becomes_ordered_permissioned_events() {
+    let (_dir, s) = staff_setup().await;
+    audit_once(&s, "account.status", CUSTOMER).await;
+    audit_once(&s, "staff.role", DAVE).await;
+    audit_once(&s, "pack.metadata", PACK).await;
+    let (_, owner) = call(&s, "GET", "/v1/admin/events?since=0", Some(&token(OWNER)), Value::Null).await;
+    let kinds: Vec<_> = owner["events"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds, vec!["audit.created", "user.updated", "audit.created", "staff.updated", "audit.created", "pack.updated"]);
+    let ids: Vec<i64> = owner["events"].as_array().unwrap().iter().map(|e| e["id"].as_i64().unwrap()).collect();
+    assert!(ids.windows(2).all(|w| w[1] == w[0] + 1), "ids are gapless and ordered: {ids:?}");
+    // A viewer sees only what admin.read covers.
+    let (_, viewer) = call(&s, "GET", "/v1/admin/events?since=0", Some(&token(DAVE)), Value::Null).await;
+    let kinds: Vec<_> = viewer["events"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds, vec!["pack.updated"]);
+    assert_eq!(viewer["lastId"], owner["lastId"]);
+    // Gone past retention: the client must resync.
+    sqlx::query("DELETE FROM admin_events WHERE id<=2").execute(&s.db).await.unwrap();
+    let (_, gap) = call(&s, "GET", "/v1/admin/events?since=0", Some(&token(OWNER)), Value::Null).await;
+    assert_eq!(gap["resync"], true);
+}
+
+async fn read_sse(s: &AppState, last_event_id: Option<&str>, frames: usize) -> Vec<String> {
+    let mut builder = Request::get("/v1/admin/stream").header("authorization", format!("Bearer {}", token(OWNER)));
+    if let Some(id) = last_event_id {
+        builder = builder.header("last-event-id", id);
+    }
+    let response = router(s.clone()).oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut body = response.into_body();
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while text.matches("\n\n").count() < frames {
+        let frame = tokio::time::timeout_at(deadline, body.frame()).await.expect("SSE frames in time").unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            text.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    text.split("\n\n").filter(|f| !f.is_empty()).map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn stream_replays_after_last_event_id_then_goes_live() {
+    let (_dir, s) = staff_setup().await;
+    audit_once(&s, "pack.metadata", PACK).await; // ids 1,2
+    audit_once(&s, "artist.save", "melodic").await; // ids 3,4
+    // Fresh connection: hello carries the head id.
+    let hello = read_sse(&s, None, 1).await;
+    assert!(hello[0].contains("event: hello") && hello[0].contains("id: 4"), "{hello:?}");
+    // Reconnect after id 2: replay 3 and 4 exactly once, in order.
+    let frames = read_sse(&s, Some("2"), 3).await;
+    assert!(frames[0].contains("event: ready"), "{frames:?}");
+    assert!(frames[1].contains("id: 3") && frames[1].contains("event: audit.created"), "{frames:?}");
+    assert!(frames[2].contains("id: 4") && frames[2].contains("event: artist.updated"), "{frames:?}");
+    // Unknown future id (restored database): resync.
+    let frames = read_sse(&s, Some("99"), 1).await;
+    assert!(frames[0].contains("event: resync"), "{frames:?}");
+    // Live delivery through the shared poller.
+    let live = {
+        let s2 = s.clone();
+        tokio::spawn(async move { read_sse(&s2, Some("4"), 3).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    audit_once(&s, "pack.delete", PACK).await;
+    let frames = live.await.unwrap();
+    assert!(frames[1].contains("id: 5") && frames[2].contains("id: 6"), "{frames:?}");
+}
+
+#[tokio::test]
+async fn system_status_needs_fresh_heartbeats() {
+    let (_dir, s) = staff_setup().await;
+    let (status, system) = call(&s, "GET", "/v1/admin/system", Some(&token(DAVE)), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    // No heartbeat yet: the expected API service is unknown, so the whole system is too.
+    assert_eq!(system["services"][0]["name"], "api");
+    assert_eq!(system["services"][0]["status"], "unknown");
+    assert_eq!(system["status"], "unknown");
+    let fresh = crate::routes::now();
+    sqlx::query("INSERT INTO service_heartbeats(service,instance,git_sha,started_at,last_beat,detail) VALUES('api','t','abc',$1,$1,'{}'),('derive-worker','t','abc',$2,$2,'{}')")
+        .bind(fresh).bind(fresh - crate::monitor::OFFLINE_MS - 1).execute(&s.db).await.unwrap();
+    let (_, system) = call(&s, "GET", "/v1/admin/system", Some(&token(DAVE)), Value::Null).await;
+    let by_name = |name: &str| system["services"].as_array().unwrap().iter().find(|v| v["name"] == name).unwrap()["status"].clone();
+    assert_eq!(by_name("api"), "operational");
+    assert_eq!(by_name("derive-worker"), "offline");
+    assert_eq!(system["status"], "degraded");
+    assert_eq!(system["checks"][0]["status"], "operational");
+    // Customers never see system state.
+    add_customer(&s).await;
+    assert_eq!(call(&s, "GET", "/v1/admin/system", Some(&token(CUSTOMER)), Value::Null).await.0, StatusCode::FORBIDDEN);
+}

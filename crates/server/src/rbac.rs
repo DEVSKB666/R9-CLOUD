@@ -116,6 +116,9 @@ impl Perm {
             Perm::AnalyticsRead => "analytics.read",
         }
     }
+    pub fn parse(value: &str) -> Option<Perm> {
+        Perm::ALL.iter().copied().find(|p| p.as_str() == value)
+    }
     /// Permissions that need a session verified with a second factor.
     pub fn needs_mfa(self) -> bool {
         matches!(self, Perm::SecurityManage | Perm::ReleasesPublish | Perm::BackupsRestore)

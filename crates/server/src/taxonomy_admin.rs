@@ -5,8 +5,10 @@ fn category_id(kind:&str,label:&str)->String{hex::encode(Sha256::digest(format!(
 pub async fn status(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::Read>)->ApiResult<Json<Value>>{
  let n:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_metadata_base WHERE payload NOT LIKE '%\"taxonomyVersion\":1%'").fetch_one(&s.db).await?;Ok(Json(json!({"pending":n,"version":1})))
 }
-pub async fn reconcile(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>)->ApiResult<Json<Value>>{
- let n=work(&s).await?;let removed=cleanup(&s).await?;Ok(Json(json!({"updated":n,"removed":removed})))
+pub async fn reconcile(State(s):State<AppState>,crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>)->ApiResult<Json<Value>>{
+ let n=work(&s).await?;let removed=cleanup(&s).await?;
+ crate::admin::audit_now(&s,&actor.sub,"taxonomy.reconcile","categories",json!({"updated":n,"removed":removed}),"Reconciled catalog taxonomy").await?;
+ Ok(Json(json!({"updated":n,"removed":removed})))
 }
 pub async fn enrich(s:&AppState,id:&str,mut value:Value)->anyhow::Result<()> {
  let source=format!("{}/{}/{}",value["pack"].as_str().unwrap_or(""),value["folderPath"].as_str().unwrap_or(""),value["filename"].as_str().unwrap_or(""));

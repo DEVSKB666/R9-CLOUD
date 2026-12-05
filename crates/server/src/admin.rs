@@ -60,6 +60,14 @@ pub(crate) async fn audit(
     Ok(())
 }
 
+/// Audit an action that already happened outside a transaction (queue controls).
+pub(crate) async fn audit_now(s: &AppState, actor: &str, action: &str, target: &str, after: Value, reason: &str) -> ApiResult<()> {
+    let mut tx = s.db.begin().await?;
+    audit(&mut tx, actor, action, target, json!({}), after, reason).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Hide anything that looks like a credential before audit JSON leaves the server.
 pub(crate) fn redact(value: Value) -> Value {
     match value {
