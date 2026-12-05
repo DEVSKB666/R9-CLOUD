@@ -4909,3 +4909,34 @@ async fn owner_sets_a_new_drive_client_from_the_app_and_its_secret_stays_sealed(
     let client = url.query_pairs().find(|(k, _)| k == "client_id").unwrap().1.into_owned();
     assert_eq!(client, id);
 }
+
+#[tokio::test]
+async fn sounds_still_arriving_join_the_pack_organization_made_for_their_name() {
+    let (_dir, s) = setup().await;
+    s.sources.catalog.add_root("root_main", "Fixture", true, false).unwrap();
+    let root = s.sources.catalog.roots().unwrap().remove(0);
+    let lib = &s.sources.catalog.library;
+    samplevault_library::demo::seed(lib).unwrap();
+    let samples = lib.search(&samplevault_library::SearchQuery::default()).unwrap().samples;
+    let real = crate::pack_registry::identity("Indie Chill").0;
+    // Organization already made the pack for this name.
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,'Indie Chill','published',0)").bind(&real).execute(&s.db).await.unwrap();
+    let publish = |sample: &samplevault_library::Sample, folder: &str, pack: &str| {
+        let mut sample = sample.clone();
+        sample.pack = pack.into();
+        sample.pack_series_name = String::new();
+        (sample, format!("drive:root_main:{folder}"))
+    };
+    let (keys, keys_folder) = publish(&samples[0], "folder_keys", "Indie Chill");
+    s.sources.publish_sample(&s, &root, &keys, &keys_folder, &keys.id, &json!({}), true).await.unwrap();
+    let pack: String = sqlx::query_scalar("SELECT pack_id FROM samples WHERE id=$1").bind(&keys.id).fetch_one(&s.db).await.unwrap();
+    assert_eq!(pack, real, "a sound still arriving joins the pack of its name");
+    let packs = request(&s, "GET", "/v1/packs", None, Value::Null).await.1;
+    let same = packs["packs"].as_array().unwrap().iter().filter(|p| p["title"] == "Indie Chill").count();
+    assert_eq!(same, 1, "{packs}");
+    // A pack of another name keeps its folder's own id.
+    let (other, other_folder) = publish(&samples[1], "folder_other", "Other Pack");
+    s.sources.publish_sample(&s, &root, &other, &other_folder, &other.id, &json!({}), true).await.unwrap();
+    let pack: String = sqlx::query_scalar("SELECT pack_id FROM samples WHERE id=$1").bind(&other.id).fetch_one(&s.db).await.unwrap();
+    assert_eq!(pack, hex::encode(<sha2::Sha256 as sha2::Digest>::digest(other_folder.as_bytes())));
+}

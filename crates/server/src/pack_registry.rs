@@ -60,6 +60,49 @@ pub fn identity(title: &str) -> (String, String, String) {
         pack.product,
     )
 }
+/// Where a sound from a Drive folder (not an archive) goes before pack
+/// organization places it. Its folder's own id, unless that folder has no pack
+/// yet and organization already made the pack of that exact name: then that
+/// pack, so a pack still arriving does not show twice under one name. Two
+/// different folders that share a name still get their own packs.
+pub fn arriving_pack(
+    title: &str,
+    source_identity: &str,
+    from_archive: bool,
+    existing: &std::collections::HashMap<String, String>,
+) -> String {
+    let own = hex::encode(Sha256::digest(source_identity.as_bytes()));
+    if from_archive || existing.contains_key(&own) || Layout::canonical(title).key.is_empty() {
+        return own;
+    }
+    let named = identity(title).0;
+    match existing.get(&named) {
+        Some(existing_title) if existing_title == title => named,
+        _ => own,
+    }
+}
+/// Titles of the packs among `ids` that exist.
+pub async fn pack_titles(
+    s: &AppState,
+    ids: impl IntoIterator<Item = String>,
+) -> Result<std::collections::HashMap<String, String>> {
+    let ids: Vec<String> = ids.into_iter().collect();
+    let mut out = std::collections::HashMap::new();
+    for chunk in ids.chunks(500) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new("SELECT id,title FROM packs WHERE id IN (");
+        {
+            let mut sep = q.separated(",");
+            for id in chunk {
+                sep.push_bind(id.clone());
+            }
+        }
+        q.push(")");
+        for r in q.build().fetch_all(&s.db).await? {
+            out.insert(r.get::<String, _>("id"), r.get::<String, _>("title"));
+        }
+    }
+    Ok(out)
+}
 pub async fn destination(
     s: &AppState,
     title: &str,

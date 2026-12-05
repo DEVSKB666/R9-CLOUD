@@ -257,13 +257,26 @@ impl Sources {
         } else {
             None
         };
-        let mut pack = hex::encode(Sha256::digest(pack_identity.as_bytes()));
         let canonical = sqlx::query("SELECT f.pack_id,f.path,p.title FROM canonical_pack_files f JOIN canonical_packs p ON p.id=f.pack_id WHERE f.file_id=$1").bind(file_id).fetch_optional(&s.db).await?;
         let mut title = if sample.pack_series_name.is_empty() {
             sample.pack.clone()
         } else {
             sample.pack_series_name.clone()
         };
+        let from_archive = payload.get("archive").is_some();
+        let existing = if from_archive {
+            Default::default()
+        } else {
+            crate::pack_registry::pack_titles(
+                s,
+                [
+                    hex::encode(Sha256::digest(pack_identity.as_bytes())),
+                    crate::pack_registry::identity(&title).0,
+                ],
+            )
+            .await?
+        };
+        let mut pack = crate::pack_registry::arriving_pack(&title, pack_identity, from_archive, &existing);
         if let Some(row) = &canonical {
             pack = row.get("pack_id");
             title = row.get("title");

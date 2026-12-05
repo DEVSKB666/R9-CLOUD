@@ -3,8 +3,8 @@ use crate::{sources::Sources, AppState};
 use anyhow::Result;
 use samplevault_library::{cloud::{WatchRoot,DriveFile,content_version}, Sample};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{Any, QueryBuilder, Row};
+use sha2::Digest;
 use std::collections::{BTreeMap, HashSet};
 pub(crate) type Item = (Sample, Value, String, String);
 async fn ids(s: &AppState, sql: &str, values: &[String]) -> Result<HashSet<String>> {
@@ -33,9 +33,19 @@ impl Sources {
         for batch in items.chunks(128) {
             let asset_ids = batch.iter().map(|i| i.0.id.clone()).collect::<Vec<_>>();
             let files = batch.iter().map(|i| i.3.clone()).collect::<Vec<_>>();
+            let title_of = |i: &Item| if i.0.pack_series_name.is_empty() { i.0.pack.clone() } else { i.0.pack_series_name.clone() };
+            let existing = crate::pack_registry::pack_titles(
+                s,
+                batch
+                    .iter()
+                    .filter(|i| i.1.get("archive").is_none())
+                    .flat_map(|i| [hex::encode(sha2::Sha256::digest(i.2.as_bytes())), crate::pack_registry::identity(&title_of(i)).0])
+                    .collect::<HashSet<_>>(),
+            )
+            .await?;
             let computed = batch
                 .iter()
-                .map(|i| hex::encode(Sha256::digest(i.2.as_bytes())))
+                .map(|i| crate::pack_registry::arriving_pack(&title_of(i), &i.2, i.1.get("archive").is_some(), &existing))
                 .collect::<Vec<_>>();
             let aliases =
                 sqlx::query("SELECT alias_id,target_id FROM canonical_pack_aliases LIMIT 100001")
