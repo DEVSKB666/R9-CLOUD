@@ -427,6 +427,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/preset-media/{id}", get(presets::media))
         .route("/v1/admin/drive/oauth/start", post(connections::start))
         .route("/v1/admin/drive/connection", get(connections::status))
+        .route("/v1/admin/drive/client", put(connections::set_client).layer(DefaultBodyLimit::max(4096)))
         .route("/v1/admin/drive/disconnect", post(connections::disconnect))
         .route("/v1/oauth/google/callback", get(connections::callback))
         .route("/v1/admin/archive-jobs", get(drive_extract::list))

@@ -157,12 +157,13 @@ impl Sources {
             }
         }
         let refresh_token = crate::connections::refresh_token(&s.config)?;
+        let (client_id, client_secret) = crate::connections::client(&s.config)?;
         let response = s
             .http
             .post("https://oauth2.googleapis.com/token")
             .form(&[
-                ("client_id", &s.config.google_client_id),
-                ("client_secret", &s.config.google_client_secret),
+                ("client_id", &client_id),
+                ("client_secret", &client_secret),
                 ("refresh_token", &refresh_token),
                 ("grant_type", &"refresh_token".to_owned()),
             ])

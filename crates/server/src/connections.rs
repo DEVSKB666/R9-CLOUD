@@ -104,6 +104,42 @@ pub(crate) fn unseal(c: &Config, sealed: &str) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("Secret authentication failed"))?;
     Ok(String::from_utf8(bytes)?)
 }
+fn client_path(c: &Config) -> PathBuf {
+    c.cloud_data_dir.join("secrets/drive.client")
+}
+/// The Google OAuth client for Drive: the one the owner set in the app
+/// (kept sealed with the Drive key), else the one from the environment.
+pub(crate) fn client(c: &Config) -> Result<(String, String)> {
+    let path = client_path(c);
+    ensure!(!path.is_symlink(), "Unsafe Drive client file");
+    if path.is_file() {
+        let value: Value = serde_json::from_str(&unseal(c, &fs::read_to_string(path)?)?)?;
+        let id = value["clientId"].as_str().unwrap_or_default().to_owned();
+        let secret = value["clientSecret"].as_str().unwrap_or_default().to_owned();
+        if !id.is_empty() && !secret.is_empty() {
+            return Ok((id, secret));
+        }
+    }
+    Ok((c.google_client_id.clone(), c.google_client_secret.clone()))
+}
+fn client_source(c: &Config) -> &'static str {
+    if client_path(c).is_file() {
+        "app"
+    } else if !c.google_client_id.is_empty() {
+        "environment"
+    } else {
+        "none"
+    }
+}
+pub(crate) fn valid_client(id: &str, secret: &str) -> bool {
+    let id_ok = id.len() <= 200
+        && id.ends_with(".apps.googleusercontent.com")
+        && id.len() > ".apps.googleusercontent.com".len()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+    let secret_ok = (10..=200).contains(&secret.len())
+        && secret.bytes().all(|b| b.is_ascii_graphic());
+    id_ok && secret_ok
+}
 fn token_path(c: &Config) -> PathBuf {
     c.cloud_data_dir.join("secrets/drive.token")
 }
@@ -111,7 +147,7 @@ pub(crate) fn credential_revision(c: &Config) -> Result<String> {
     let path = token_path(c);
     ensure!(!path.is_symlink(), "Unsafe Drive token file");
     let mut hash = Sha256::new();
-    hash.update(c.google_client_id.as_bytes());
+    hash.update(client(c)?.0.as_bytes());
     if path.is_file() {
         hash.update(fs::read(path)?);
     } else {
@@ -134,7 +170,7 @@ pub(crate) fn reject(c: &Config, revision: &str) -> Result<()> {
 }
 pub(crate) fn connected(c: &Config) -> bool {
     !token_path(c).with_extension("disabled").exists()
-        && !c.google_client_id.is_empty()
+        && client(c).is_ok_and(|(id, _)| !id.is_empty())
         && (token_path(c).is_file() || !c.google_refresh_token.is_empty())
 }
 pub(crate) fn saved(c: &Config) -> Result<Option<Value>> {
@@ -191,7 +227,8 @@ pub async fn migrate(s: &AppState) -> Result<()> {
     crate::drive_extract::migrate(s).await
 }
 pub async fn start(State(s): State<AppState>, Owner(owner): Owner) -> ApiResult<Json<Value>> {
-    if s.config.google_client_id.is_empty() || s.config.google_client_secret.is_empty() {
+    let (client_id, client_secret) = client(&s.config)?;
+    if client_id.is_empty() || client_secret.is_empty() {
         return Err(ApiError::config("Google OAuth client"));
     }
     let redirect = url::Url::parse(&s.config.google_redirect_uri)
@@ -225,7 +262,7 @@ pub async fn start(State(s): State<AppState>, Owner(owner): Owner) -> ApiResult<
     sqlx::query("INSERT INTO drive_oauth_flows(state_hash,owner_id,verifier,expires_at) VALUES($1,$2,$3,$4)").bind(&hash).bind(&owner.sub).bind(seal(&s.config,&verifier)?).bind(chrono::Utc::now().timestamp()+600).execute(&s.db).await?;
     let mut url = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
     url.query_pairs_mut().extend_pairs([
-        ("client_id", s.config.google_client_id.as_str()),
+        ("client_id", client_id.as_str()),
         ("redirect_uri", s.config.google_redirect_uri.as_str()),
         ("response_type", "code"),
         ("scope", SCOPES),
@@ -270,12 +307,13 @@ pub async fn callback(
         ));
     }
     let verifier = unseal(&s.config, &row.try_get::<String, _>("verifier")?)?;
+    let (client_id, client_secret) = client(&s.config)?;
     let response = s
         .http
         .post("https://oauth2.googleapis.com/token")
         .form(&[
-            ("client_id", s.config.google_client_id.as_str()),
-            ("client_secret", s.config.google_client_secret.as_str()),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
             ("redirect_uri", s.config.google_redirect_uri.as_str()),
             ("code", q.code.as_str()),
             ("code_verifier", verifier.as_str()),
@@ -332,7 +370,7 @@ pub async fn status(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<
         .as_ref()
         .is_some_and(|v| v["ownerId"].as_str() == Some(s.config.owner_user_id.as_str()));
     Ok(Json(
-        json!({"configured":!s.config.google_client_id.is_empty()&&!s.config.google_client_secret.is_empty(),"connected":!reauthorization_required&&connected(&s.config)&&(is_owner||!s.config.google_refresh_token.is_empty()),"reauthorizationRequired":reauthorization_required,"source":if is_owner{"oauth"}else if !s.config.google_refresh_token.is_empty(){"environment"}else{"none"},"scopes":stored.as_ref().and_then(|v|v["scopes"].as_str()).unwrap_or(SCOPES).split_whitespace().collect::<Vec<_>>(),"extractRootId":s.sources.catalog.library.get_value("drive_extract_root")?}),
+        json!({"configured":client(&s.config).is_ok_and(|(i,k)|!i.is_empty()&&!k.is_empty()),"clientId":client(&s.config).map(|c|c.0).unwrap_or_default(),"clientSource":client_source(&s.config),"redirectUri":s.config.google_redirect_uri,"connected":!reauthorization_required&&connected(&s.config)&&(is_owner||!s.config.google_refresh_token.is_empty()),"reauthorizationRequired":reauthorization_required,"source":if is_owner{"oauth"}else if !s.config.google_refresh_token.is_empty(){"environment"}else{"none"},"scopes":stored.as_ref().and_then(|v|v["scopes"].as_str()).unwrap_or(SCOPES).split_whitespace().collect::<Vec<_>>(),"extractRootId":s.sources.catalog.library.get_value("drive_extract_root")?}),
     ))
 }
 pub async fn disconnect(State(s): State<AppState>, Owner(owner): Owner) -> ApiResult<Json<Value>> {
@@ -378,4 +416,51 @@ pub async fn disconnect(State(s): State<AppState>, Owner(owner): Owner) -> ApiRe
     Ok(Json(
         json!({"ok":true,"environmentFallback":!s.config.google_refresh_token.is_empty()}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInput {
+    client_id: String,
+    client_secret: String,
+}
+/// The owner sets the Google OAuth client for Drive from the app, so a new
+/// client needs no change to the server's environment. The secret is kept
+/// sealed and is never sent back. The old Drive sign-in is dropped: it
+/// belongs to the old client, so the owner connects again.
+pub async fn set_client(
+    State(s): State<AppState>,
+    Owner(owner): Owner,
+    Json(input): Json<ClientInput>,
+) -> ApiResult<Json<Value>> {
+    let id = input.client_id.trim();
+    let secret = input.client_secret.trim();
+    if !valid_client(id, secret) {
+        return Err(ApiError::bad(
+            "Paste the Client ID (ends with .apps.googleusercontent.com) and its Client secret",
+        ));
+    }
+    let before = client(&s.config)?.0;
+    secret_dir(&s.config)?;
+    write_private(
+        &client_path(&s.config),
+        seal(&s.config, &json!({"clientId":id,"clientSecret":secret}).to_string())?.as_bytes(),
+    )?;
+    if before != id {
+        write_private(&token_path(&s.config).with_extension("disabled"), b"new client")?;
+    }
+    s.sources.invalidate_token().await;
+    let mut tx = s.db.begin().await?;
+    crate::metadata::audit_tx(
+        &mut tx,
+        &owner.sub,
+        "drive.client",
+        "google-drive",
+        json!({"clientId":before}),
+        json!({"clientId":id}),
+        "Owner set the Google OAuth client for Drive",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"clientId":id,"redirectUri":s.config.google_redirect_uri})))
 }

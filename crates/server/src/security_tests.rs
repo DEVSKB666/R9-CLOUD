@@ -2072,6 +2072,11 @@ async fn new_owner_apis_reject_customers_at_every_assurance_level() {
         ("POST", "/v1/admin/drive/oauth/start", json!({})),
         ("POST", "/v1/admin/drive/disconnect", json!({})),
         (
+            "PUT",
+            "/v1/admin/drive/client",
+            json!({"clientId":"1-a.apps.googleusercontent.com","clientSecret":"GOCSPX-forbidden"}),
+        ),
+        (
             "POST",
             "/v1/admin/cover-search",
             json!({"apiKey":"test-key-never-used"}),
@@ -4875,4 +4880,32 @@ async fn vps_zip_download_issues_metadata_before_inflating_and_checks_sha_after_
     assert_eq!(data["sha256"], hex::encode(Sha256::digest(&wav)));
     assert_eq!(std::fs::read_dir(state.sources.staging_dir().unwrap()).unwrap().count(), 0);
     server.abort();
+}
+
+#[tokio::test]
+async fn owner_sets_a_new_drive_client_from_the_app_and_its_secret_stays_sealed() {
+    let (_dir, mut s) = setup().await;
+    let config = Arc::make_mut(&mut s.config);
+    config.google_client_id = "old-client.apps.googleusercontent.com".into();
+    config.google_client_secret = "old-secret-value".into();
+    let owner = token(OWNER, "aal2");
+    let bad = request(&s, "PUT", "/v1/admin/drive/client", Some(&owner), json!({"clientId":"not-a-client","clientSecret":"x"})).await;
+    assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+    let id = "123-abc.apps.googleusercontent.com";
+    let secret = "GOCSPX-new-secret-value";
+    let set = request(&s, "PUT", "/v1/admin/drive/client", Some(&owner), json!({"clientId":id,"clientSecret":secret})).await;
+    assert_eq!(set.0, StatusCode::OK, "{:?}", set.1);
+    assert!(!set.1.to_string().contains(secret));
+    let status = request(&s, "GET", "/v1/admin/drive/connection", Some(&owner), Value::Null).await;
+    assert_eq!(status.1["clientId"], id);
+    assert_eq!(status.1["clientSource"], "app");
+    assert_eq!(status.1["connected"], false);
+    assert!(!status.1.to_string().contains(secret));
+    let stored = std::fs::read_to_string(s.config.cloud_data_dir.join("secrets/drive.client")).unwrap();
+    assert!(!stored.contains(secret) && !stored.contains(id));
+    let start = request(&s, "POST", "/v1/admin/drive/oauth/start", Some(&owner), json!({})).await;
+    assert_eq!(start.0, StatusCode::OK);
+    let url = url::Url::parse(start.1["url"].as_str().unwrap()).unwrap();
+    let client = url.query_pairs().find(|(k, _)| k == "client_id").unwrap().1.into_owned();
+    assert_eq!(client, id);
 }
