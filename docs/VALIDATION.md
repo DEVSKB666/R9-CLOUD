@@ -63,9 +63,9 @@ Benchmark development เดิม: 100,000 metadata/120 queries p50 31.01 ms, p
 
 Integration กับ Auth จริง: สร้างบัญชีทดสอบชั่วคราว ลงชื่อเข้ารับ ES256 JWT แล้ว `/v1/me` ตอบ 200 ส่วน dashboard/sources/assets/Drive connection ของ Admin ตอบ 403 ทั้งหมด ผู้ไม่ลงชื่อเข้าใช้และ JWT ที่แก้ไขตอบ 401 Catalog อ่านได้ 200 ลบบัญชีทดสอบและ rows ที่สร้างเองหลังตรวจ ผลแบบไม่มี token อยู่ใน `artifacts/cloud-real-validation.json`
 
-Google Cloud: บัญชี `iamskybright@gmail.com`, โปรเจกต์ `samplevault-dev`, ผู้ใช้อนุญาตยอมรับนโยบายและสร้าง Web OAuth client “SampleVault Local Backend” callback ตรง backend สร้างสำเร็จ เปิด Drive API สถานะ Enabled แล้ว นำ client secret เข้า `.env` 0600 ผ่านหน้า loopback แบบครั้งเดียว เนื่องจาก native Save dialog ไม่เปิดให้ Save ตรวจหน้าตอบ “Google client imported” และ setup server ปิดแล้ว ไม่บันทึกใน browser password manager รีสตาร์ต backend ด้วย configuration จริงแล้ว
+Google Cloud: บัญชี ของ Owner, โปรเจกต์ `samplevault-dev`, ผู้ใช้อนุญาตยอมรับนโยบายและสร้าง Web OAuth client “SampleVault Local Backend” callback ตรง backend สร้างสำเร็จ เปิด Drive API สถานะ Enabled แล้ว นำ client secret เข้า `.env` 0600 ผ่านหน้า loopback แบบครั้งเดียว เนื่องจาก native Save dialog ไม่เปิดให้ Save ตรวจหน้าตอบ “Google client imported” และ setup server ปิดแล้ว ไม่บันทึกใน browser password manager รีสตาร์ต backend ด้วย configuration จริงแล้ว
 
-ตรวจหน้า Google Cloud จริงหลังบันทึก: Audience เป็น Testing และมี `iamskybright@gmail.com` เป็น test user หนึ่งบัญชี Data access บันทึกเฉพาะ `drive.file` และ `drive.readonly` แสดง “Data access changes saved” Client list แสดง Web application ชื่อที่กำหนด ปิดหน้าที่แสดง secret หลังนำเข้าแล้ว สคริปต์ตั้งค่า Python ผ่าน syntax check
+ตรวจหน้า Google Cloud จริงหลังบันทึก: Audience เป็น Testing และมี ของ Owner เป็น test user หนึ่งบัญชี Data access บันทึกเฉพาะ `drive.file` และ `drive.readonly` แสดง “Data access changes saved” Client list แสดง Web application ชื่อที่กำหนด ปิดหน้าที่แสดง secret หลังนำเข้าแล้ว สคริปต์ตั้งค่า Python ผ่าน syntax check
 
 บัญชีแอป Owner สร้าง/ลงชื่อเข้าใช้แล้ว รุ่นล่าสุดเปลี่ยนเป็น Google Login + role โดยไม่มี MFA แยก ยังไม่ให้สิทธิ์ Drive/แลก refresh token จึงยังไม่ได้อ่านคลังผู้ใช้หรือวัด upload/notification จริง
 
