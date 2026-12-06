@@ -560,6 +560,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
                 .unwrap_or_default();
             sample.instrument = product["instrument"].as_str().unwrap_or("Other").into();
             sample.genre = product["genre"].as_str().unwrap_or("Uncategorized").into();
+            sample.pack_genre = product["packGenre"].as_str().unwrap_or_default().into();
             sample.kind = product["kind"].as_str().unwrap_or("Loop").into();
             if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
                 sample.duration = product["duration"].as_f64().unwrap_or(0.);
@@ -1212,6 +1213,22 @@ mod transfer_tests {
         assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "2 sounds".into())), "{told:?}");
         assert!(told.contains(&("New sounds".into(), "Old Pack".into(), "1 sounds".into())), "{told:?}");
         assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into())), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn catalog_sync_persists_pack_genre_for_desktop_filters() {
+        let id = "a".repeat(64);
+        let page = json!({"cursor":"00000000000000000001","hasMore":false,"events":[
+            {"action":"upsert","sample":{"id":id,"name":"Hip Hop Kick","genre":"Melodic Bass","packGenre":"Melodic Bass","packId":"test","packName":"Test Pack"}}
+        ]}).to_string();
+        let t = tempfile::tempdir().unwrap();
+        let (port, server) = catalog_pages(vec![page]).await;
+        let state = state(&t, port);
+        sync_catalog(&state).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(state.library.record(&id).unwrap().sample.pack_genre, "Melodic Bass");
+        let filter = samplevault_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
+        assert_eq!(state.library.search(&filter).unwrap().total, 1);
     }
 
 }
