@@ -74,7 +74,7 @@ export function ArtistsPage({ w }: { w: Workspace }) {
         <div className="empty-state">
           <Sparkles size={28} />
           <h2>{t(error ? "Artists are not available right now" : "No artist pages yet")}</h2>
-          <p>{t("The owner can create artist pages and style collections in the Owner console.")}</p>
+          <p>{t("The owner can create artist pages and style collections in the Admin Web.")}</p>
         </div>
       )}
       {artists && artists.length > 0 && (

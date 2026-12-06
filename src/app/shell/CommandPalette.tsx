@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AudioLines, Heart, Music2, Package, Play, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Zap,
 } from "lucide-react";
-import { call, remote } from "../../lib/api";
+import { call, openAdminWeb } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
 import type { Page, Sample, SearchResult } from "../../lib/types";
@@ -81,10 +81,10 @@ export function CommandPalette({ w, open, onClose, onSignIn }: { w: Workspace; o
     if (!w.session.authenticated)
       list.push({ id: "signin", label: "Sign in", group: "Actions", icon: <Zap size={16} />, keywords: "login google account", run: onSignIn });
     if (w.session.role === "owner") {
-      list.push(go("admin", "Owner console", <ShieldCheck size={16} />, "admin manage"));
+      // Management moved to the Admin Web; the desktop only opens it.
       list.push({
-        id: "derive-retry", label: "Retry failed conversions", group: "Owner", icon: <Sparkles size={16} />, keywords: "instant previews derive",
-        run: async () => { await remote("POST", "/v1/admin/derive/retry", {}); w.notify(t("Failed conversions were queued again.")); },
+        id: "admin-web", label: "Open Admin Web", group: "Owner", icon: <ShieldCheck size={16} />, keywords: "admin manage owner console jobs users",
+        run: () => void openAdminWeb().catch((error) => w.notify(String(error), true)),
       });
     }
     for (const pack of w.packs.slice(0, 400))

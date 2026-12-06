@@ -85,6 +85,21 @@
 | Coupons และ licenses | DEFER | ยังไม่มี business requirement |
 | CDN health, ประมาณค่า analytics ย้อนหลัง | ไม่ทำ | ไม่มีข้อมูลจริง จึงไม่แสดงตัวเลขที่ประมาณขึ้นมาเอง |
 
-## ระบบที่ถอดออก
+## ระบบที่ถอดออก (Cutover, branch `desktop-admin-cutover`)
 
-ไม่มี ระบบเดิมทั้งหมดยังทำงาน (Owner console, endpoint เดิม, Tauri proxy) จนกว่าจะอนุมัติ cutover
+ถอดออกจาก desktop:
+- **หน้า Owner console ทั้งหมด** (`src/pages/admin/*` 19 ไฟล์ ประมาณ 2,700 บรรทัด)
+- **การเข้าถึงหน้า admin:** page `admin` และ redirect
+- **command palette:** คำสั่ง "Retry failed conversions" (ย้ายไปอยู่ในหน้า Jobs ของ Admin Web)
+- **การ prefetch** `/v1/admin/*` ตอนเปิดแอป
+- **preview fixture ของ admin** ใน `src/preview/bridge.ts`
+
+แทนที่ด้วย:
+- เมนู Owner ใน sidebar และคำสั่ง "Open Admin Web" ใน command palette
+- เปิด `https://admin.r9clubradio.com` ผ่าน Tauri command `open_admin_web`
+  - URL ตายตัว ไม่รับค่าจากหน้าเว็บ
+  - ลงทะเบียนใน AppManifest และ capability แล้ว
+
+ยังเก็บไว้:
+- **endpoint `/v1/admin/*` เดิมทุกตัว:** desktop รุ่นก่อนหน้าที่ผู้ใช้ยังไม่อัปเดตยังเรียกใช้อยู่ และ Admin Web ใช้ร่วมด้วย
+- **คำสั่ง `remote_request` ของ Tauri**

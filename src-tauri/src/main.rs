@@ -509,6 +509,11 @@ async fn choose_vault_folder(state: tauri::State<'_, State>) -> Response<Option<
         .map(|f| state.library.choose_vault(f.path()).map_err(err))
         .transpose()
 }
+/// The owner's management console lives on the web; open it in the system browser.
+#[tauri::command]
+fn open_admin_web() -> Response<()> {
+    open::that("https://admin.r9clubradio.com").map_err(err)
+}
 #[tauri::command]
 fn reveal_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
     let p = state.library.resolve_audio(&id).map_err(err)?;
@@ -703,6 +708,7 @@ fn main() {
             save_settings,
             choose_vault_folder,
             reveal_sample,
+            open_admin_web,
             export_sample,
             backup_library,
             remote_request,

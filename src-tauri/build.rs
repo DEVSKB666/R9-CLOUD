@@ -30,6 +30,7 @@ fn main() {
             "save_settings",
             "choose_vault_folder",
             "reveal_sample",
+            "open_admin_web",
             "export_sample",
             "backup_library",
             "remote_request",
