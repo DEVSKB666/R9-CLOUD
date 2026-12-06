@@ -180,6 +180,7 @@ export interface Releases {
   manifest: { version: string; pubDate: string; notes: string; platforms: { target: string; signed: boolean; url: string }[] } | null;
   canPublish: boolean;
   fetchedAt: number;
+  defaultChannel?: "stable" | "beta";
 }
 
 export interface PluginVersion {

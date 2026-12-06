@@ -457,6 +457,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(routes::health))
         .route("/v1/capabilities", get(routes::health))
+        .route("/v1/desktop-status", get(admin_modules::desktop_status))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
         .route("/v1/admin/waveforms", get(waveforms::status))
@@ -515,8 +516,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/admin/covers",
-            post(covers::upload).layer(DefaultBodyLimit::max(14 * 1024 * 1024 + 1024)),
+            get(covers::library).post(covers::upload).layer(DefaultBodyLimit::max(14 * 1024 * 1024 + 1024)),
         )
+        .route("/v1/admin/covers/{id}/image", get(covers::library_image))
         .route("/v1/admin/assets/{id}/cover", put(covers::select_asset))
         .route("/v1/admin/genres", get(pack_genre::options))
         .route("/v1/admin/pack-genres", get(pack_genre::list))
@@ -650,7 +652,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/plugins/{id}", put(admin_modules::save_plugin))
         .route("/v1/admin/plugins/{id}/versions", post(admin_modules::add_plugin_version))
         .route("/v1/admin/subscriptions", get(admin_modules::subscriptions))
-        .route("/v1/admin/uploads", post(routes::create_upload))
+        .route("/v1/admin/uploads", get(admin_modules::uploaded_audio).post(routes::create_upload))
         .route(
             "/v1/admin/uploads/{id}/complete",
             post(routes::complete_upload),
@@ -681,6 +683,7 @@ pub fn router(state: AppState) -> Router {
     };
     let stats = state.request_stats.clone();
     let api = api
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), admin_modules::admin_modules_enabled))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(stats, monitor::track));
     hardening::harden(api, hardening::Limits::from_env(), true)

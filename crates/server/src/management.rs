@@ -11,7 +11,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
-    let rows=sqlx::query("SELECT p.id,p.title,p.genre,p.status,(SELECT MAX(cover_asset_id) FROM samples WHERE pack_id=p.id) AS cover,COALESCE(l.state,p.status) AS state,(SELECT COUNT(*) FROM samples a WHERE a.pack_id=p.id) AS sounds,(SELECT COUNT(*) FROM presets a WHERE a.pack_id=p.id) AS presets FROM packs p LEFT JOIN pack_lifecycle l ON l.pack_id=p.id WHERE EXISTS(SELECT 1 FROM samples WHERE pack_id=p.id) OR EXISTS(SELECT 1 FROM presets WHERE pack_id=p.id) ORDER BY p.title").fetch_all(&s.db).await?;
+    let rows = sqlx::query(
+        "SELECT p.id,p.title,p.description,p.genre,p.status,m.value AS manual_cover,
+            (SELECT MAX(cover_asset_id) FROM samples WHERE pack_id=p.id) AS cover,
+            COALESCE(l.state,p.status) AS state,
+            (SELECT COUNT(*) FROM samples a WHERE a.pack_id=p.id) AS sounds,
+            (SELECT COUNT(*) FROM presets a WHERE a.pack_id=p.id) AS presets
+         FROM packs p LEFT JOIN pack_lifecycle l ON l.pack_id=p.id
+         LEFT JOIN metadata_overrides m ON m.logical_key=('pack:'||p.id) AND m.field='coverAssetId'
+         ORDER BY p.title",
+    ).fetch_all(&s.db).await?;
     let mut result = vec![];
     for r in rows {
         let id: String = r.get("id");
@@ -26,7 +35,10 @@ pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac:
                 .bind(&id)
                 .fetch_all(&s.db)
                 .await?;
-        result.push(json!({"id":id,"tags":tags.and_then(|t|serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([])),"coverAssetId":r.get::<Option<String>,_>("cover"),"title":r.get::<String,_>("title"),"genre":r.get::<String,_>("genre"),"state":r.get::<String,_>("state"),"sounds":r.get::<i64,_>("sounds"),"presets":r.get::<i64,_>("presets"),"sources":sources.iter().map(|a|json!({"rootId":a.get::<String,_>("root_id"),"fileId":a.get::<String,_>("file_id")})).collect::<Vec<_>>()}));
+        let cover = r.get::<Option<String>, _>("manual_cover")
+            .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+            .or_else(|| r.get::<Option<String>, _>("cover"));
+        result.push(json!({"id":id,"tags":tags.and_then(|t|serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([])),"coverAssetId":cover,"title":r.get::<String,_>("title"),"description":r.get::<String,_>("description"),"genre":r.get::<String,_>("genre"),"state":r.get::<String,_>("state"),"sounds":r.get::<i64,_>("sounds"),"presets":r.get::<i64,_>("presets"),"sources":sources.iter().map(|a|json!({"rootId":a.get::<String,_>("root_id"),"fileId":a.get::<String,_>("file_id")})).collect::<Vec<_>>()}));
     }
     Ok(Json(json!({"packs":result})))
 }
@@ -45,13 +57,11 @@ pub async fn action(
         .bind(&id)
         .fetch_optional(&s.db)
         .await?;
+    let row = row.ok_or_else(ApiError::not_found)?;
     if input.action == "delete" {
         // Remove the pack from SampleVault entirely. Google Drive files are never touched;
         // exclusion markers stay behind so the next Drive scan does not re-import the pack.
-        let before = row
-            .as_ref()
-            .map(|r| json!({"status":r.get::<String,_>("status"),"title":r.get::<String,_>("title")}))
-            .unwrap_or(Value::Null);
+        let before = json!({"status":row.get::<String,_>("status"),"title":row.get::<String,_>("title")});
         let mut tx = s.db.begin().await?;
         sqlx::query("INSERT INTO pack_lifecycle(pack_id,state,updated_at) VALUES($1,'deleted',$2) ON CONFLICT(pack_id) DO UPDATE SET state='deleted',updated_at=excluded.updated_at").bind(&id).bind(crate::routes::now()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO pack_source_exclusions(pack_id,root_id,file_id) SELECT pack_id,root_id,file_id FROM asset_registry WHERE pack_id=$1 AND file_id!='' ON CONFLICT DO NOTHING").bind(&id).execute(&mut *tx).await?;
@@ -103,7 +113,6 @@ pub async fn action(
         tx.commit().await?;
         return Ok(Json(json!({"ok":true})));
     }
-    let row = row.ok_or_else(ApiError::not_found)?;
     if input.action == "rescan" {
         for r in sqlx::query("SELECT DISTINCT root_id FROM asset_registry WHERE pack_id=$1")
             .bind(&id)
@@ -127,6 +136,17 @@ pub async fn action(
         _ => return Err(ApiError::bad("Unknown pack action")),
     };
     let mut tx = s.db.begin().await?;
+    if input.action == "publish" {
+        let available: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM (
+                SELECT id FROM samples WHERE pack_id=$1 AND status='published'
+                UNION ALL SELECT id FROM presets WHERE pack_id=$1 AND status='published'
+            ) assets",
+        ).bind(&id).fetch_one(&mut *tx).await?;
+        if available == 0 {
+            return Err(ApiError::conflict("Add a published sound or preset before publishing this pack"));
+        }
+    }
     sqlx::query("INSERT INTO pack_lifecycle(pack_id,state,updated_at) VALUES($1,$2,$3) ON CONFLICT(pack_id) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at").bind(&id).bind(state).bind(crate::routes::now()).execute(&mut *tx).await?;
     if input.action == "restore" {
         sqlx::query("DELETE FROM pack_source_exclusions WHERE pack_id=$1")

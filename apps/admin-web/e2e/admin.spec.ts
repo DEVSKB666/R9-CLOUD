@@ -23,7 +23,7 @@ async function signIn(context: BrowserContext, user: { id: string; email: string
 }
 
 const EMOJI = /\p{Extended_Pictographic}/u;
-const ROUTES = ["/", "/library", "/packs", "/sources", "/plugins", "/jobs", "/monitoring", "/storage", "/backups", "/releases", "/analytics", "/audit", "/users", "/security", "/notifications", "/settings"];
+const ROUTES = ["/", "/library", "/packs", "/files", "/sources", "/plugins", "/jobs", "/monitoring", "/storage", "/backups", "/releases", "/analytics", "/audit", "/users", "/security", "/notifications", "/settings"];
 
 function collectErrors(page: Page) {
   const errors: string[] = [];
@@ -87,6 +87,27 @@ test("users: search, paginate and open an account", async ({ page, context }) =>
   await page.getByText("listener07@e2e.invalid").click();
   await expect(page.getByRole("dialog")).toContainText("listener07@e2e.invalid");
   await expect(page.getByRole("dialog")).toContainText("ผู้ใช้ทั่วไป");
+});
+
+test("admin can create a draft pack and browse saved files", async ({ page, context }) => {
+  await signIn(context, OWNER);
+  await page.goto("/packs");
+  await page.getByRole("button", { name: "สร้างแพ็ก", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "สร้าง Sample Pack" });
+  await create.getByLabel("ชื่อแพ็ก").fill("E2E Draft Pack");
+  await create.getByLabel("รายละเอียด").fill("Initial description");
+  await create.getByRole("button", { name: "สร้างฉบับร่าง" }).click();
+  const edit = page.getByRole("dialog", { name: "E2E Draft Pack" });
+  await expect(edit.getByLabel("รายละเอียด")).toHaveValue("Initial description");
+  await edit.getByLabel("รายละเอียด").fill("Revised description");
+  await edit.getByRole("button", { name: "บันทึก", exact: true }).click();
+  await expect(page.getByText("บันทึกแพ็กแล้ว")).toBeVisible();
+
+  await page.goto("/files");
+  await expect(page.getByRole("heading", { name: "คลังไฟล์" })).toBeVisible();
+  await expect(page.getByText("ยังไม่มีปกในคลัง")).toBeVisible();
+  await page.getByRole("tab", { name: "เสียงที่อัปโหลด" }).click();
+  await expect(page.getByText("ยังไม่มีไฟล์เสียงที่อัปโหลดโดยตรง")).toBeVisible();
 });
 
 test("a viewer reads but cannot write, and sees no write controls", async ({ page, context }) => {

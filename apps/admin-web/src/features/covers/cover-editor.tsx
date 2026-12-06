@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ImagePlus, Link2, Search } from "lucide-react";
+import { ImagePlus, Images, Link2, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/field";
 import { api, ApiError } from "@/lib/api";
 import { errorMessage, useAction } from "@/lib/mutate";
 import { keys } from "@/lib/realtime/handlers";
+import { Dialog, DialogContent } from "@/components/ui/overlay";
+import { CoverLibrary, uploadCover } from "./cover-library";
 
 interface Candidate {
   url: string;
@@ -17,18 +19,6 @@ interface Candidate {
 }
 
 const COVERS = "v1/admin/cover-search/jobs";
-/** The Core accepts 10 MB once decoded; base64 adds a third on the way. */
-const MAX_FILE = 10 * 1024 * 1024;
-
-function readAsBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
-    reader.onerror = () => reject(reader.error ?? new Error("อ่านไฟล์ไม่ได้"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function hostOf(url: string) {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
@@ -65,11 +55,12 @@ function CandidateTile({ packId, candidate, onPick, picking }: { packId: string;
 }
 
 /** Find a pack cover on the web, upload or paste one, or pull it from an image link. */
-export function CoverEditor({ packId, title }: { packId: string; title: string }) {
+export function CoverEditor({ packId, title, currentCover }: { packId: string; title: string; currentCover?: string | null }) {
   const [query, setQuery] = useState(`"${title}" sample pack cover`);
   const [link, setLink] = useState("");
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [notConfigured, setNotConfigured] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const done = { invalidate: [keys.packs, keys.library] };
 
@@ -83,16 +74,18 @@ export function CoverEditor({ packId, title }: { packId: string; title: string }
   });
   const pick = useAction((imageUrl: string) => api(COVERS, { method: "POST", body: { action: "select", packId, imageUrl } }), { success: "ตั้งปกแล้ว", ...done });
   const fromLink = useAction((imageUrl: string) => api(COVERS, { method: "POST", body: { action: "import", packId, imageUrl } }), { success: "ตั้งปกจากลิงก์แล้ว", ...done });
+  const apply = useAction((coverAssetId: string) => api(`v1/admin/packs/${packId}/cover`, { method: "PUT", body: { coverAssetId } }), {
+    success: "ตั้งปกจากคลังแล้ว",
+    ...done,
+  });
   const upload = useAction(
     async (image: Blob) => {
-      if (!image.type.startsWith("image/")) throw new Error("ไฟล์นี้ไม่ใช่รูปภาพ");
-      if (image.size > MAX_FILE) throw new Error("รูปใหญ่เกิน 10 MB");
-      const { coverAssetId } = await api<{ coverAssetId: string }>("v1/admin/covers", { method: "POST", body: { data: await readAsBase64(image) } });
+      const { coverAssetId } = await uploadCover(image);
       await api(`v1/admin/packs/${packId}/cover`, { method: "PUT", body: { coverAssetId } });
     },
     { success: "อัปโหลดปกแล้ว", ...done },
   );
-  const busy = pick.isPending || fromLink.isPending || upload.isPending;
+  const busy = pick.isPending || fromLink.isPending || upload.isPending || apply.isPending;
 
   return (
     <div
@@ -111,7 +104,7 @@ export function CoverEditor({ packId, title }: { packId: string; title: string }
           <input
             ref={file}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp"
             className="hidden"
             onChange={(e) => {
               const chosen = e.target.files?.[0];
@@ -122,9 +115,17 @@ export function CoverEditor({ packId, title }: { packId: string; title: string }
           <Button size="sm" onClick={() => file.current?.click()} loading={upload.isPending} disabled={busy}>
             <ImagePlus /> เลือกไฟล์รูป
           </Button>
+          <Button size="sm" onClick={() => setLibraryOpen(true)} disabled={busy}>
+            <Images /> เลือกจากคลัง
+          </Button>
           <span className="text-[12px] text-muted">หรือคัดลอกรูปแล้วกด Ctrl+V / Cmd+V ในส่วนนี้</span>
         </div>
       </div>
+      <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
+        <DialogContent title="เลือกปกจากคลัง" wide>
+          <CoverLibrary selected={currentCover ?? undefined} busy={apply.isPending} onSelect={(cover) => apply.mutate(cover.id, { onSuccess: () => setLibraryOpen(false) })} />
+        </DialogContent>
+      </Dialog>
 
       <form
         className="grid gap-2"

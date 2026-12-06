@@ -204,6 +204,7 @@ pub async fn plans(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     ))
 }
 pub async fn preview(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    crate::admin_modules::require_cloud_available(&s).await?;
     valid_id(&id)?;
     if sqlx::query("SELECT a.sample_id FROM source_assets a JOIN samples s ON a.sample_id=s.id JOIN packs p ON p.id=s.pack_id WHERE s.id=$1 AND s.status='published' AND p.status='published'").bind(&id).fetch_optional(&s.db).await?.is_some(){
         if s.config.vps_auth.is_some() {
@@ -320,6 +321,7 @@ pub async fn download(
     Path(id): Path<String>,
     Query(query): Query<DownloadQuery>,
 ) -> ApiResult<Json<Value>> {
+    crate::admin_modules::require_cloud_available(&s).await?;
     valid_id(&id)?;
     let status: String = sqlx::query("SELECT status FROM users WHERE id=$1")
         .bind(&user.sub)

@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, Response},
     Json,
 };
@@ -24,6 +24,49 @@ const NORMALIZED_LIMIT: u64 = 2 * 1024 * 1024;
 
 fn local_store(s: &AppState) -> bool {
     s.config.owner_pilot && !s.config.storage_ready()
+}
+
+#[derive(Deserialize)]
+pub struct LibraryQuery {
+    q: Option<String>,
+    offset: Option<i64>,
+}
+
+pub async fn library(
+    State(s): State<AppState>,
+    _: crate::rbac::Staff<crate::rbac::perm::Read>,
+    Query(query): Query<LibraryQuery>,
+) -> ApiResult<Json<Value>> {
+    let search = query.q.unwrap_or_default();
+    if search.chars().count() > 120 {
+        return Err(ApiError::bad("Cover search is too long"));
+    }
+    let offset = query.offset.unwrap_or(0).clamp(0, 100_000);
+    let rows = sqlx::query(
+        "WITH usage AS (
+            SELECT DISTINCT l.cover_asset_id AS cover_id,p.id AS pack_id,p.title
+            FROM asset_cover_links l JOIN asset_registry a ON a.id=l.asset_id JOIN packs p ON p.id=a.pack_id
+            UNION
+            SELECT c.id,p.id,p.title FROM cover_assets c
+            JOIN metadata_overrides m ON m.field='coverAssetId' AND m.value=('\"'||c.id||'\"')
+            JOIN packs p ON m.logical_key=('pack:'||p.id)
+        )
+        SELECT c.id,c.created_at,n.value AS filename,MIN(u.title) AS pack_title,COUNT(u.pack_id) AS pack_count
+        FROM cover_assets c LEFT JOIN usage u ON u.cover_id=c.id
+        LEFT JOIN metadata_overrides n ON n.logical_key=('cover:'||c.id) AND n.field='filename'
+        GROUP BY c.id,c.created_at,n.value
+        HAVING LOWER(c.id) LIKE $1 OR LOWER(n.value) LIKE $1 OR COALESCE(MAX(CASE WHEN LOWER(u.title) LIKE $1 THEN 1 ELSE 0 END),0)=1
+        ORDER BY c.created_at DESC,c.id LIMIT 61 OFFSET $2",
+    ).bind(format!("%{}%", search.trim().to_lowercase()))
+        .bind(offset).fetch_all(&s.db).await?;
+    let items = rows.iter().take(60).map(|row| json!({
+        "id": row.get::<String, _>("id"),
+        "createdAt": row.get::<i64, _>("created_at"),
+        "filename": row.get::<Option<String>, _>("filename").and_then(|value| serde_json::from_str::<String>(&value).ok()),
+        "packTitle": row.get::<Option<String>, _>("pack_title"),
+        "packCount": row.get::<i64, _>("pack_count"),
+    })).collect::<Vec<_>>();
+    Ok(Json(json!({ "covers": items, "nextOffset": (rows.len() > 60).then_some(offset + 60) })))
 }
 
 fn local_image(dir: &std::path::Path, id: &str, edge: u16) -> Result<PathBuf> {
@@ -235,6 +278,7 @@ pub async fn store(s: &AppState, bytes: Vec<u8>) -> Result<String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Upload {
     data: String,
+    filename: Option<String>,
 }
 pub async fn upload(
     State(s): State<AppState>,
@@ -243,6 +287,10 @@ pub async fn upload(
 ) -> ApiResult<Json<Value>> {
     if input.data.len() > 14 * 1024 * 1024 {
         return Err(ApiError::bad("Cover exceeds 10 MB"));
+    }
+    let filename = input.filename.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    if filename.is_some_and(|name| name.chars().count() > 255 || name.contains(['/', '\\']) || name.chars().any(char::is_control)) {
+        return Err(ApiError::bad("Invalid cover filename"));
     }
     if !configured(&s) {
         return Err(ApiError::config("Cover storage"));
@@ -254,6 +302,12 @@ pub async fn upload(
         .await
         .map_err(|e| ApiError::bad(e.to_string()))?;
     let mut tx = s.db.begin().await?;
+    if let Some(filename) = filename {
+        sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at)
+            VALUES($1,'filename',$2,$3,$4) ON CONFLICT(logical_key,field) DO NOTHING")
+            .bind(format!("cover:{id}")).bind(json!(filename).to_string()).bind(&owner.sub)
+            .bind(crate::routes::now()).execute(&mut *tx).await?;
+    }
     crate::metadata::audit_tx(
         &mut tx,
         &owner.sub,
@@ -517,8 +571,12 @@ pub async fn pilot_image(State(s): State<AppState>, _: crate::rbac::Staff<crate:
         return Err(ApiError::not_found());
     }
     let row = published_cover(&s, &id).await?;
-    let path = local_image(&s.config.cloud_data_dir.join("pack-covers"), &id, 256)?;
     let hash: String = row.try_get("small_sha256")?;
+    local_thumbnail(&s, &id, hash).await
+}
+
+async fn local_thumbnail(s: &AppState, id: &str, hash: String) -> ApiResult<Response<Body>> {
+    let path = local_image(&s.config.cloud_data_dir.join("pack-covers"), id, 256)?;
     let expected = hash.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -527,6 +585,10 @@ pub async fn pilot_image(State(s): State<AppState>, _: crate::rbac::Staff<crate:
         ensure!(hex::encode(Sha256::digest(&bytes)) == expected, "Stored cover checksum mismatch");
         Ok(bytes)
     }).await.map_err(anyhow::Error::from)??;
+    thumbnail_response(bytes, hash)
+}
+
+fn thumbnail_response(bytes: Vec<u8>, hash: String) -> ApiResult<Response<Body>> {
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "image/webp")
         .header(header::CACHE_CONTROL, "private, no-store")
@@ -540,10 +602,14 @@ pub async fn signed(State(s): State<AppState>, Path(id): Path<String>) -> ApiRes
         return Err(ApiError::not_found());
     }
     let row = published_cover(&s, &id).await?;
+    Ok(Json(signed_thumbnail(&s, &row).await?))
+}
+
+async fn signed_thumbnail(s: &AppState, row: &sqlx::any::AnyRow) -> ApiResult<Value> {
     let key: String = row.try_get("small_key")?;
     if s.config.vps_auth.is_some() {
         let url = crate::storage::presign(&s.config, "GET", &r2_key(&key), 120)?;
-        return Ok(Json(json!({"url":url,"sha256":row.try_get::<String,_>("small_sha256")?,"contentType":"image/webp"})));
+        return Ok(json!({"url":url,"sha256":row.try_get::<String,_>("small_sha256")?,"contentType":"image/webp"}));
     }
     let data: Value = storage(
         &s,
@@ -574,9 +640,34 @@ pub async fn signed(State(s): State<AppState>, Path(id): Path<String>) -> ApiRes
     if url.origin() != base.origin() || !url.path().starts_with("/storage/v1/object/sign/") {
         return Err(ApiError::bad("Invalid signed cover origin"));
     }
-    Ok(Json(
-        json!({"url":url.to_string(),"sha256":row.try_get::<String,_>("small_sha256")?,"contentType":"image/webp"}),
-    ))
+    Ok(json!({"url":url.to_string(),"sha256":row.try_get::<String,_>("small_sha256")?,"contentType":"image/webp"}))
+}
+
+/// Staff can preview saved covers before they are assigned or published.
+pub async fn library_image(
+    State(s): State<AppState>,
+    _: crate::rbac::Staff<crate::rbac::perm::Read>,
+    Path(id): Path<String>,
+) -> ApiResult<Response<Body>> {
+    if !samplevault_library::cloud::valid_sha(&id) {
+        return Err(ApiError::not_found());
+    }
+    let row = sqlx::query("SELECT small_key,small_sha256 FROM cover_assets WHERE id=$1")
+        .bind(&id).fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)?;
+    let hash: String = row.try_get("small_sha256")?;
+    if local_store(&s) {
+        return local_thumbnail(&s, &id, hash).await;
+    }
+    let manifest = signed_thumbnail(&s, &row).await?;
+    let url = manifest["url"].as_str().context("Missing cover URL")?;
+    let response = s.http.get(url).timeout(std::time::Duration::from_secs(10)).send().await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| anyhow::Error::from(error.without_url()))?;
+    let bytes = crate::sampledrive::bounded_body(response, NORMALIZED_LIMIT as usize).await?;
+    if hex::encode(Sha256::digest(&bytes)) != hash {
+        return Err(anyhow::anyhow!("Stored cover checksum mismatch").into());
+    }
+    thumbnail_response(bytes, hash)
 }
 pub fn start(s: AppState) {
     tokio::spawn(async move {

@@ -636,6 +636,34 @@ pub async fn library_reanalyze(State(s): State<AppState>, Staff(actor, ..): Staf
 
 // ------------------------------------------------------------ storage
 
+#[derive(Deserialize)]
+pub struct UploadLibraryQuery {
+    offset: Option<i64>,
+}
+
+pub async fn uploaded_audio(
+    State(s): State<AppState>,
+    _: Staff<perm::Read>,
+    Query(query): Query<UploadLibraryQuery>,
+) -> ApiResult<Json<Value>> {
+    let offset = query.offset.unwrap_or(0).clamp(0, 100_000);
+    let rows = sqlx::query(
+        "SELECT u.id,u.kind,u.expected_bytes,u.status,u.created_at,s.filename,p.title AS pack_title
+         FROM uploads u JOIN samples s ON s.id=u.sample_id LEFT JOIN packs p ON p.id=s.pack_id
+         ORDER BY u.created_at DESC,u.id LIMIT 51 OFFSET $1",
+    ).bind(offset).fetch_all(&s.db).await?;
+    let uploads = rows.iter().take(50).map(|row| json!({
+        "id": row.get::<String, _>("id"),
+        "kind": row.get::<String, _>("kind"),
+        "filename": row.get::<String, _>("filename"),
+        "packTitle": row.get::<Option<String>, _>("pack_title"),
+        "bytes": row.get::<i64, _>("expected_bytes"),
+        "status": row.get::<String, _>("status"),
+        "createdAt": row.get::<i64, _>("created_at"),
+    })).collect::<Vec<_>>();
+    Ok(Json(json!({ "uploads": uploads, "nextOffset": (rows.len() > 50).then_some(offset + 50) })))
+}
+
 /// `GET /v1/admin/storage`: what each store holds, from the database.
 /// R2 exposes no capacity API: the quota is the one configured in Settings.
 pub async fn storage(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiResult<Json<Value>> {
@@ -781,7 +809,7 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
             return Err(ApiError::bad(format!("{k} has the wrong type")));
         }
         if let Value::String(text) = v {
-            if text.chars().count() > 280 || text.chars().any(char::is_control) {
+            if text.chars().count() > 280 || text.chars().any(|ch| ch.is_control() && !(k == "message" && ch == '\n')) {
                 return Err(ApiError::bad(format!("{k} is too long")));
             }
         }
@@ -840,6 +868,55 @@ pub async fn setting(s: &AppState, key: &str) -> Value {
         }
     }
     value
+}
+
+/// Desktop startup data deliberately includes only public settings and
+/// announcements explicitly addressed to the app.
+pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let rows = sqlx::query(
+        "SELECT id,kind,severity,title,body,created_at FROM admin_notifications
+         WHERE resource_type='desktop_announcement' ORDER BY created_at DESC,id LIMIT 30",
+    ).fetch_all(&s.db).await?;
+    let announcements = rows.iter().map(|row| json!({
+        "id": row.get::<String, _>("id"),
+        "kind": row.get::<String, _>("kind"),
+        "severity": row.get::<String, _>("severity"),
+        "title": row.get::<String, _>("title"),
+        "body": row.get::<String, _>("body"),
+        "createdAt": row.get::<i64, _>("created_at"),
+    })).collect::<Vec<_>>();
+    let general = setting(&s, "general").await;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({
+        "maintenance": setting(&s, "maintenance").await,
+        "supportEmail": general["supportEmail"],
+        "announcements": announcements,
+    }))))
+}
+
+pub(crate) async fn require_cloud_available(s: &AppState) -> ApiResult<()> {
+    if crate::monitor::maintenance(s).await {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MAINTENANCE",
+            "Cloud services are temporarily under maintenance".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn admin_modules_enabled(
+    State(s): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let module = request.uri().path().strip_prefix("/v1/admin/")
+        .and_then(|path| path.split('/').next());
+    if let Some(module @ ("backups" | "analytics" | "releases")) = module {
+        if setting(&s, "flags").await[module] == false {
+            return ApiError(StatusCode::NOT_FOUND, "MODULE_DISABLED", "This module is disabled in Admin Settings".into()).into_response();
+        }
+    }
+    next.run(request).await
 }
 
 /// `GET /v1/admin/settings`: every group plus read-only server facts.
@@ -1012,6 +1089,8 @@ pub struct Announcement {
     severity: String,
     title: String,
     body: String,
+    #[serde(default)]
+    desktop: bool,
 }
 
 /// `POST /v1/admin/notifications`: a staff announcement (maintenance, app update).
@@ -1022,8 +1101,9 @@ pub async fn announce(State(s): State<AppState>, Staff(actor, ..): Staff<perm::N
     if input.title.trim().is_empty() || input.title.chars().count() > 120 || input.body.chars().count() > 2000 || input.title.chars().any(char::is_control) {
         return Err(ApiError::bad("Use a title up to 120 characters and a body up to 2000"));
     }
-    raise(&s, &input.kind, &input.severity, input.title.trim(), &input.body, ("announcement", &actor.sub), Perm::Read, "").await?;
-    crate::admin::audit_now(&s, &actor.sub, "notification.announce", &input.kind, json!({"title": input.title}), "Staff announcement").await?;
+    let resource = if input.desktop { "desktop_announcement" } else { "announcement" };
+    raise(&s, &input.kind, &input.severity, input.title.trim(), &input.body, (resource, &actor.sub), Perm::Read, "").await?;
+    crate::admin::audit_now(&s, &actor.sub, "notification.announce", &input.kind, json!({"title": input.title, "desktop": input.desktop}), "Staff announcement").await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1148,8 +1228,10 @@ pub struct ReleaseQuery {
 }
 
 /// `GET /v1/admin/releases`: releases and the live update manifest, from GitHub (cached 5 min).
-pub async fn releases(_: Staff<perm::Read>, Query(q): Query<ReleaseQuery>) -> ApiResult<Json<Value>> {
-    Ok(Json(fetch_releases(q.refresh == Some(true)).await?))
+pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q): Query<ReleaseQuery>) -> ApiResult<Json<Value>> {
+    let mut releases = fetch_releases(q.refresh == Some(true)).await?;
+    releases["defaultChannel"] = setting(&s, "updates").await["defaultChannel"].clone();
+    Ok(Json(releases))
 }
 
 #[derive(Deserialize)]

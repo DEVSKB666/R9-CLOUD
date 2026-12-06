@@ -152,6 +152,8 @@ pub async fn me(State(s): State<AppState>, AnyStaff(claims, role): AnyStaff) -> 
         "permissions": role.perms().iter().map(|p| p.as_str()).collect::<Vec<_>>(),
         "mfa": {"enabled": enabled, "verified": claims.amr == "mfa"},
         "billingEnabled": s.config.billing_enabled,
+        "features": crate::admin_modules::setting(&s, "flags").await,
+        "siteName": crate::admin_modules::setting(&s, "general").await["siteName"],
     })))
 }
 

@@ -371,3 +371,51 @@ async fn a_pack_genre_is_picked_from_the_list_and_every_sound_inherits_it() {
     crate::pack_genre::resync_pack(&s, PACK).await.unwrap();
     assert_eq!(genre().await, "Metal");
 }
+
+#[tokio::test]
+async fn draft_pack_can_be_created_edited_and_deleted_without_becoming_public() {
+    let (_dir, s) = setup().await;
+    let create = json!({"title":"Test draft","description":"Before","priceMinor":0,"reason":"Test draft workflow"});
+    assert_eq!(call(&s, "POST", "/v1/admin/packs", DAVE, create.clone()).await.0, StatusCode::FORBIDDEN);
+    let (status, created) = call(&s, "POST", "/v1/admin/packs", CAROL, create).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let path = format!("/v1/admin/pack-management/{id}");
+    assert_eq!(call(&s, "POST", &path, CAROL, json!({"action":"publish"})).await.0, StatusCode::CONFLICT);
+    assert_eq!(call(&s, "PATCH", &format!("/v1/admin/packs/{id}/metadata"), CAROL,
+        json!({"patch":{"name":"Renamed draft","description":"After"}})).await.0, StatusCode::OK);
+    let (_, catalog) = call(&s, "GET", "/v1/admin/pack-management", DAVE, Value::Null).await;
+    let draft = catalog["packs"].as_array().unwrap().iter().find(|pack| pack["id"] == id).unwrap();
+    assert_eq!(draft["state"], "draft");
+    assert_eq!(draft["title"], "Renamed draft");
+    assert_eq!(draft["description"], "After");
+    assert_eq!(call(&s, "POST", &path, CAROL, json!({"action":"delete"})).await.0, StatusCode::OK);
+    let (_, remaining) = call(&s, "GET", "/v1/admin/pack-management", DAVE, Value::Null).await;
+    assert!(!remaining["packs"].as_array().unwrap().iter().any(|pack| pack["id"] == id));
+}
+
+#[tokio::test]
+async fn desktop_status_publishes_only_opted_in_announcements_and_maintenance_can_be_reversed() {
+    let (_dir, s) = setup().await;
+    let announce = "/v1/admin/notifications";
+    for (desktop, title) in [(false, "Staff only"), (true, "For desktop")] {
+        let payload = json!({"kind":"announcement","severity":"info","title":title,"body":"Test message","desktop":desktop});
+        assert_eq!(call(&s, "POST", announce, DAVE, payload.clone()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&s, "POST", announce, OWNER, payload).await.0, StatusCode::OK);
+    }
+    let setting = "/v1/admin/settings/maintenance";
+    assert_eq!(call(&s, "PUT", setting, OWNER, json!({"value":{"enabled":true,"message":"Scheduled work"},"reason":"Test maintenance switch"})).await.0, StatusCode::OK);
+    let response = router(s.clone()).oneshot(Request::get("/v1/desktop-status").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(value["maintenance"], json!({"enabled":true,"message":"Scheduled work"}));
+    let announcements = value["announcements"].as_array().unwrap();
+    assert_eq!(announcements.len(), 1);
+    assert_eq!(announcements[0]["title"], "For desktop");
+    assert!(announcements[0].get("createdBy").is_none());
+    let sample = "00000000-0000-4000-8000-000000000005";
+    let (status, preview) = call(&s, "GET", &format!("/v1/previews/{sample}"), CUSTOMER, Value::Null).await;
+    assert_eq!((status, preview["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("MAINTENANCE")));
+    assert_eq!(call(&s, "PUT", setting, OWNER, json!({"value":{"enabled":false},"reason":"Test reopening the cloud"})).await.0, StatusCode::OK);
+    assert!(crate::admin_modules::require_cloud_available(&s).await.is_ok());
+}

@@ -27,7 +27,7 @@ function Group<K extends Key>({ name, title, description, value, editable, child
   const [draft, setDraft] = useState<Groups[K]>(value);
   const [confirm, setConfirm] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(value);
-  const save = useAction((reason: string) => api(`v1/admin/settings/${name}`, { method: "PUT", body: { value: draft, reason } }), { success: `บันทึก ${title} แล้ว`, invalidate: [keys.settings, keys.system] });
+  const save = useAction((reason: string) => api(`v1/admin/settings/${name}`, { method: "PUT", body: { value: draft, reason } }), { success: `บันทึก ${title} แล้ว`, invalidate: [keys.settings, keys.system, keys.me, keys.releases] });
   return (
     <Panel>
       <PanelHeader
@@ -107,7 +107,7 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Settings" description={editable ? "ค่าที่แก้ได้จากเว็บเท่านั้น ความลับและตัวแปรแวดล้อม (env) ตั้งบนเซิร์ฟเวอร์ และไม่แสดงที่นี่" : "บทบาทของคุณดูได้อย่างเดียว"} />
       <div className="grid gap-6 xl:grid-cols-2">
-        <Group key={v("maintenance")} name="maintenance" title="ปิดปรับปรุง" description="แสดงสถานะปิดปรับปรุงใน Monitoring และแจ้งผู้ใช้" value={s.maintenance} editable={editable}>
+        <Group key={v("maintenance")} name="maintenance" title="ปิดปรับปรุง" description="พักการเล่นและดาวน์โหลดใหม่จากคลาวด์ พร้อมแสดงข้อความในแอปเดสก์ท็อป" value={s.maintenance} editable={editable}>
           {(d, set) => (
             <>
               <Toggle id="mnt" label="เปิดโหมดปิดปรับปรุง" checked={d.enabled} onChange={(enabled) => set({ enabled })} />

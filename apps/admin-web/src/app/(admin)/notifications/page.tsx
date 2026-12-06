@@ -41,6 +41,7 @@ function linkFor(n: Notification): string | null {
 }
 
 const announceSchema = z.object({
+  audience: z.enum(["staff", "desktop"]),
   kind: z.enum(["maintenance", "update", "announcement"]),
   severity: z.enum(["info", "warning", "critical"]),
   title: z.string().trim().min(1, "ใส่หัวข้อ").max(120, "ไม่เกิน 120 ตัวอักษร"),
@@ -49,13 +50,22 @@ const announceSchema = z.object({
 type Announce = z.infer<typeof announceSchema>;
 
 function AnnounceDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
-  const form = useForm<Announce>({ resolver: zodResolver(announceSchema), defaultValues: { kind: "announcement", severity: "info", title: "", body: "" } });
-  const send = useAction((v: Announce) => api("v1/admin/notifications", { method: "POST", body: v }), { success: "ส่งประกาศแล้ว", invalidate: [keys.notifications] });
+  const form = useForm<Announce>({ resolver: zodResolver(announceSchema), defaultValues: { audience: "staff", kind: "announcement", severity: "info", title: "", body: "" } });
+  const send = useAction(({ audience, ...fields }: Announce) => api("v1/admin/notifications", {
+    method: "POST",
+    body: { ...fields, desktop: audience === "desktop" },
+  }), { success: "ส่งประกาศแล้ว", invalidate: [keys.notifications] });
   const e = form.formState.errors;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="ส่งประกาศถึงทีม" description="แสดงในการแจ้งเตือนของผู้ดูแลทุกคน และส่งไป Discord ถ้าเปิดไว้ใน Settings">
+      <DialogContent title="ส่งประกาศ" description="เลือกผู้รับก่อนส่งประกาศ">
         <form className="grid gap-4" onSubmit={form.handleSubmit((v) => send.mutate(v, { onSuccess: () => (form.reset(), onOpenChange(false)) }))}>
+          <Field label="ผู้รับ" htmlFor="announcement-audience">
+            <Select id="announcement-audience" {...form.register("audience")}>
+              <option value="staff">ทีมผู้ดูแล</option>
+              <option value="desktop">ทีมผู้ดูแลและผู้ใช้แอปเดสก์ท็อปทุกคน</option>
+            </Select>
+          </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="ประเภท" htmlFor="kind">
               <Select id="kind" {...form.register("kind")}>
@@ -142,6 +152,7 @@ export default function NotificationsPage() {
                   <StatusBadge tone={SEVERITY[n.severity].tone} label={SEVERITY[n.severity].label} />
                   <div className="min-w-0 flex-1">
                     <p className="text-[13px] font-medium">{n.title}</p>
+                    {n.resourceType === "desktop_announcement" && <p className="text-xs text-subtle">ผู้ใช้แอปเดสก์ท็อป</p>}
                     {n.body ? <p className="mt-0.5 text-[13px] whitespace-pre-line text-muted">{n.body}</p> : null}
                     <p className="mt-1 text-[12px] text-subtle" title={formatDateTime(n.createdAt)}>
                       {formatRelative(n.createdAt)}

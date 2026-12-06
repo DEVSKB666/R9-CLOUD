@@ -25,6 +25,9 @@ export function useAction<TInput, TResult>(fn: (input: TInput) => Promise<TResul
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.code === "MFA_REQUIRED") return "ต้องยืนยัน MFA ก่อน ไปที่ Security Center > MFA";
+    if (error.code === "SEARCH_PROVIDER_REJECTED") return "Serper ปฏิเสธคำขอ กรุณาตรวจ API key และเครดิตในบัญชี Serper";
+    if (error.code === "SEARCH_PROVIDER_UNAVAILABLE") return "Serper ใช้งานไม่ได้ชั่วคราว ลองใหม่อีกครั้ง";
+    if (error.code === "MODULE_DISABLED") return "โมดูลนี้ถูกปิดไว้ใน Settings";
     if (error.status === 403) return "บทบาทของคุณไม่มีสิทธิ์ทำรายการนี้";
     if (error.status === 409) return error.message;
     if (error.status === 429) return "ทำรายการถี่เกินไป รอสักครู่แล้วลองใหม่";
