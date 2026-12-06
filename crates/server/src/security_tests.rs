@@ -14,8 +14,27 @@ const ALICE: &str = "00000000-0000-4000-8000-000000000002";
 const BOB: &str = "00000000-0000-4000-8000-000000000003";
 const PACK: &str = "00000000-0000-4000-8000-000000000004";
 const SOUND: &str = "00000000-0000-4000-8000-000000000005";
+/// SQLite by default. With `SAMPLEVAULT_TEST_PG_ADMIN_URL=postgres://<superuser>@host/postgres`
+/// (a throwaway server only) each test gets its own fresh PostgreSQL database instead.
+/// Meant for `admin_tests` and `admin_module_tests`; several older tests in this file use
+/// SQLite-only SQL (printf, SQLite trigger syntax) and the SQLite source catalog, and
+/// only run against SQLite.
+async fn test_database_url(dir: &std::path::Path) -> String {
+    let Ok(admin) = std::env::var("SAMPLEVAULT_TEST_PG_ADMIN_URL") else {
+        return format!("sqlite://{}?mode=rwc", dir.join("test.sqlite").display());
+    };
+    let name = format!("svtest_{}", uuid::Uuid::new_v4().simple());
+    sqlx::any::install_default_drivers();
+    let pool = sqlx::any::AnyPoolOptions::new().max_connections(1).connect(&admin).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {name}")).execute(&pool).await.unwrap();
+    pool.close().await;
+    let (base, _) = admin.rsplit_once('/').unwrap();
+    format!("{base}/{name}")
+}
+
 pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
+    let database_url = test_database_url(dir.path()).await;
     let cfg = Config {
         full_stream_enabled:false,
         owner_pilot: false,
@@ -32,10 +51,7 @@ pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
         cloud_data_dir: dir.path().join("cloud"),
         public_api_url: "http://127.0.0.1:8787".into(),
         bind: "127.0.0.1:0".parse().unwrap(),
-        database_url: format!(
-            "sqlite://{}?mode=rwc",
-            dir.path().join("test.sqlite").display()
-        ),
+        database_url,
         supabase_url: "https://test-only.supabase.co".into(),
         owner_user_id: OWNER.into(),
         stripe_secret_key: String::new(),

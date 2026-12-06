@@ -4,11 +4,56 @@
 #   command="/usr/local/bin/r9-deploy",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 ...
 # The client sends the git SHA as the command and a short-lived GHCR token on stdin.
 set -euo pipefail
-TAG="${SSH_ORIGINAL_COMMAND:-}"
-[[ "$TAG" =~ ^[0-9a-f]{7,40}$ ]] || { echo "usage: ssh deploy@host <git-sha>  (token on stdin)" >&2; exit 2; }
-IMAGE="ghcr.io/devskb666/r9-cloud-server:${TAG}"
+CMD="${SSH_ORIGINAL_COMMAND:-}"
 DIR=/home/ubuntu/samplevault/owner-pilot
 ENV_FILE="$DIR/pilot-runtime.env"
+usage() { echo "usage: ssh deploy@host <git-sha> | admin <git-sha>  (token on stdin)" >&2; exit 2; }
+
+# ---- Admin Web: "admin <sha>" deploys only the admin service (compose profile "admin"). ----
+if [[ "$CMD" =~ ^admin\ ([0-9a-f]{7,40})$ ]]; then
+  TAG="${BASH_REMATCH[1]}"
+  IMAGE="ghcr.io/devskb666/r9-cloud-admin:${TAG}"
+  [ -f "$DIR/admin.env" ] || { echo "Missing $DIR/admin.env (see deploy/admin.env.example)" >&2; exit 3; }
+  read -r TOKEN
+  echo "$TOKEN" | sudo docker login ghcr.io -u devskb666 --password-stdin >/dev/null
+  sudo docker pull -q "$IMAGE"
+  sudo docker logout ghcr.io >/dev/null
+  sudo grep -q '^SAMPLEVAULT_ADMIN_IMAGE=' "$ENV_FILE" || echo "SAMPLEVAULT_ADMIN_IMAGE=" | sudo tee -a "$ENV_FILE" >/dev/null
+  PREVIOUS=$(sudo grep '^SAMPLEVAULT_ADMIN_IMAGE=' "$ENV_FILE" | cut -d= -f2)
+  set_admin() { sudo sed -i "s#^SAMPLEVAULT_ADMIN_IMAGE=.*#SAMPLEVAULT_ADMIN_IMAGE=$1#" "$ENV_FILE"; }
+  up_admin() { (cd "$DIR/deploy" && sudo docker compose --env-file ../pilot-runtime.env -f owner-pilot.compose.yaml --profile admin up -d admin); }
+  admin_healthy() {
+    for _ in $(seq 1 24); do
+      [ "$(sudo docker inspect -f '{{.State.Health.Status}}' samplevault-owner-admin-1 2>/dev/null)" = healthy ] \
+        && curl -fsS -m 10 http://127.0.0.1:58799/api/health >/dev/null && return 0
+      sleep 5
+    done
+    return 1
+  }
+  echo "Deploying $IMAGE (previous: ${PREVIOUS:-none})"
+  set_admin "$IMAGE"
+  up_admin
+  if admin_healthy; then
+    echo "DEPLOYED admin $TAG"
+    sudo docker images ghcr.io/devskb666/r9-cloud-admin --format '{{.ID}}' | tail -n +4 | xargs -r sudo docker rmi >/dev/null 2>&1 || true
+    exit 0
+  fi
+  if [ -n "$PREVIOUS" ]; then
+    echo "Health check failed; rolling back admin to $PREVIOUS" >&2
+    set_admin "$PREVIOUS"
+    up_admin
+    admin_healthy && echo "ROLLED BACK admin to $PREVIOUS" >&2
+  else
+    echo "Health check failed on the first admin deploy; stopping it" >&2
+    (cd "$DIR/deploy" && sudo docker compose --env-file ../pilot-runtime.env -f owner-pilot.compose.yaml --profile admin stop admin)
+  fi
+  exit 1
+fi
+
+# ---- Server: "<sha>" deploys the API, media and workers. ----
+TAG="$CMD"
+[[ "$TAG" =~ ^[0-9a-f]{7,40}$ ]] || usage
+IMAGE="ghcr.io/devskb666/r9-cloud-server:${TAG}"
 # Every long-running service, including the background workers that live in compose
 # profiles (analysis/covers/waveforms). Leaving a worker out here means it never
 # starts or keeps running an old image, and its queue never drains.

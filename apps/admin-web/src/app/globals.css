@@ -87,6 +87,11 @@
   html {
     -webkit-text-size-adjust: 100%;
   }
+  /* Grid items default to min-width:auto, so one wide table would widen the whole
+     page on a phone. Tables scroll inside their own overflow-x-auto wrapper instead. */
+  #main .grid > * {
+    min-width: 0;
+  }
   body {
     background: var(--bg);
     color: var(--fg);

@@ -1,5 +1,10 @@
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Print the production PostgreSQL schema for Admin Web (no config or database needed).
+    if std::env::args().nth(1).as_deref() == Some("--admin-postgres-sql") {
+        print!("{}", samplevault_server::admin_postgres_sql());
+        return Ok(());
+    }
     // Docker healthcheck: `samplevault-server --healthcheck [url]` (the slim image has no curl).
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         let url = std::env::args().nth(2).unwrap_or_else(|| "http://127.0.0.1:8787/health".into());

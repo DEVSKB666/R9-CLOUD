@@ -15,7 +15,7 @@ export function PanelHeader({ title, description, actions, className }: { title:
         <h2 className="text-sm font-semibold text-fg">{title}</h2>
         {description ? <p className="text-[13px] text-muted">{description}</p> : null}
       </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

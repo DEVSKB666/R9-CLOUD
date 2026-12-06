@@ -1,0 +1,157 @@
+import { createHmac } from "node:crypto";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { seal } from "../src/lib/server/seal";
+import { CORE_URL, CUSTOMERS, OWNER, SESSION_SECRET, SIGNING_KEY_HEX, SUPPORT, VIEWER, WEB_URL } from "./env";
+
+/** An access token exactly as the Core issues it (HS256, 2 h so no refresh is needed). */
+function accessToken(user: { id: string; email: string }): string {
+  const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const head = b64({ alg: "HS256", typ: "JWT" });
+  const body = b64({ sub: user.id, iss: CORE_URL, aud: "samplevault", exp: Math.floor(Date.now() / 1000) + 7200, email: user.email, role: "authenticated", amr: "pwd" });
+  const sig = createHmac("sha256", Buffer.from(SIGNING_KEY_HEX, "hex")).update(`${head}.${body}`).digest("base64url");
+  return `${head}.${body}.${sig}`;
+}
+
+/** The sealed session cookie the BFF writes after Google sign-in. */
+async function signIn(context: BrowserContext, user: { id: string; email: string }) {
+  const session = { access: accessToken(user), refresh: "e2e-unused-refresh-token", accessExpiresAt: Date.now() + 7_000_000, createdAt: Date.now() };
+  await context.addCookies([{ name: "r9a_session", value: seal(SESSION_SECRET, session, "session"), url: WEB_URL, httpOnly: true, sameSite: "Strict" }]);
+}
+
+const EMOJI = /\p{Extended_Pictographic}/u;
+const ROUTES = ["/", "/library", "/packs", "/sources", "/plugins", "/jobs", "/monitoring", "/storage", "/backups", "/releases", "/analytics", "/audit", "/users", "/security", "/notifications", "/settings"];
+
+function collectErrors(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  return errors;
+}
+
+test("signed-out visitors land on the sign-in page", async ({ page }) => {
+  await page.goto("/users?q=x");
+  await expect(page).toHaveURL(/\/login\?next=%2Fusers%3Fq%3Dx/);
+  await expect(page.getByRole("link", { name: /Google/ })).toBeVisible();
+  expect(await page.locator("body").innerText()).not.toMatch(EMOJI);
+});
+
+test("the Owner can open every module without crashes or emoji", async ({ page, context }) => {
+  await signIn(context, OWNER);
+  const errors = collectErrors(page);
+  for (const route of ROUTES) {
+    await page.goto(route);
+    await expect(page.locator("main h1")).toBeVisible();
+    // The realtime stream keeps a connection open, so wait for data instead of network idle.
+    await expect(page.locator(".animate-pulse")).toHaveCount(0, { timeout: 15_000 });
+    const text = await page.locator("body").innerText();
+    expect(text, `emoji on ${route}`).not.toMatch(EMOJI);
+    expect(text, `crash boundary on ${route}`).not.toMatch(/ส่วน .+ แสดงผลไม่ได้/);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("users: search, paginate and open an account", async ({ page, context }) => {
+  await signIn(context, OWNER);
+  await page.goto("/users");
+  await expect(page.getByText(`จาก ${CUSTOMERS.length + 3}`)).toBeVisible();
+  await page.getByRole("button", { name: "ถัดไป" }).click();
+  await expect(page).toHaveURL(/offset=50/);
+  const search = page.getByLabel("ค้นหาผู้ใช้");
+  await search.fill("listener07");
+  await search.press("Enter");
+  await expect(page.getByRole("row")).toHaveCount(2);
+  await page.getByText("listener07@e2e.invalid").click();
+  await expect(page.getByRole("dialog")).toContainText("listener07@e2e.invalid");
+  await expect(page.getByRole("dialog")).toContainText("ผู้ใช้ทั่วไป");
+});
+
+test("a viewer reads but cannot write, and sees no write controls", async ({ page, context }) => {
+  await signIn(context, VIEWER);
+  await page.goto("/settings");
+  await expect(page.getByText("บทบาทของคุณดูได้อย่างเดียว")).toBeVisible();
+  await expect(page.getByRole("button", { name: "บันทึก" })).toHaveCount(0);
+  await page.goto("/users");
+  await expect(page.getByText("ไม่มีสิทธิ์")).toBeVisible();
+  // The Core itself refuses, whatever the UI shows.
+  const status = await page.evaluate(async () => {
+    const csrf = (await (await fetch("/api/session")).json()) as { csrf: string };
+    const r = await fetch("/api/core/v1/admin/settings/maintenance", { method: "PUT", headers: { "content-type": "application/json", "x-csrf-token": csrf.csrf }, body: JSON.stringify({ value: { enabled: true, message: "" }, reason: "viewer should not be able to do this" }) });
+    return r.status;
+  });
+  expect(status).toBe(403);
+});
+
+test("mutations need the CSRF token", async ({ page, context }) => {
+  await signIn(context, OWNER);
+  await page.goto("/");
+  const statuses = await page.evaluate(async () => {
+    const without = await fetch("/api/core/v1/admin/notifications/read", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ all: true }) });
+    const wrong = await fetch("/api/core/v1/admin/notifications/read", { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": "x".repeat(32) }, body: JSON.stringify({ all: true }) });
+    return [without.status, wrong.status];
+  });
+  expect(statuses).toEqual([403, 403]);
+});
+
+test("an audited change reaches another open tab in realtime", async ({ browser }) => {
+  const context = await browser.newContext();
+  await signIn(context, OWNER);
+  const audit = await context.newPage();
+  await audit.goto("/audit?days=1");
+  await expect(audit.locator("main h1")).toHaveText("Audit Logs");
+
+  const settings = await context.newPage();
+  await settings.goto("/settings");
+  const panel = settings.locator("section, div").filter({ has: settings.getByRole("heading", { name: "ปิดปรับปรุง" }) }).first();
+  await settings.getByLabel("ข้อความถึงผู้ใช้").fill("ปิดปรับปรุงทดสอบ e2e");
+  await panel.getByRole("button", { name: "บันทึก" }).first().click();
+  const dialog = settings.getByRole("dialog");
+  await dialog.getByRole("textbox").first().fill("end-to-end realtime check");
+  await dialog.getByRole("button", { name: "บันทึก" }).click();
+  await expect(settings.getByText("บันทึก ปิดปรับปรุง แล้ว")).toBeVisible();
+
+  // No reload: the audit tab learns about the change from the SSE stream.
+  await expect(audit.getByText("end-to-end realtime check")).toBeVisible({ timeout: 20_000 });
+  await context.close();
+});
+
+test("support can suspend a customer with a reason, and it is audited", async ({ page, context }) => {
+  await signIn(context, SUPPORT);
+  await page.goto("/users?q=listener12");
+  await page.getByText("listener12@e2e.invalid").click();
+  await page.getByRole("dialog").getByRole("button", { name: "ระงับบัญชี" }).click();
+  const confirm = page.getByRole("dialog").filter({ hasText: "ระงับบัญชี" }).last();
+  await confirm.getByRole("textbox").first().fill("repeated abuse reports (e2e)");
+  await confirm.getByRole("button", { name: "ระงับบัญชี" }).click();
+  await expect(page.getByText("เปลี่ยนสถานะแล้ว")).toBeVisible();
+  const audit = await page.evaluate(async () => (await fetch("/api/core/v1/admin/audit?action=account.status")).json() as Promise<{ events: { reason: string }[] }>);
+  expect(audit.events.some((e) => e.reason === "repeated abuse reports (e2e)")).toBe(true);
+});
+
+test("phone layout keeps navigation reachable", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await signIn(context, OWNER);
+  const page = await context.newPage();
+  await page.goto("/jobs");
+  await expect(page.locator("main h1")).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: /เมนู/ }).click();
+  await page.getByRole("link", { name: "Monitoring" }).click();
+  await expect(page).toHaveURL(/\/monitoring/);
+  await context.close();
+});
+
+test("no page scrolls sideways at phone, tablet, laptop or desktop widths", async ({ browser }) => {
+  for (const width of [390, 768, 1024, 1440]) {
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    await signIn(context, OWNER);
+    const page = await context.newPage();
+    for (const route of ROUTES) {
+      await page.goto(route);
+      await expect(page.locator("main h1")).toBeVisible();
+      await expect(page.locator(".animate-pulse")).toHaveCount(0, { timeout: 15_000 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, `${route} at ${width}px`).toBeLessThanOrEqual(1);
+    }
+    await context.close();
+  }
+});
