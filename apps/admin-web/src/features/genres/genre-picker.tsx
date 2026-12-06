@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { QueryError } from "@/components/page";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/mutate";
 import { keys } from "@/lib/realtime/handlers";
@@ -14,10 +15,20 @@ export const genreKeys = { options: ["genres", "options"] as const, packs: ["gen
 
 export const GENRE_SOURCE: Record<string, string> = { admin: "ตั้งเอง", title: "จากชื่อแพ็ก", web: "จากเว็บ", "": "ยังไม่มีแนว" };
 
+export function useGenreOptions(enabled = true) {
+  return useQuery({
+    queryKey: genreKeys.options,
+    queryFn: () => api<{ genres: string[] }>("v1/admin/genres"),
+    staleTime: Infinity,
+    enabled,
+  });
+}
+
 /** Choose a pack's genres from the system's list. Every sound in the pack follows. */
 export function GenrePicker({ packId, current, onSaved }: { packId: string; current: string[]; onSaved?: () => void }) {
-  const options = useQuery({ queryKey: genreKeys.options, queryFn: () => api<{ genres: string[] }>("v1/admin/genres"), staleTime: Infinity });
-  const [chosen, setChosen] = useState<string[]>(current);
+  const options = useGenreOptions();
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const chosen = draft ?? current;
   const save = useAction((genres: string[]) => api(`v1/admin/packs/${packId}/genre`, { method: "PUT", body: { genres } }), {
     success: (r) => ((r as { genres: string[] }).genres.length ? "บันทึกแนวแล้ว เสียงทั้งแพ็กจะอัปเดตภายในไม่กี่นาที" : "ล้างแนวแล้ว ระบบจะหาให้อัตโนมัติ"),
     invalidate: [genreKeys.packs, keys.packs, keys.library],
@@ -27,7 +38,14 @@ export function GenrePicker({ packId, current, onSaved }: { packId: string; curr
     invalidate: [genreKeys.packs, keys.packs, keys.library],
   });
   const changed = chosen.join("|") !== current.join("|");
-  const toggle = (g: string) => setChosen((list) => (list.includes(g) ? list.filter((x) => x !== g) : list.length < MAX ? [...list, g] : list));
+  const toggle = (g: string) => setDraft((draft) => {
+    const list = draft ?? current;
+    return list.includes(g) ? list.filter((x) => x !== g) : list.length < MAX ? [...list, g] : list;
+  });
+  const saved = () => {
+    setDraft(null);
+    onSaved?.();
+  };
 
   return (
     <div className="grid gap-3">
@@ -55,14 +73,16 @@ export function GenrePicker({ packId, current, onSaved }: { packId: string; curr
             );
           })}
         </ul>
+      ) : options.error ? (
+        <QueryError error={options.error} retry={() => void options.refetch()} />
       ) : (
         <div className="h-16 animate-pulse rounded-[6px] bg-surface-2" />
       )}
       <div className="flex flex-wrap justify-between gap-2">
-        <Button size="sm" variant="ghost" onClick={() => lookup.mutate(packId, { onSuccess: () => onSaved?.() })} loading={lookup.isPending}>
+        <Button size="sm" variant="ghost" onClick={() => lookup.mutate(packId, { onSuccess: saved })} loading={lookup.isPending}>
           <Sparkles /> ให้ระบบหาแนวให้
         </Button>
-        <Button size="sm" variant="primary" disabled={!changed} loading={save.isPending} onClick={() => save.mutate(chosen, { onSuccess: () => onSaved?.() })}>
+        <Button size="sm" variant="primary" disabled={!changed} loading={save.isPending} onClick={() => save.mutate(chosen, { onSuccess: saved })}>
           บันทึกแนว
         </Button>
       </div>

@@ -263,7 +263,9 @@ pub(crate) struct Hit {
 }
 
 fn host(link: &str) -> String {
-    url::Url::parse(link).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+    url::Url::parse(link).ok().filter(|url| url.scheme() == "https")
+        .and_then(|url| url.host_str().map(|host| host.trim_start_matches("www.").to_owned()))
+        .unwrap_or_default()
 }
 
 /// Whether a result is about this pack: most of the title's distinctive words appear in it.
@@ -285,12 +287,17 @@ fn about_pack(title: &str, hit: &Hit) -> bool {
 pub(crate) fn decide(title: &str, hits: &[Hit]) -> Option<(Vec<String>, String)> {
     let mut votes: HashMap<&'static str, u32> = HashMap::new();
     let mut evidence: HashMap<&'static str, String> = HashMap::new();
+    let mut counted = std::collections::HashSet::new();
     for hit in hits.iter().filter(|h| about_pack(title, h)) {
-        let weight = if host(&hit.link).ends_with("splice.com") { 2 } else { 1 };
-        let mut seen = Vec::new();
+        let host = host(&hit.link);
+        if host.is_empty() {
+            continue;
+        }
+        let splice = host == "splice.com" || host.ends_with(".splice.com");
+        let weight = if splice { 2 } else { 1 };
+        let source = if splice { "splice.com" } else { host.as_str() };
         for g in genres_in_text(&format!("{} {}", hit.title, hit.snippet)) {
-            if !seen.contains(&g) {
-                seen.push(g);
+            if counted.insert((g, source.to_owned())) {
                 *votes.entry(g).or_default() += weight;
                 evidence.entry(g).or_insert_with(|| hit.link.clone());
             }
@@ -467,6 +474,8 @@ mod tests {
             hit("Best house samples", "house", "https://example.com/house"),
             hit("Lenno Sample Pack | Loopmasters", "Melodic loops", "https://loopmasters.com/lenno"),
             hit("Lenno - remix", "a disco edit", "https://music.example.com/lenno"),
+            hit("Splice Sounds Lenno Sample Pack", "Melodic dubstep", "https://notsplice.com/lenno"),
+            hit("Splice Sounds Lenno Sample Pack", "Melodic dubstep", "https://www.notsplice.com/lenno?ref=second-query"),
         ];
         assert_eq!(decide("Splice Sounds Lenno Sample Pack", &hits), None, "one non-Splice mention is not enough");
     }
