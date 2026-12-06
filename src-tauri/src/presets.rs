@@ -5,7 +5,7 @@ use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use tauri::Emitter;
 fn valid(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|v| v.is_ascii_hexdigit())
@@ -458,61 +458,7 @@ pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Respon
             ));
         }
     }
-    let settings = state.library.settings().map_err(err)?;
-    let mut pilot_response = None;
-    if remote::owner_pilot() {
-        let token = remote::access_token(&settings, &state.http)
-            .await.map_err(err)?.ok_or("Sign in to load artwork")?;
-        let url = remote::api_url(&settings, &format!("/v1/covers/{id}/image")).map_err(err)?;
-        let response = state.http.get(url).bearer_auth(token).send().await.map_err(err)?;
-        if response.status() != reqwest::StatusCode::NOT_FOUND {
-            pilot_response = Some(response.error_for_status().map_err(err)?);
-        }
-    }
-    let (mut response, expected_hash) = if let Some(response) = pilot_response {
-        if response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("image/webp") {
-            return Err("Unexpected cover format".into());
-        }
-        let hash = response.headers().get(reqwest::header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.trim_matches('"'))
-            .filter(|v| valid(v))
-            .ok_or("Missing cover checksum")?.to_owned();
-        (response, hash)
-    } else {
-        let manifest = remote::request(&state, "GET", &format!("/v1/covers/{id}"), None)
-            .await
-            .map_err(err)?;
-        let url = url::Url::parse(manifest["url"].as_str().ok_or("Missing cover URL")?).map_err(err)?;
-        let r2 = url.host_str().is_some_and(|host| host.ends_with(".r2.cloudflarestorage.com"))
-            && url.path_segments().is_some_and(|mut path| {
-                path.next().is_some() && path.next() == Some("samplevault-covers")
-                    && path.next() == Some(id.as_str()) && path.next() == Some("256.webp")
-                    && path.next().is_none()
-            });
-        let legacy = url::Url::parse(&settings.supabase_url).is_ok_and(|base| {
-            url.origin() == base.origin() && url.path().starts_with("/storage/v1/object/sign/")
-        });
-        if !(r2 || legacy) || url.scheme() != "https" || url.port_or_known_default() != Some(443)
-            || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
-        {
-            return Err("Cover URL escaped configured storage".into());
-        }
-        let response = state
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(err)?
-            .error_for_status()
-            .map_err(err)?;
-        if manifest["contentType"] != "image/webp" {
-            return Err("Unexpected cover format".into());
-        }
-        let hash = manifest["sha256"].as_str().filter(|v| valid(v))
-            .ok_or("Missing cover checksum")?.to_owned();
-        (response, hash)
-    };
+    let (mut response, expected_hash) = cover_response(&state, &id).await.map_err(err)?;
     let mut data = vec![];
     while let Some(chunk) = response.chunk().await.map_err(err)? {
         if data.len() + chunk.len() > 2 * 1024 * 1024 {
@@ -551,10 +497,80 @@ pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Respon
     ))
 }
 
+fn valid_cover_url(url: &url::Url, id: &str, supabase: &str) -> bool {
+    let r2 = url.host_str().is_some_and(|host| host.ends_with(".r2.cloudflarestorage.com"))
+        && url.path_segments().is_some_and(|mut path| {
+            path.next().is_some_and(|bucket| !bucket.is_empty())
+                && path.next() == Some("samplevault-covers")
+                && path.next() == Some(id)
+                && path.next() == Some("256.webp")
+                && path.next().is_none()
+        });
+    let legacy = url::Url::parse(supabase).is_ok_and(|base| {
+        url.origin() == base.origin() && url.path().starts_with("/storage/v1/object/sign/")
+    });
+    (r2 || legacy) && url.scheme() == "https" && url.port_or_known_default() == Some(443)
+        && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+}
+
+async fn cover_response(state: &State, id: &str) -> Result<(reqwest::Response, String)> {
+    const TIMEOUT: Duration = Duration::from_secs(15);
+    let settings = state.library.settings()?;
+    let route = format!("/v1/covers/{id}");
+    let manifest = state.http.get(remote::api_url(&settings, &route)?)
+        .timeout(TIMEOUT).send().await?;
+    if manifest.status() == reqwest::StatusCode::NOT_FOUND {
+        // Installations with covers stored on the API serve them through the
+        // authenticated image route, which also works in a packaged app.
+        let token = remote::access_token(&settings, &state.http)
+            .await?.context("Sign in to load artwork")?;
+        let url = remote::api_url(&settings, &format!("{route}/image"))?;
+        let response = state.http.get(url).bearer_auth(token)
+            .timeout(TIMEOUT).send().await?.error_for_status()?;
+        ensure!(
+            response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+                == Some("image/webp"),
+            "Unexpected cover format"
+        );
+        let hash = response.headers().get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim_matches('"'))
+            .filter(|value| valid(value))
+            .context("Missing cover checksum")?.to_owned();
+        return Ok((response, hash));
+    }
+
+    let manifest = remote::response(manifest).await?;
+    let url = url::Url::parse(manifest["url"].as_str().context("Missing cover URL")?)?;
+    ensure!(valid_cover_url(&url, id, &settings.supabase_url), "Cover URL escaped configured storage");
+    ensure!(manifest["contentType"] == "image/webp", "Unexpected cover format");
+    let hash = manifest["sha256"].as_str().filter(|value| valid(value))
+        .context("Missing cover checksum")?.to_owned();
+    let response = state.http.get(url).timeout(TIMEOUT).send().await
+        .map_err(reqwest::Error::without_url)?
+        .error_for_status().map_err(reqwest::Error::without_url)?;
+    Ok((response, hash))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn r2_cover_url_includes_bucket_and_is_bound_to_the_requested_cover() {
+        let id = "a".repeat(64);
+        let base = "https://account.r2.cloudflarestorage.com";
+        let path = format!("/bucket/samplevault-covers/{id}/256.webp");
+        let url = url::Url::parse(&format!("{base}{path}?X-Amz-Signature=test")).unwrap();
+        assert!(valid_cover_url(&url, &id, ""));
+        assert!(!valid_cover_url(&url, &"b".repeat(64), ""));
+        let extra = url::Url::parse(&format!("{base}{path}/extra")).unwrap();
+        assert!(!valid_cover_url(&extra, &id, ""));
+        let other_host = url::Url::parse(&format!("https://example.test{path}")).unwrap();
+        assert!(!valid_cover_url(&other_host, &id, ""));
+    }
+
     fn state(root: &std::path::Path) -> State {
         State {
             library: samplevault_library::Library::open(samplevault_library::LibraryConfig {

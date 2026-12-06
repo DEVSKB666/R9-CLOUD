@@ -639,6 +639,9 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             }));
         }
     }
+    if changed > 0 {
+        refresh_facets(&state.library).await;
+    }
     Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs}))
 }
 
@@ -694,11 +697,29 @@ pub fn announce(app: &tauri::AppHandle, result: &Value) {
     }
 }
 
+async fn refresh_facets(library: &samplevault_library::Library) -> bool {
+    let library = library.clone();
+    match tauri::async_runtime::spawn_blocking(move || library.classify_pending()).await {
+        Ok(Ok(count)) => count > 0,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Catalog classification deferred");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Catalog classification task failed");
+            false
+        }
+    }
+}
+
 pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
     let mut failures = 0;
     loop {
         let mut connected_at = None;
         let result: Result<()> = async {
+            if refresh_facets(&state.library).await {
+                let _ = app.emit("library-changed", ());
+            }
             let initial = sync_catalog(&state).await?;
             announce(&app, &initial);
             let settings = state.library.settings()?;
