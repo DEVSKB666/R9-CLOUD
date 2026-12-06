@@ -82,16 +82,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test -p samplevault -p samplevault-library --locked
-      - name: Build Windows installer (unsigned, not published)
-        # CI build only: no updater signature (the signing key lives with releases).
-        run: npx tauri build --bundles nsis --config src-tauri/tauri.ci.conf.json
-        env:
-          SAMPLEVAULT_API_URL: https://samplevault-api.r9clubradio.com
-      - uses: actions/upload-artifact@v4
-        with:
-          name: r9-cloud-windows-installer
-          path: target/release/bundle/nsis/*.exe
-          retention-days: 7
+      # No installer is built in CI while the system is being tested; release.yml
+      # builds installers only when a v* tag is pushed.
   secrets:
     runs-on: ubuntu-latest
     # gitleaks-action lists the pull request's commits through the API.
