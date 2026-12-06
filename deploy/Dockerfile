@@ -1,16 +1,31 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1-bookworm AS builder
+# cargo-chef splits the build: third-party crates compile in their own layer,
+# which the registry/GHA layer cache keeps until Cargo.lock changes, so a code
+# change only rebuilds our own crates. (A RUN cache mount is not kept between
+# GitHub runners, which is why every CI build used to start from scratch.)
+FROM lukemathwalker/cargo-chef:latest-rust-1-bookworm AS chef
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends clang cmake pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+
+FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY src-tauri ./src-tauri
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
 # CI builds with all cores; on the shared VPS keep the default of 2 jobs.
 ARG CARGO_JOBS=2
+COPY --from=planner /build/recipe.json recipe.json
+RUN cargo chef cook --release --locked -p samplevault-server -j ${CARGO_JOBS} --recipe-path recipe.json
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY src-tauri ./src-tauri
+# Declared after the dependency layer: a new commit must not invalidate it.
 ARG R9_GIT_SHA=dev
 ENV R9_GIT_SHA=$R9_GIT_SHA
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target,sharing=locked \
-    cargo build --release --locked -p samplevault-server -j ${CARGO_JOBS} && cp target/release/samplevault-server /samplevault-server
+RUN cargo build --release --locked -p samplevault-server -j ${CARGO_JOBS} && cp target/release/samplevault-server /samplevault-server
+
 FROM debian:bookworm-slim
 # flac: reference libFLAC encoder for lossless instant previews (streams, low memory).
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 flac && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 samplevault && mkdir /data && chown samplevault /data
