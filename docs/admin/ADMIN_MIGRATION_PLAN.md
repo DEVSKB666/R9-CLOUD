@@ -107,14 +107,18 @@ Browser ─HTTPS─> Cloudflare tunnel ─> admin (Next.js, 127.0.0.1:58799)
 
 ### Migration บน production
 
-production ใช้ `SAMPLEVAULT_EXISTING_SCHEMA=1` จึงต้อง apply ด้วยตัวเอง:
+production ใช้ `SAMPLEVAULT_EXISTING_SCHEMA=1` จึงต้อง apply schema เอง และต้องทำ**ก่อน** deploy server รุ่นใหม่ (server รุ่นใหม่ตรวจ schema 017–019 ตอน start ถ้าไม่ครบจะไม่ start และ r9-deploy จะ rollback ให้)
 
 ```
-psql -U postgres -d samplevault -f 017_admin_rbac.sql
-psql -U postgres -d samplevault -c "GRANT SELECT,INSERT,UPDATE,DELETE ON admin_members, ... TO samplevault_app; GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO samplevault_app;"
+sudo docker exec -i samplevault-owner-postgres-1 \
+  psql -v ON_ERROR_STOP=1 -U samplevault_app -d samplevault < deploy/admin-postgres.sql
 ```
 
-ทุกครั้งต้องให้ Lloyd อนุมัติก่อน (ดู ADMIN_DEPLOYMENT.md)
+- **ที่มาของไฟล์:** สร้างจาก `samplevault-server --admin-postgres-sql` และมี test ตรวจว่าตรงกับ generator และไม่มีคำสั่งทำลายข้อมูล
+- **ไม่ต้อง GRANT:** `samplevault_app` เป็นเจ้าของ schema อยู่แล้ว
+- **ปลอดภัยที่จะรันซ้ำ:** CI รันสองรอบบน Postgres 16 ทุก PR
+
+ขั้นตอนเต็ม (snapshot ก่อน, ตรวจหลัง apply, rollback) อยู่ใน ADMIN_DEPLOYMENT.md และทุกครั้งต้องให้ Lloyd อนุมัติก่อน
 
 ## 5. จุดที่ต้องขออนุมัติ
 
