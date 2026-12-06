@@ -3,7 +3,7 @@
 เป้าหมายคือ `https://admin.r9clubradio.com` บน VPS เดิม ในโปรเจกต์ compose `samplevault-owner` ที่ `/home/ubuntu/samplevault/owner-pilot`
 
 > ทุกขั้นที่มี **[อนุมัติ]** ต้องให้ Lloyd อนุมัติหรือทำเอง ห้ามข้าม
-> ห้ามแตะ site อื่นบน VPS (fullhd-24.com, 28-hd.com, x-ui/xray, umami, 9router) และห้ามใช้ `docker system prune` หรือ `compose down -v`
+> ห้ามแตะ service อื่นที่ไม่ใช่ของ R9 CLOUD บน VPS และห้ามใช้ `docker system prune` หรือ `compose down -v`
 
 ## ภาพรวม
 

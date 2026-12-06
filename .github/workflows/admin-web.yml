@@ -101,6 +101,7 @@ jobs:
         env:
           DEPLOY_KEY: ${{ secrets.VPS_DEPLOY_KEY }}
           KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ENABLED: ${{ vars.ADMIN_WEB_DEPLOY }}
         run: |
@@ -113,7 +114,7 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            ubuntu@135.148.32.170 "admin ${{ needs.build.outputs.tag }}"
+            "ubuntu@$VPS_HOST" "admin ${{ needs.build.outputs.tag }}"
       - name: Verify public endpoint
         if: vars.ADMIN_WEB_DEPLOY == 'true'
         run: |
