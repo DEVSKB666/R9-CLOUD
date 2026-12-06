@@ -566,7 +566,11 @@ async fn published_cover(s: &AppState, id: &str) -> ApiResult<sqlx::any::AnyRow>
         .bind(id).fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)
 }
 
-pub async fn pilot_image(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>, Path(id): Path<String>) -> ApiResult<Response<Body>> {
+pub async fn pilot_image(
+    State(s): State<AppState>,
+    _: crate::auth::User,
+    Path(id): Path<String>,
+) -> ApiResult<Response<Body>> {
     if !local_store(&s) || !samplevault_library::cloud::valid_sha(&id) {
         return Err(ApiError::not_found());
     }

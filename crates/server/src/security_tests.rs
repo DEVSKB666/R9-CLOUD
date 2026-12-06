@@ -4741,6 +4741,15 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
         .header("Authorization", format!("Bearer {owner}"))
         .body(Body::empty()).unwrap();
     assert_eq!(crate::router(state.clone()).oneshot(visible).await.unwrap().status(), StatusCode::OK);
+    Arc::make_mut(&mut state.config).owner_only = false;
+    for (path, expected) in [
+        (format!("/v1/covers/{uploaded}/image"), StatusCode::OK),
+        (format!("/v1/admin/covers/{uploaded}/image"), StatusCode::FORBIDDEN),
+    ] {
+        let image = Request::get(path).header("Authorization", format!("Bearer {customer}"))
+            .body(Body::empty()).unwrap();
+        assert_eq!(crate::router(state.clone()).oneshot(image).await.unwrap().status(), expected);
+    }
     server.abort();
 }
 
