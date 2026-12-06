@@ -296,15 +296,228 @@ mod tests {
     }
 }
 
-#[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)] pub struct Control{action:String,pack_id:Option<String>,image_url:Option<String>}
-pub async fn control(State(s):State<AppState>,crate::rbac::Staff(owner, role, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,Json(input):Json<Control>)->ApiResult<Json<Value>>{
- match input.action.as_str(){
- "retry"=>{sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state IN ('failed','local') AND ($1='' OR pack_id=$1)").bind(input.pack_id.as_deref().unwrap_or("")).execute(&s.db).await?;},
- "search"=>{if key(&s).await?.is_none(){return Err(ApiError::bad("Connect Serper before searching"));}work_one(&s).await?;},
- "candidates"=>{let rows=sqlx::query("SELECT image_url,title,source_url FROM pack_cover_candidates WHERE pack_id=$1 LIMIT 10").bind(input.pack_id.as_deref().unwrap_or("")).fetch_all(&s.db).await?;return Ok(Json(json!({"candidates":rows.iter().map(|r|json!({"url":r.get::<String,_>("image_url"),"title":r.get::<String,_>("title"),"source":r.get::<String,_>("source_url")})).collect::<Vec<_>>()})));},
- "select"|"preview"=>{let pack=input.pack_id.as_deref().ok_or_else(||ApiError::bad("Choose pack"))?;let url=input.image_url.as_deref().ok_or_else(||ApiError::bad("Choose candidate"))?;
- if sqlx::query("SELECT 1 FROM pack_cover_candidates WHERE pack_id=$1 AND image_url=$2").bind(pack).bind(url).fetch_optional(&s.db).await?.is_none(){return Err(ApiError::bad("Unknown cover candidate"));}
- let response=crate::sampledrive::public_get(&crate::sampledrive::safe_url(url)?,Arc::new(reqwest::cookie::Jar::default())).await?.error_for_status().map_err(anyhow::Error::from)?;let bytes=crate::sampledrive::bounded_body(response,10*1024*1024).await?;if input.action=="preview" {use base64::Engine;let (small,_)=tokio::task::spawn_blocking(move||crate::covers::normalize(bytes)).await.map_err(anyhow::Error::from)??;return Ok(Json(json!({"url":format!("data:image/webp;base64,{}",base64::engine::general_purpose::STANDARD.encode(small))})));}let cover=crate::covers::store(&s,bytes).await?;
- let _=crate::covers::select_pack(State(s.clone()),crate::rbac::Staff::internal(owner, role),axum::extract::Path(pack.to_owned()),Json(crate::covers::Selection{cover_asset_id:Some(cover)})).await?;
- },_=>return Err(ApiError::bad("Unknown cover action"))};Ok(Json(json!({"ok":true})))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Control {
+    action: String,
+    pack_id: Option<String>,
+    image_url: Option<String>,
+    query: Option<String>,
+}
+
+/// One image search result the owner can pick from.
+#[derive(Debug, PartialEq)]
+struct Candidate {
+    image: String,
+    title: String,
+    source: String,
+}
+
+/// HTTPS image results from a Serper response, unfiltered: the owner chooses.
+fn parse_candidates(data: &Value) -> Vec<Candidate> {
+    data["images"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| {
+            let image = crate::sampledrive::safe_url(item["imageUrl"].as_str()?).ok()?;
+            let source = crate::sampledrive::safe_url(item["link"].as_str()?).ok()?;
+            (image.scheme() == "https" && source.scheme() == "https").then(|| Candidate {
+                image: image.to_string(),
+                title: item["title"].as_str().unwrap_or("").chars().take(300).collect(),
+                source: source.to_string(),
+            })
+        })
+        .take(12)
+        .collect()
+}
+
+fn serper_url() -> String {
+    std::env::var("SERPER_IMAGES_URL").unwrap_or_else(|_| "https://google.serper.dev/images".into())
+}
+
+/// The search text for a pack: the owner's own words, or the pack title.
+fn search_query(title: &str, custom: Option<&str>) -> Result<String, ApiError> {
+    match custom.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) if q.chars().count() > 200 || q.chars().any(char::is_control) => {
+            Err(ApiError::bad("Search text is too long"))
+        }
+        Some(q) => Ok(q.to_owned()),
+        None => Ok(format!("\"{title}\" sample pack cover")),
+    }
+}
+
+/// Download an image from a public URL, following up to 4 redirects; every hop
+/// is re-checked against private networks (and DNS-pinned in `public_get`).
+async fn fetch_image(url: &str) -> Result<Vec<u8>> {
+    let mut url = crate::sampledrive::safe_url(url)?;
+    for _ in 0..5 {
+        let response = crate::sampledrive::public_get(&url, Arc::new(reqwest::cookie::Jar::default())).await?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .context("Redirect without a location")?;
+            url = crate::sampledrive::safe_url(url.join(location)?.as_str())?;
+            continue;
+        }
+        let response = response.error_for_status()?;
+        return crate::sampledrive::bounded_body(response, 10 * 1024 * 1024).await;
+    }
+    anyhow::bail!("Too many redirects")
+}
+
+pub async fn control(
+    State(s): State<AppState>,
+    crate::rbac::Staff(owner, role, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
+    Json(input): Json<Control>,
+) -> ApiResult<Json<Value>> {
+    let pack = input.pack_id.as_deref().unwrap_or("");
+    match input.action.as_str() {
+        "retry" => {
+            sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state IN ('failed','local') AND ($1='' OR pack_id=$1)")
+                .bind(pack)
+                .execute(&s.db)
+                .await?;
+        }
+        "search" => {
+            if key(&s).await?.is_none() {
+                return Err(ApiError::bad("Connect Serper before searching"));
+            }
+            work_one(&s).await?;
+        }
+        "candidates" => {
+            let rows = sqlx::query("SELECT image_url,title,source_url FROM pack_cover_candidates WHERE pack_id=$1 LIMIT 12")
+                .bind(pack)
+                .fetch_all(&s.db)
+                .await?;
+            let candidates = rows
+                .iter()
+                .map(|r| json!({"url": r.get::<String, _>("image_url"), "title": r.get::<String, _>("title"), "source": r.get::<String, _>("source_url")}))
+                .collect::<Vec<_>>();
+            return Ok(Json(json!({ "candidates": candidates })));
+        }
+        // Search the web for this one pack now, with the owner's own words if given.
+        "find" => {
+            let title: String = sqlx::query_scalar("SELECT title FROM packs WHERE id=$1 AND status='published'")
+                .bind(pack)
+                .fetch_optional(&s.db)
+                .await?
+                .ok_or_else(ApiError::not_found)?;
+            let query = search_query(&title, input.query.as_deref())?;
+            let Some(api_key) = key(&s).await? else {
+                return Err(ApiError::config("Serper image search"));
+            };
+            let response = s
+                .http
+                .post(serper_url())
+                .timeout(std::time::Duration::from_secs(30))
+                .header("X-API-KEY", api_key)
+                .json(&json!({ "q": query, "num": 12 }))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|e| ApiError::bad(format!("Image search failed: {}", e.without_url())))?;
+            let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
+            let data: Value = serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?;
+            let found = parse_candidates(&data);
+            for c in &found {
+                sqlx::query("INSERT INTO pack_cover_candidates(pack_id,image_url,title,source_url) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                    .bind(pack)
+                    .bind(&c.image)
+                    .bind(&c.title)
+                    .bind(&c.source)
+                    .execute(&s.db)
+                    .await?;
+            }
+            let candidates = found
+                .iter()
+                .map(|c| json!({ "url": c.image, "title": c.title, "source": c.source }))
+                .collect::<Vec<_>>();
+            return Ok(Json(json!({ "query": query, "candidates": candidates })));
+        }
+        "select" | "preview" | "import" => {
+            if pack.is_empty() {
+                return Err(ApiError::bad("Choose pack"));
+            }
+            let url = input.image_url.as_deref().ok_or_else(|| ApiError::bad("Choose an image"))?;
+            // A pasted link may point anywhere public; a search pick must be one we returned.
+            if input.action != "import"
+                && sqlx::query("SELECT 1 FROM pack_cover_candidates WHERE pack_id=$1 AND image_url=$2")
+                    .bind(pack)
+                    .bind(url)
+                    .fetch_optional(&s.db)
+                    .await?
+                    .is_none()
+            {
+                return Err(ApiError::bad("Unknown cover candidate"));
+            }
+            if input.action == "import" {
+                let exists: Option<String> = sqlx::query_scalar("SELECT id FROM packs WHERE id=$1 AND status='published'")
+                    .bind(pack)
+                    .fetch_optional(&s.db)
+                    .await?;
+                exists.ok_or_else(ApiError::not_found)?;
+            }
+            let bytes = fetch_image(url)
+                .await
+                .map_err(|e| ApiError::bad(format!("Could not download the image: {e}")))?;
+            if input.action == "preview" {
+                use base64::Engine;
+                let (small, _) = tokio::task::spawn_blocking(move || crate::covers::normalize(bytes))
+                    .await
+                    .map_err(anyhow::Error::from)?
+                    .map_err(|e| ApiError::bad(format!("Not a usable image: {e}")))?;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(small);
+                return Ok(Json(json!({ "url": format!("data:image/webp;base64,{encoded}") })));
+            }
+            let cover = crate::covers::store(&s, bytes)
+                .await
+                .map_err(|e| ApiError::bad(format!("Not a usable image: {e}")))?;
+            let _ = crate::covers::select_pack(
+                State(s.clone()),
+                crate::rbac::Staff::internal(owner, role),
+                axum::extract::Path(pack.to_owned()),
+                Json(crate::covers::Selection { cover_asset_id: Some(cover.clone()) }),
+            )
+            .await?;
+            return Ok(Json(json!({ "ok": true, "coverAssetId": cover })));
+        }
+        _ => return Err(ApiError::bad("Unknown cover action")),
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_https_results_and_drops_private_or_incomplete_ones() {
+        let data = json!({"images": [
+            {"title": "Indie Chill Cover", "imageUrl": "https://img.example.com/a.jpg", "link": "https://shop.example.com/indie"},
+            {"title": "internal", "imageUrl": "https://10.0.0.5/a.jpg", "link": "https://shop.example.com/x"},
+            {"title": "no link", "imageUrl": "https://img.example.com/b.jpg"},
+            {"title": "local", "imageUrl": "https://cdn.local/c.jpg", "link": "https://shop.example.com/y"}
+        ]});
+        assert_eq!(
+            parse_candidates(&data),
+            vec![Candidate {
+                image: "https://img.example.com/a.jpg".into(),
+                title: "Indie Chill Cover".into(),
+                source: "https://shop.example.com/indie".into()
+            }]
+        );
+        assert!(parse_candidates(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn search_text_defaults_to_the_pack_title() {
+        assert_eq!(search_query("Indie Chill", None).unwrap(), "\"Indie Chill\" sample pack cover");
+        assert_eq!(search_query("Indie Chill", Some("  ")).unwrap(), "\"Indie Chill\" sample pack cover");
+        assert_eq!(search_query("x", Some(" Sample Magic Indie Chill ")).unwrap(), "Sample Magic Indie Chill");
+        assert!(search_query("x", Some(&"a".repeat(201))).is_err());
+    }
 }
