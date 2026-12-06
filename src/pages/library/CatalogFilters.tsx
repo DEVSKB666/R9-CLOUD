@@ -53,7 +53,7 @@ export function CatalogFilters({ w }: { w: Workspace }) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [w.stats.samples, facetQuery]);
+  }, [w.stats.samples, w.catalogRevision, facetQuery]);
   const smart = facets.smart;
   const types = w.query.types ?? [];
   const excluded = w.query.excludeTypes ?? [];

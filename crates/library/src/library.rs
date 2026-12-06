@@ -164,6 +164,7 @@ pub struct LibraryConfig {
 pub struct Library {
     pub config: LibraryConfig,
     pub db_path: PathBuf,
+    background_facets: bool,
 }
 #[derive(Clone)]
 pub struct SampleRecord {
@@ -184,6 +185,7 @@ impl Library {
         let this = Self {
             db_path: config.data_dir.join("library.sqlite"),
             config,
+            background_facets: false,
         };
         let db = this.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS samples (
@@ -733,13 +735,15 @@ impl Library {
             conditions.push(condition.to_string());
             values.push(value);
         };
-        if !query.text.trim().is_empty() {
-            let terms: Vec<String> = query
-                .text
-                .split_whitespace()
-                .take(16)
-                .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
-                .collect();
+        let terms: Vec<String> = query
+            .text
+            .split_whitespace()
+            // FTS does not index standalone punctuation such as "&" or "-".
+            .filter(|term| term.chars().any(char::is_alphanumeric))
+            .take(16)
+            .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
+            .collect();
+        if !terms.is_empty() {
             add(
                 "s.rowid IN (SELECT rowid FROM sample_search WHERE sample_search MATCH ?)",
                 Value::Text(terms.join(" AND ")),
@@ -810,15 +814,32 @@ impl Library {
         (conditions, values)
     }
 
+    /// Classify small batches inline. A search can read the previous index while
+    /// a large batch or catalog sync holds the write lock.
+    fn ensure_facets(&self, db: &Connection) -> Result<usize> {
+        self.classify_facets(db, false)
+    }
+
+    /// The desktop sync worker prepares the facet index for large catalog changes.
+    pub fn with_background_facets(mut self) -> Self {
+        self.background_facets = true;
+        self
+    }
+
+    /// Finish pending classification before the desktop refreshes the library.
+    pub fn classify_pending(&self) -> Result<usize> {
+        let db = self.connect()?;
+        self.classify_facets(&db, true)
+    }
+
     /// Classify sounds marked dirty (new or changed), everything again when the
     /// vocabulary version changes. A sound whose classification inputs did not
-    /// change is skipped. Only one thread classifies at a time; others use the
-    /// current classification instead of waiting (no lock contention).
-    fn ensure_facets(&self, db: &Connection) -> Result<usize> {
+    /// change is skipped. Only one thread classifies at a time.
+    fn classify_facets(&self, db: &Connection, wait: bool) -> Result<usize> {
         use rusqlite::OptionalExtension;
-        // One classifier per library file at a time; a concurrent caller uses the
-        // current classification rather than waiting on SQLite's write lock.
+        const INLINE_LIMIT: i64 = 1500;
         static RUNNING: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
+        let interactive = self.background_facets && !wait;
         let lock = RUNNING
             .get_or_init(Default::default)
             .lock()
@@ -826,7 +847,12 @@ impl Library {
             .entry(self.db_path.clone())
             .or_default()
             .clone();
-        let Ok(_guard) = lock.try_lock() else { return Ok(0) };
+        let _guard = if wait {
+            lock.lock().unwrap_or_else(|e| e.into_inner())
+        } else {
+            let Ok(guard) = lock.try_lock() else { return Ok(0) };
+            guard
+        };
         let version = crate::sound_types::TAXONOMY_VERSION.to_string();
         let stored: Option<String> = db.query_row("SELECT value FROM settings WHERE key='sample_facets_version'", [], |r| r.get(0)).optional()?;
         let full = stored.as_deref() != Some(version.as_str())
@@ -836,7 +862,29 @@ impl Library {
         if !full && !db.query_row("SELECT EXISTS(SELECT 1 FROM sample_facets_dirty)", [], |r| r.get::<_, bool>(0))? {
             return Ok(0);
         }
-        let tx = db.unchecked_transaction()?;
+        if interactive {
+            let source = if full { "samples" } else { "sample_facets_dirty" };
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM {source} LIMIT 1 OFFSET ?1)");
+            if db.query_row(&sql, [INLINE_LIMIT], |row| row.get::<_, bool>(0))? {
+                return Ok(0);
+            }
+            db.busy_timeout(std::time::Duration::from_millis(200))?;
+        }
+        // Take the write lock up front: a search gives up after 200 ms (a sync is
+        // writing) instead of stalling for the full busy timeout.
+        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate);
+        if interactive {
+            db.busy_timeout(std::time::Duration::from_secs(8))?;
+        }
+        let tx = match tx {
+            Ok(tx) => tx,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if interactive && matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) =>
+            {
+                return Ok(0);
+            }
+            Err(e) => return Err(e.into()),
+        };
         if full {
             tx.execute_batch("DELETE FROM sample_facets; DELETE FROM sample_facets_done; DELETE FROM sample_facets_dirty; INSERT INTO sample_facets_dirty SELECT id FROM samples;")?;
             tx.execute("INSERT INTO settings VALUES('sample_facets_version',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&version])?;
@@ -1092,20 +1140,11 @@ impl Library {
         let (conditions, values) = Self::filter_sql(query, Skip::default());
         let mut values = values;
         let where_sql = conditions.join(" AND ");
-        let text_only = conditions.len() == 2 && !query.text.trim().is_empty();
-        let total: u64 = if text_only {
-            db.query_row(
-                "SELECT count(*) FROM sample_search WHERE sample_search MATCH ?1",
-                params_from_iter(values.iter()),
-                |r| r.get(0),
-            )?
-        } else {
-            db.query_row(
-                &format!("SELECT count(*) FROM samples s WHERE {where_sql}"),
-                params_from_iter(values.iter()),
-                |r| r.get(0),
-            )?
-        };
+        let total: u64 = db.query_row(
+            &format!("SELECT count(*) FROM samples s WHERE {where_sql}"),
+            params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
         let sort = match query.sort.as_deref() {
             Some("name") => "json_extract(s.payload,'$.name') COLLATE NOCASE",
             Some("bpm") => "json_extract(s.payload,'$.bpm')",

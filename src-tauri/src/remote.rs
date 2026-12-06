@@ -219,6 +219,9 @@ pub async fn request(
     );
     let settings = state.library.settings()?;
     let url = api_url(&settings, path)?;
+    if method == "GET" && path == "/v1/desktop-status" {
+        return response(state.http.get(url).timeout(Duration::from_secs(8)).send().await?).await;
+    }
     let mut req = state
         .http
         .request(reqwest::Method::from_bytes(method.as_bytes())?, url);

@@ -180,7 +180,7 @@ impl Sources {
                 .collect::<Vec<_>>();
             let overrides = ids(
                 s,
-                "SELECT logical_key FROM metadata_overrides WHERE logical_key IN (",
+                "SELECT logical_key FROM metadata_overrides WHERE field!='genreLookup' AND logical_key IN (",
                 &logical,
             )
             .await?;
@@ -299,6 +299,12 @@ impl Sources {
             }
             let mut tx = s.db.begin().await?;
             let now = crate::routes::now();
+            // Title evidence is available before any web lookup. Keep the raw
+            // metadata separately so existing per-sound resets remain possible.
+            let pack_genres = titles.iter().filter_map(|(pack, title)| {
+                let genres = crate::pack_genre::title_genres(title);
+                (!genres.is_empty()).then(|| (pack, genres.join(", ")))
+            }).collect::<BTreeMap<_, _>>();
             let plain = records
                 .iter()
                 .filter(|r| r.1.get("archive").is_none())
@@ -333,7 +339,8 @@ impl Sources {
                     .push_bind(&sample.name)
                     .push_bind(&sample.filename)
                     .push_bind(v["instrument"].as_str().unwrap_or("Other"))
-                    .push_bind(v["genre"].as_str().unwrap_or("Uncategorized"))
+                    .push_bind(pack_genres.get(pack).map(String::as_str)
+                        .or_else(|| v["genre"].as_str()).unwrap_or("Uncategorized"))
                     .push_bind(&sample.kind)
                     .push("CAST(")
                     .push_bind_unseparated(crate::storage::optional_real(v["bpm"].as_f64()))
@@ -381,8 +388,16 @@ impl Sources {
             for table in ["asset_metadata_base", "asset_metadata_effective"] {
                 let mut q =
                     QueryBuilder::<Any>::new(format!("INSERT INTO {table}(asset_id,payload) "));
-                q.push_values(&records, |mut b, (a, _, _, _, _, v)| {
-                    b.push_bind(&a.id).push_bind(v.to_string());
+                q.push_values(&records, |mut b, (a, _, _, pack, _, v)| {
+                    let payload = match pack_genres.get(pack).filter(|_| table == "asset_metadata_effective") {
+                        Some(genre) => {
+                            let mut effective = v.clone();
+                            crate::pack_genre::inherit(&mut effective, genre);
+                            effective.to_string()
+                        }
+                        None => v.to_string(),
+                    };
+                    b.push_bind(&a.id).push_bind(payload);
                 });
                 q.push(" ON CONFLICT(asset_id) DO NOTHING");
                 crate::pack_registry::execute_batch(&mut q, &mut tx).await?;
@@ -439,10 +454,13 @@ impl Sources {
             // Project effective display metadata locally in one transaction, without media I/O.
             let mut db = self.catalog.library.connect()?;
             let tx = db.transaction()?;
-            for (sample, _, _, _, _, v) in &records {
+            for (sample, _, _, pack, _, v) in &records {
                 let mut local = serde_json::to_value(sample)?;
                 for field in ["genre", "instrument", "bpm", "key", "tags", "categoryIds"] {
                     local[field] = v[field].clone();
+                }
+                if let Some(genre) = pack_genres.get(pack) {
+                    crate::pack_genre::inherit(&mut local, genre);
                 }
                 tx.execute(
                     "UPDATE samples SET payload=?1 WHERE id=?2",

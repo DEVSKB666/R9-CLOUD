@@ -2,10 +2,12 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { useConfirm } from "@/components/confirm";
 import { Empty, PageHeader, QueryError } from "@/components/page";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/field";
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import type { Release, Releases } from "@/features/types";
 import { api } from "@/lib/api";
@@ -19,6 +21,7 @@ const OS: Record<string, string> = { macos: "macOS", windows: "Windows", manifes
 const ACTIONS: Record<string, string> = { publish: "เผยแพร่", unpublish: "เปลี่ยนเป็น draft", beta: "ย้ายไป Beta", stable: "ย้ายไป Stable" };
 
 export default function ReleasesPage() {
+  const [chosenChannel, setChosenChannel] = useState("");
   const me = useMe();
   const client = useQueryClient();
   const confirm = useConfirm();
@@ -32,6 +35,8 @@ export default function ReleasesPage() {
     client.setQueryData(keys.releases, fresh);
   };
   const d = q.data;
+  const channel = chosenChannel || d?.defaultChannel || "stable";
+  const visibleReleases = d?.releases.filter((release) => channel === "all" || release.draft || release.channel === channel) ?? [];
   const canPublish = !!d?.canPublish && canNow(me, "releases.publish");
 
   const ask = (release: Release, action: string) =>
@@ -77,7 +82,13 @@ export default function ReleasesPage() {
             )}
           </Panel>
           {!d.canPublish && can(me, "releases.publish") ? <p className="text-[13px] text-muted">โหมดอ่านอย่างเดียว: ตั้ง RELEASES_ADMIN_TOKEN บนเซิร์ฟเวอร์เพื่อเผยแพร่หรือย้ายช่องทางจากที่นี่</p> : null}
-          {d.releases.map((r) => (
+          <Select aria-label="ช่องทางอัปเดต" value={channel} onChange={(e) => setChosenChannel(e.target.value)} className="w-44">
+            <option value="stable">Stable</option>
+            <option value="beta">Beta</option>
+            <option value="all">ทุกช่องทาง</option>
+          </Select>
+          {!visibleReleases.length && <Empty title="ไม่มีรุ่นในช่องทางนี้" />}
+          {visibleReleases.map((r) => (
             <Panel key={r.id}>
               <PanelHeader
                 title={

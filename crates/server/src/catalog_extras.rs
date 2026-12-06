@@ -323,6 +323,7 @@ pub struct OriginalQuery { version:Option<String> }
 
 pub async fn original(State(s):State<AppState>,User(user):User,Path(id):Path<String>,Query(input):Query<OriginalQuery>)->ApiResult<Response<Body>> {
     if !crate::production::enabled(&s) {return Err(ApiError::not_found())}
+    crate::admin_modules::require_cloud_available(&s).await?;
     active(&s,&user.sub).await?;
     static SLOTS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(2);
     let permit=SLOTS.try_acquire().map_err(|_|ApiError(StatusCode::TOO_MANY_REQUESTS,"BUSY","Two file transfers are active".into()))?;

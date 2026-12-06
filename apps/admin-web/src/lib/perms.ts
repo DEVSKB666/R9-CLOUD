@@ -36,6 +36,8 @@ export const meSchema = z.object({
   permissions: z.array(z.string()),
   mfa: z.object({ enabled: z.boolean(), verified: z.boolean() }),
   billingEnabled: z.boolean(),
+  features: z.object({ plugins: z.boolean(), backups: z.boolean(), analytics: z.boolean(), releases: z.boolean() }).optional(),
+  siteName: z.string().optional(),
 });
 export type Me = z.infer<typeof meSchema>;
 

@@ -622,7 +622,7 @@ fn main() {
                 data_dir: data.clone(),
                 music_dir: music,
                 min_free_bytes: 10 * 1024 * 1024 * 1024,
-            })?;
+            })?.with_background_facets();
             if remote::owner_pilot() {
                 let mut settings = library.settings()?;
                 settings.api_url = "http://127.0.0.1:18787".into();

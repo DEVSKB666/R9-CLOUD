@@ -419,7 +419,7 @@ pub async fn control(
                 .send()
                 .await
                 .and_then(reqwest::Response::error_for_status)
-                .map_err(|e| ApiError::bad(format!("Image search failed: {}", e.without_url())))?;
+                .map_err(serper_error)?;
             let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
             let data: Value = serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?;
             let found = parse_candidates(&data);
@@ -488,6 +488,18 @@ pub async fn control(
         _ => return Err(ApiError::bad("Unknown cover action")),
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+pub(crate) fn serper_error(error: reqwest::Error) -> ApiError {
+    use axum::http::StatusCode;
+    let rejected = matches!(error.status(), Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN));
+    let (code, message) = if rejected {
+        ("SEARCH_PROVIDER_REJECTED", "Serper rejected the search request. Check the API key and account credits.")
+    } else {
+        ("SEARCH_PROVIDER_UNAVAILABLE", "Serper search is temporarily unavailable.")
+    };
+    tracing::warn!(status=?error.status(), "Serper request failed");
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, code, message.into())
 }
 
 #[cfg(test)]

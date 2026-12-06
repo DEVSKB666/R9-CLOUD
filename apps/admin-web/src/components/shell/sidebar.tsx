@@ -54,14 +54,15 @@ export function NavList({ collapsed, onNavigate }: { collapsed?: boolean; onNavi
 }
 
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const siteName = useMe()?.siteName?.trim() || "R9-CLOUD";
   return (
     <aside className={cn("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-border bg-bg lg:flex", collapsed ? "w-16" : "w-60")}>
       <div className={cn("flex h-14 items-center gap-2.5 border-b border-border px-4", collapsed && "justify-center px-0")}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/brand/r9-mark.webp" alt="R9-CLOUD" className="size-7 rounded-[6px]" />
+        <img src="/brand/r9-mark.webp" alt={collapsed ? siteName : ""} className="size-7 shrink-0 rounded-[6px]" />
         {collapsed ? null : (
-          <div className="leading-tight">
-            <p className="text-sm font-semibold">R9-CLOUD</p>
+          <div className="min-w-0 leading-tight">
+            <p className="truncate text-sm font-semibold" title={siteName}>{siteName}</p>
             <p className="text-[12px] text-muted">Admin Center</p>
           </div>
         )}

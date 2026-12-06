@@ -89,7 +89,11 @@ pub async fn pack_titles(
     let ids: Vec<String> = ids.into_iter().collect();
     let mut out = std::collections::HashMap::new();
     for chunk in ids.chunks(500) {
-        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new("SELECT id,title FROM packs WHERE id IN (");
+        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new(
+            "SELECT p.id,p.title,m.value AS import_name FROM packs p
+             LEFT JOIN metadata_overrides m ON m.logical_key=('pack:'||p.id) AND m.field='importName'
+             WHERE p.id IN (",
+        );
         {
             let mut sep = q.separated(",");
             for id in chunk {
@@ -97,8 +101,11 @@ pub async fn pack_titles(
             }
         }
         q.push(")");
-        for r in q.build().fetch_all(&s.db).await? {
-            out.insert(r.get::<String, _>("id"), r.get::<String, _>("title"));
+        for r in crate::catalog_ingest::fetch_batch(&mut q, &s.db).await? {
+            let title = r.get::<Option<String>, _>("import_name")
+                .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+                .unwrap_or_else(|| r.get::<String, _>("title"));
+            out.insert(r.get::<String, _>("id"), title);
         }
     }
     Ok(out)

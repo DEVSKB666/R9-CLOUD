@@ -9,7 +9,7 @@ import { Empty, PageHeader, QueryError, Stat, StatRow } from "@/components/page"
 import { useUrlState } from "@/components/range";
 import { Badge, StatusBadge, type Tone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, Input, Select } from "@/components/ui/field";
+import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Dialog, DialogContent, Drawer, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch, Tabs, TabsList } from "@/components/ui/overlay";
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import { api } from "@/lib/api";
@@ -19,12 +19,14 @@ import { can } from "@/lib/perms";
 import { keys } from "@/lib/realtime/handlers";
 import { useMe } from "@/providers/app-providers";
 import { CoverEditor } from "@/features/covers/cover-editor";
+import { coverThumbnail } from "@/features/covers/cover-library";
 import { GenresTab, splitGenres } from "@/features/genres/genres-tab";
 import { GenrePicker } from "@/features/genres/genre-picker";
 
 interface Pack {
   id: string;
   title: string;
+  description: string;
   genre: string;
   tags: string[];
   coverAssetId: string | null;
@@ -43,7 +45,7 @@ const STATE: Record<string, { tone: Tone; label: string }> = {
 function Cover({ id, title, size = 40 }: { id: string | null; title: string; size?: number }) {
   return id ? (
     // eslint-disable-next-line @next/next/no-img-element -- authenticated proxy image, not optimisable by next/image
-    <img src={`/api/core/v1/covers/${id}/image`} alt="" width={size} height={size} loading="lazy" className="shrink-0 rounded-[6px] border border-border object-cover" style={{ width: size, height: size }} />
+    <img src={coverThumbnail(id)} alt="" width={size} height={size} loading="lazy" className="shrink-0 rounded-[6px] border border-border object-cover" style={{ width: size, height: size }} />
   ) : (
     <span aria-hidden className="grid shrink-0 place-items-center rounded-[6px] border border-border bg-surface-2 text-[11px] text-subtle" style={{ width: size, height: size }}>
       {title.slice(0, 2).toUpperCase()}
@@ -57,10 +59,10 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   const me = useMe();
   const write = can(me, "catalog.write");
   const [shown, setShown] = useState<string | null>(null);
-  const [draft, setDraft] = useState({ name: "", tags: "" });
+  const [draft, setDraft] = useState({ name: "", description: "", tags: "" });
   if (pack && shown !== pack.id) {
     setShown(pack.id);
-    setDraft({ name: pack.title, tags: pack.tags.join(", ") });
+    setDraft({ name: pack.title, description: pack.description ?? "", tags: pack.tags.join(", ") });
   }
   const save = useAction((patch: Record<string, unknown>) => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { patch } }), { success: "บันทึกแพ็กแล้ว", invalidate: [keys.packs, keys.library] });
   const resetName = useAction(() => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { resetFields: ["name"] } }), { success: "ใช้ชื่อจาก Drive แล้ว", invalidate: [keys.packs] });
@@ -70,6 +72,7 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   const tags = draft.tags.split(",").map((t) => t.trim()).filter(Boolean);
   const patch: Record<string, unknown> = {};
   if (draft.name.trim() && draft.name.trim() !== pack.title) patch.name = draft.name.trim();
+  if (draft.description !== (pack.description ?? "")) patch.description = draft.description;
   if (tags.join("\n") !== pack.tags.join("\n")) patch.tags = tags;
 
   return (
@@ -86,15 +89,18 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
             <Field label="ชื่อแพ็ก" htmlFor="p-name">
               <Input id="p-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
             </Field>
+            <Field label="รายละเอียด" htmlFor="p-description">
+              <Textarea id="p-description" maxLength={1500} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            </Field>
             <Field label="แท็ก (คั่นด้วย ,)" htmlFor="p-tags">
               <Input id="p-tags" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} />
             </Field>
           </fieldset>
           {write ? (
             <div className="flex justify-between gap-2">
-              <Button variant="ghost" onClick={() => resetName.mutate(undefined)}>
+              {pack.sources.length > 0 && <Button variant="ghost" onClick={() => resetName.mutate(undefined)}>
                 ใช้ชื่อจาก Drive
-              </Button>
+              </Button>}
               <Button type="submit" variant="primary" disabled={!Object.keys(patch).length} loading={save.isPending}>
                 บันทึก
               </Button>
@@ -117,7 +123,7 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
               </Button>
             ) : null}
           </div>
-          {write ? <CoverEditor key={pack.id} packId={pack.id} title={pack.title} /> : null}
+          {write ? <CoverEditor key={pack.id} packId={pack.id} title={pack.title} currentCover={pack.coverAssetId} /> : null}
         </section>
       </div>
     </Drawer>
@@ -126,13 +132,44 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
 
 /* ---------- Packs tab ---------- */
 
+function CreatePack({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const create = useAction(() => api<{ id: string }>("v1/admin/packs", {
+    method: "POST",
+    body: { title: title.trim(), description: description.trim(), priceMinor: 0, importByName: true, reason: "Created draft from Admin Web" },
+  }), { success: "สร้างฉบับร่างแล้ว", invalidate: [keys.packs] });
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent title="สร้าง Sample Pack" description="ใช้ชื่อเดียวกับโฟลเดอร์แพ็กใน Google Drive เพื่อให้ไฟล์ที่นำเข้ามาอยู่ในฉบับร่างนี้">
+        <form className="grid gap-4" onSubmit={(e) => {
+          e.preventDefault();
+          if (title.trim()) create.mutate(undefined, { onSuccess: (result) => onCreated(result.id) });
+        }}>
+          <Field label="ชื่อแพ็ก" htmlFor="draft-pack-title">
+            <Input id="draft-pack-title" required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
+          </Field>
+          <Field label="รายละเอียด" htmlFor="draft-pack-description">
+            <Textarea id="draft-pack-description" maxLength={1500} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button onClick={onClose}>ยกเลิก</Button>
+            <Button type="submit" variant="primary" disabled={!title.trim()} loading={create.isPending}>สร้างฉบับร่าง</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function PacksTab() {
   const me = useMe();
   const confirm = useConfirm();
   const url = useUrlState();
   const text = url.get("q").toLowerCase();
   const state = url.get("state");
-  const [open, setOpen] = useState<Pack | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const q = useQuery({ queryKey: [...keys.packs, "management"], queryFn: () => api<{ packs: Pack[] }>("v1/admin/pack-management") });
   const act = useAction((v: { id: string; action: string }) => api(`v1/admin/pack-management/${v.id}`, { method: "POST", body: { action: v.action } }), { success: "อัปเดตแพ็กแล้ว", invalidate: [keys.packs, keys.library] });
   const write = can(me, "catalog.write");
@@ -176,9 +213,9 @@ function PacksTab() {
                   <MenuItem onSelect={() => run("hide", "ซ่อนแพ็ก", "ผู้ใช้จะไม่เห็นแพ็กนี้ในแอป ข้อมูลยังอยู่ครบ")}>ซ่อน</MenuItem>
                 ) : p.state === "deleted" ? (
                   <MenuItem onSelect={() => run("restore", "กู้คืนแพ็ก", "แพ็กจะกลับมาเผยแพร่และสแกนไฟล์ใหม่")}>กู้คืน</MenuItem>
-                ) : (
+                ) : p.sounds + p.presets > 0 ? (
                   <MenuItem onSelect={() => run("publish", "เผยแพร่แพ็ก", "ผู้ใช้จะเห็นแพ็กนี้ในแอปทันที")}>เผยแพร่</MenuItem>
-                )}
+                ) : <MenuItem disabled>เพิ่มเสียงหรือ preset ก่อนเผยแพร่</MenuItem>}
                 {can(me, "sources.manage") ? <MenuItem onSelect={() => run("rescan", "สแกนแพ็กใหม่", "อ่านไฟล์ของแพ็กนี้จาก Drive อีกครั้ง")}>สแกนใหม่</MenuItem> : null}
                 <MenuSeparator />
                 <MenuItem destructive onSelect={() => run("delete", "ลบแพ็ก", "ลบแพ็กและเสียงทั้งหมดออกจากฐานข้อมูล ไฟล์ใน Google Drive ไม่ถูกแตะ ถ้าต้องการกลับมาต้องสแกน Drive ใหม่", true)}>
@@ -212,14 +249,19 @@ function PacksTab() {
             <option value="draft">ซ่อน</option>
             <option value="deleted">ลบแล้ว</option>
           </Select>
+          {write && <Button variant="primary" onClick={() => setCreating(true)}><Plus /> สร้างแพ็ก</Button>}
         </div>
         {q.error ? (
           <QueryError error={q.error} retry={() => void q.refetch()} />
         ) : (
-          <DataTable label="แพ็ก" columns={columns} data={rows} getRowId={(r) => r.id} loading={q.isPending} onRowClick={setOpen} empty={<Empty title="ไม่พบแพ็ก" />} />
+          <DataTable label="แพ็ก" columns={columns} data={rows} getRowId={(r) => r.id} loading={q.isPending} onRowClick={(pack) => setOpen(pack.id)} empty={<Empty title="ไม่พบแพ็ก" />} />
         )}
       </Panel>
-      <PackDrawer pack={open ? (q.data?.packs.find((p) => p.id === open.id) ?? open) : null} onClose={() => setOpen(null)} />
+      {creating && <CreatePack onClose={() => setCreating(false)} onCreated={(id) => {
+        setCreating(false);
+        setOpen(id);
+      }} />}
+      <PackDrawer pack={q.data?.packs.find((p) => p.id === open) ?? null} onClose={() => setOpen(null)} />
       {confirm.dialog}
     </div>
   );

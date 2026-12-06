@@ -8,6 +8,7 @@ import {
   DatabaseBackup,
   FolderInput,
   HardDrive,
+  Images,
   LayoutDashboard,
   ListChecks,
   Package,
@@ -42,8 +43,9 @@ export const NAV: NavGroup[] = [
     items: [
       { href: "/library", label: "Audio Library", icon: AudioLines, perm: "admin.read", keywords: "samples เสียง metadata duplicate" },
       { href: "/packs", label: "Sample Packs", icon: Package, perm: "admin.read", keywords: "pack cover artist แพ็ก" },
+      { href: "/files", label: "คลังไฟล์", icon: Images, perm: "admin.read", keywords: "uploads files covers รูปปก" },
       { href: "/sources", label: "Sources & Imports", icon: FolderInput, perm: "admin.read", keywords: "drive import zip นำเข้า" },
-      { href: "/plugins", label: "Plugins", icon: Blocks, perm: "admin.read", keywords: "vst au clap" },
+      { href: "/plugins", label: "Plugins", icon: Blocks, perm: "admin.read", when: (me) => me.features?.plugins !== false, keywords: "vst au clap" },
     ],
   },
   {
@@ -52,14 +54,14 @@ export const NAV: NavGroup[] = [
       { href: "/jobs", label: "Jobs", icon: ListChecks, perm: "admin.read", keywords: "queue งาน retry" },
       { href: "/monitoring", label: "Monitoring", icon: Activity, perm: "admin.read", keywords: "health cpu memory service" },
       { href: "/storage", label: "Storage & CDN", icon: HardDrive, perm: "admin.read", keywords: "r2 bucket quota" },
-      { href: "/backups", label: "Backup & Recovery", icon: DatabaseBackup, perm: "admin.read", keywords: "restore สำรอง" },
-      { href: "/releases", label: "Desktop Releases", icon: Rocket, perm: "admin.read", keywords: "update version" },
+      { href: "/backups", label: "Backup & Recovery", icon: DatabaseBackup, perm: "admin.read", when: (me) => me.features?.backups !== false, keywords: "restore สำรอง" },
+      { href: "/releases", label: "Desktop Releases", icon: Rocket, perm: "admin.read", when: (me) => me.features?.releases !== false, keywords: "update version" },
     ],
   },
   {
     label: "ข้อมูลเชิงลึก",
     items: [
-      { href: "/analytics", label: "Analytics", icon: BarChart3, perm: "analytics.read", keywords: "dau mau streams downloads" },
+      { href: "/analytics", label: "Analytics", icon: BarChart3, perm: "analytics.read", when: (me) => me.features?.analytics !== false, keywords: "dau mau streams downloads" },
       { href: "/audit", label: "Audit Logs", icon: ScrollText, perm: "audit.read", keywords: "log ประวัติ" },
     ],
   },

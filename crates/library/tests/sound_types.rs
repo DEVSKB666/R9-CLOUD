@@ -222,3 +222,42 @@ fn unclassified_sounds_are_listed() {
     let listed = lib.search(&q(None, &[], &[])).unwrap().total;
     assert_eq!(listed, db_rows);
 }
+
+#[test]
+fn search_ignores_standalone_punctuation_and_excludes_hidden_rows_from_the_total() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    let rows = [
+        ("Drum Bass Loop", "Drums", "Pack", "", "Loop"),
+        ("Drum Bass Hidden", "Drums", "Pack", "", "Loop"),
+        ("Drum Fill", "Drums", "Pack", "", "Loop"),
+    ];
+    insert(&lib, 0, &rows);
+    lib.connect().unwrap().execute(
+        "UPDATE samples SET payload=json_set(payload,'$.ownerHidden',1) WHERE id='s1'",
+        [],
+    ).unwrap();
+
+    for text in ["drum bass", "drum & bass", "drum - bass"] {
+        let result = lib.search(&SearchQuery { text: text.into(), ..Default::default() }).unwrap();
+        assert_eq!(result.total, 1, "{text}");
+        assert_eq!(result.samples[0].name, "Drum Bass Loop");
+    }
+    let punctuation = SearchQuery { text: "-".into(), kind: Some("Loop".into()), ..Default::default() };
+    assert_eq!(lib.search(&punctuation).unwrap().total, 2);
+}
+
+#[test]
+fn desktop_can_search_while_catalog_sync_holds_the_write_lock() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp).with_background_facets();
+    insert(&lib, 0, &catalog()[..4]);
+    let mut db = lib.connect().unwrap();
+    let write = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+    let started = Instant::now();
+    assert_eq!(lib.search(&SearchQuery::default()).unwrap().total, 4);
+    assert!(started.elapsed().as_secs_f32() < 2.0, "search waited for the write lock");
+    write.commit().unwrap();
+    assert_eq!(lib.classify_pending().unwrap(), 4);
+    assert_eq!(lib.search(&q(None, &["kick"], &[])).unwrap().total, 1);
+}

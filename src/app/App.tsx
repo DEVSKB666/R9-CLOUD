@@ -16,6 +16,7 @@ import {
   Layers,
   LoaderCircle,
   Maximize2,
+  Megaphone,
   Menu,
   Minimize2,
   Music2,
@@ -286,12 +287,12 @@ export default function App() {
                           </span>
                         ) : (
                           <span className="notification-icon">
-                            <Package size={16} />
+                            {n.kind ? <Megaphone size={16} /> : <Package size={16} />}
                           </span>
                         )}
                         <div>
-                          <strong>{n.pack ? n.pack : t(n.title)}</strong>
-                          <p>{n.pack ? `${t(n.title)} · ${notificationBody(n.body)}` : notificationBody(n.body)}</p>
+                          <strong>{n.kind ? n.title : n.pack ? n.pack : t(n.title)}</strong>
+                          <p>{n.kind ? n.body : n.pack ? `${t(n.title)} · ${notificationBody(n.body)}` : notificationBody(n.body)}</p>
                           <time>
                             {new Date(n.createdAt).toLocaleString(
                               w.preferences?.language === "th" ? "th-TH" : "en",
@@ -350,6 +351,7 @@ export default function App() {
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <SettingsPage
                 notify={w.notify}
+                supportEmail={w.supportEmail}
                 stats={w.stats}
                 session={w.session}
                 onSignIn={() => setSignIn(true)}
@@ -361,6 +363,10 @@ export default function App() {
           )}
           </PageTransition>
         </main>
+        {w.maintenance?.enabled && <div className="approval-banner" role="status">
+          <CircleAlert size={16} />
+          <span>{w.maintenance.message || t("Cloud services are temporarily under maintenance.")}</span>
+        </div>}
         <UpdateBanner />
         {w.session.accessStatus === "pending" && (
           <div className="approval-banner">

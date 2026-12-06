@@ -344,6 +344,7 @@ pub async fn download(
     User(user): User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    crate::admin_modules::require_cloud_available(&s).await?;
     let status: String = sqlx::query("SELECT status FROM users WHERE id=$1")
         .bind(user.sub)
         .fetch_one(&s.db)
