@@ -132,14 +132,15 @@ pub async fn options(_staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> Jso
 
 /// Every published pack with its genre and where it came from.
 pub async fn list(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT p.id,p.title,g.value AS genre,g.updated_by AS genre_by,l.value AS lookup,
          (SELECT COUNT(*) FROM samples x WHERE x.pack_id=p.id AND x.status='published') AS sounds
          FROM packs p
          LEFT JOIN metadata_overrides g ON g.logical_key='pack:'||p.id AND g.field='genre'
          LEFT JOIN metadata_overrides l ON l.logical_key='pack:'||p.id AND l.field='genreLookup'
-         WHERE p.status='published' ORDER BY p.title",
-    )
+         WHERE p.status='published' AND NOT {leftover} ORDER BY p.title",
+        leftover = crate::pack_registry::LEFTOVER_PACK,
+    ))
     .fetch_all(&s.db)
     .await?;
     let packs = rows
@@ -386,12 +387,13 @@ async fn run_lookup(s: &AppState, pack: &str, title: &str) -> Result<Value> {
 
 /// The next published pack that has no genre and no recent lookup.
 async fn next_pack(s: &AppState, web_allowed: bool) -> Result<Option<(String, String)>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT p.id,p.title,l.value AS lookup FROM packs p
          LEFT JOIN metadata_overrides g ON g.logical_key='pack:'||p.id AND g.field='genre'
          LEFT JOIN metadata_overrides l ON l.logical_key='pack:'||p.id AND l.field='genreLookup'
-         WHERE p.status='published' AND g.logical_key IS NULL ORDER BY p.created_at DESC",
-    )
+         WHERE p.status='published' AND NOT {leftover} AND g.logical_key IS NULL ORDER BY p.created_at DESC",
+        leftover = crate::pack_registry::LEFTOVER_PACK,
+    ))
     .fetch_all(&s.db)
     .await?;
     let now = crate::routes::now();

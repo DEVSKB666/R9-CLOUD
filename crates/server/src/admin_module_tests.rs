@@ -424,3 +424,30 @@ async fn desktop_status_publishes_only_opted_in_announcements_and_maintenance_ca
     assert_eq!(call(&s, "PUT", setting, OWNER, json!({"value":{"enabled":false},"reason":"Test reopening the cloud"})).await.0, StatusCode::OK);
     assert!(crate::admin_modules::require_cloud_available(&s).await.is_ok());
 }
+
+#[tokio::test]
+async fn a_pack_never_appears_twice_after_a_merge_or_reimport() {
+    let (_dir, s) = setup().await;
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES
+        ('full','Sonic Collective - Dream Pop','published',1),
+        ('twin','Sonic Collective - Dream Pop ','published',2),
+        ('alias','Old Name Of Full','published',3),
+        ('fresh','Brand New Empty Pack','published',4)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('s1','full','Pad','pad.wav',10,'published','aa',0)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO canonical_pack_aliases(alias_id,target_id) VALUES('alias','full')")
+        .execute(&s.db).await.unwrap();
+    let ids = |body: Value| -> Vec<String> {
+        let mut ids: Vec<String> = body["packs"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_owned())
+            .filter(|id| ["full", "twin", "alias", "fresh"].contains(&id.as_str())).collect();
+        ids.sort();
+        ids
+    };
+    let (status, catalog) = call(&s, "GET", "/v1/admin/pack-management", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(ids(catalog), ["fresh", "full"]);
+    let (status, genres) = call(&s, "GET", "/v1/admin/pack-genres", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{genres}");
+    assert_eq!(ids(genres), ["fresh", "full"]);
+}

@@ -71,6 +71,12 @@ pub struct SearchQuery {
     pub hide_demo: bool,
     pub instrument: Option<String>,
     pub genre: Option<String>,
+    /// A genre typed into the search box ("house", "dnb"): matches sounds of that
+    /// genre, and sounds whose name, pack or tags carry the typed words, so a
+    /// sound with a missing or wrong genre is still found.
+    pub text_genre: Option<String>,
+    /// The words typed for `text_genre`, as written ("dnb").
+    pub text_genre_phrase: Option<String>,
     pub kind: Option<String>,
     pub key: Option<String>,
     pub bpm_min: Option<f64>,

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT p.id,p.title,p.description,p.genre,p.status,m.value AS manual_cover,
             (SELECT MAX(cover_asset_id) FROM samples WHERE pack_id=p.id) AS cover,
             COALESCE(l.state,p.status) AS state,
@@ -19,8 +19,10 @@ pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac:
             (SELECT COUNT(*) FROM presets a WHERE a.pack_id=p.id) AS presets
          FROM packs p LEFT JOIN pack_lifecycle l ON l.pack_id=p.id
          LEFT JOIN metadata_overrides m ON m.logical_key=('pack:'||p.id) AND m.field='coverAssetId'
+         WHERE NOT {leftover}
          ORDER BY p.title",
-    ).fetch_all(&s.db).await?;
+        leftover = crate::pack_registry::LEFTOVER_PACK,
+    )).fetch_all(&s.db).await?;
     let mut result = vec![];
     for r in rows {
         let id: String = r.get("id");

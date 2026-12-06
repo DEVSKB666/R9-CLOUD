@@ -23,6 +23,12 @@ impl ArchiveParent {
 
 /// The Drive folder is authoritative for a ZIP inside a named pack. Archives
 /// directly under a watched source or a collection still define their own pack.
+/// SQL (on alias `p`): an empty `packs` row left behind by a merge or a re-import:
+/// its sounds moved to another pack (it is now an alias), or another pack with the
+/// same title holds them. Rows are kept (audit, aliases); lists leave them out so a
+/// pack never appears twice. A new, empty pack with its own title is not one.
+pub(crate) const LEFTOVER_PACK: &str = "(NOT EXISTS(SELECT 1 FROM samples lx WHERE lx.pack_id=p.id) AND NOT EXISTS(SELECT 1 FROM presets lp WHERE lp.pack_id=p.id) AND (EXISTS(SELECT 1 FROM canonical_pack_aliases la WHERE la.alias_id=p.id) OR EXISTS(SELECT 1 FROM packs lo WHERE lo.id<>p.id AND lower(trim(lo.title))=lower(trim(p.title)) AND EXISTS(SELECT 1 FROM samples ly WHERE ly.pack_id=lo.id))))";
+
 pub(crate) fn archive_parent(
     catalog: &samplevault_library::cloud::Catalog,
     root: &samplevault_library::cloud::WatchRoot,

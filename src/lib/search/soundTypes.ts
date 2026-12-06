@@ -90,16 +90,18 @@ const GENRE_PHRASES = Object.entries(GENRE_ALIASES)
  * Take sound types and one genre out of free text: "dark 808 future bass" →
  * types ["808"], genre "Future Bass", rest "dark". Longest phrases first.
  */
-export function extractSoundWords(input: string): { text: string; types: string[]; genre?: string; recognised: string[] } {
+export function extractSoundWords(input: string): { text: string; types: string[]; genre?: string; genrePhrase?: string; recognised: string[] } {
   let text = ` ${input} `;
   const types: string[] = [];
   const recognised: string[] = [];
   let genre: string | undefined;
+  let genrePhrase: string | undefined;
   for (const { genre: g, alias } of GENRE_PHRASES) {
     if (genre) break;
     const re = phraseRe(alias);
     if (re.test(text)) {
       genre = g;
+      genrePhrase = alias;
       recognised.push(g);
       text = text.replace(re, " ");
     }
@@ -112,5 +114,5 @@ export function extractSoundWords(input: string): { text: string; types: string[
       text = text.replace(re, " ");
     }
   }
-  return { text: text.replace(/\s+/g, " ").trim(), types, genre, recognised };
+  return { text: text.replace(/\s+/g, " ").trim(), types, genre, genrePhrase, recognised };
 }

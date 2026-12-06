@@ -731,6 +731,30 @@ impl Library {
         // rebuilding classification never hides part of the library.
         let mut conditions = vec!["(s.id IN (SELECT sample_id FROM sample_facets_done WHERE visible=1) OR (NOT EXISTS (SELECT 1 FROM sample_facets_done d WHERE d.sample_id=s.id) AND COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)))".to_string()];
         let mut values: Vec<Value> = vec![];
+        if let Some(genre) = query.text_genre.as_ref().filter(|g| !g.trim().is_empty()) {
+            let phrase = |text: &str| {
+                let terms: Vec<String> = text
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|t| !t.is_empty())
+                    .take(8)
+                    .map(|t| format!("\"{t}\"*"))
+                    .collect();
+                (!terms.is_empty()).then(|| format!("({})", terms.join(" AND ")))
+            };
+            let words: Vec<String> = [Some(genre.as_str()), query.text_genre_phrase.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(phrase)
+                .collect();
+            conditions.push(format!(
+                "(s.id IN (SELECT sample_id FROM sample_facets WHERE facet='genre' AND value=?){})",
+                if words.is_empty() { "" } else { " OR s.rowid IN (SELECT rowid FROM sample_search WHERE sample_search MATCH ?)" }
+            ));
+            values.push(Value::Text(genre.clone()));
+            if !words.is_empty() {
+                values.push(Value::Text(words.join(" OR ")));
+            }
+        }
         let mut add = |condition: &str, value: Value| {
             conditions.push(condition.to_string());
             values.push(value);
