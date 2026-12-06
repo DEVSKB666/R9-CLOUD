@@ -2,6 +2,7 @@ import { parseSmartQuery } from "../lib/search/smartQuery";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useDesktopStatus } from "./useDesktopStatus";
 import { call, errorMessage, isUiPreview } from "../lib/api";
 import { applyPreferences, t } from "../lib/i18n";
 import { packToast, toast } from "../lib/toast";
@@ -42,6 +43,7 @@ export interface Notification {
   pack?: string;
   createdAt: number;
   read: boolean;
+  kind?: "announcement" | "maintenance" | "update";
 }
 const displayPackName = (name: string) => name.replace(/\s+/g," ").trim();
 const emptyStats: Stats = {
@@ -63,6 +65,7 @@ const emptySession: Session = {
 };
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
+  const { maintenance, supportEmail, announcements, markAnnouncementsRead } = useDesktopStatus();
   const openPackRef = useRef<(id: string) => void>(() => {});
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
@@ -123,12 +126,13 @@ export function useWorkspace() {
     }
   }, [fail]);
   const loadNotifications = useCallback(async (markRead = false) => {
+    if (markRead) markAnnouncementsRead();
     try {
       setNotifications(
         await call<Notification[]>("notifications", { markRead }),
       );
     } catch {}
-  }, []);
+  }, [markAnnouncementsRead]);
   const refresh = useCallback(async () => {
     const n = ++request.current;
     const context = JSON.stringify([
@@ -272,13 +276,18 @@ export function useWorkspace() {
   }, [loadNotifications, notify, refreshSession]);
   const play = useCallback(
     async (sample: Sample) => {
+      if (maintenance?.enabled && sample.source === "cloud" && !sample.localAvailable) {
+        notify(maintenance.message || "Cloud services are temporarily under maintenance.", true);
+        return;
+      }
       const playId = ++playRequest.current;
       setSelected(sample);
       tracks.current.set(sample.id, sample);
       setBusy(sample.id);
       const requestId = beginPlaybackSelection(sample.id);
       try {
-        await call(sample.source === "cloud" ? "listen_full" : "play_sample", { id: sample.id, requestId });
+        const cloud = sample.source === "cloud" && !(maintenance?.enabled && sample.localAvailable);
+        await call(cloud ? "listen_full" : "play_sample", { id: sample.id, requestId });
       } catch {
         if (playId === playRequest.current) {
           failPlaybackSelection(sample.id, requestId);
@@ -287,7 +296,7 @@ export function useWorkspace() {
         if (playId === playRequest.current) setBusy("");
       }
     },
-    [],
+    [maintenance, notify],
   );
   const toggle = useCallback(
     async (sample: Sample) => {
@@ -390,7 +399,9 @@ export function useWorkspace() {
     loading,
     busy,
     error,
-    notifications,
+    notifications: notifications.concat(announcements).sort((a, b) => b.createdAt - a.createdAt),
+    maintenance,
+    supportEmail,
     catalogRevision,
     syncing,
     connection,

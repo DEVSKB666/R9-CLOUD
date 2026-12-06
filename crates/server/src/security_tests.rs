@@ -4707,6 +4707,49 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
             assert_eq!(image::load_from_memory(&image).unwrap().width(), 256);
         }
     }
+    let mut uploaded_png = std::io::Cursor::new(Vec::new());
+    let image = image::RgbImage::from_pixel(32, 32, image::Rgb([20, 140, 64]));
+    image::DynamicImage::ImageRgb8(image).write_to(&mut uploaded_png, image::ImageFormat::Png).unwrap();
+    let payload = json!({
+        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, uploaded_png.into_inner()),
+        "filename": "Reusable artwork.png",
+    });
+    let (status, result) = request(&state, "POST", "/v1/admin/covers", Some(&owner), payload).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let uploaded = result["coverAssetId"].as_str().unwrap();
+    let (status, library) = request(&state, "GET", "/v1/admin/covers?q=reusable", Some(&owner), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{library}");
+    assert_eq!(library["covers"][0]["filename"], "Reusable artwork.png");
+    assert_eq!(library["covers"][0]["packCount"], 0);
+    let (status, _) = request(&state, "GET", &format!("/v1/covers/{uploaded}/image"), Some(&owner), Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "desktop must only read published artwork");
+    let image = Request::get(format!("/v1/admin/covers/{uploaded}/image"))
+        .header("Authorization", format!("Bearer {owner}"))
+        .body(Body::empty()).unwrap();
+    let response = app.oneshot(image).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/webp");
+    let pack: String = sqlx::query_scalar("SELECT pack_id FROM asset_registry WHERE file_id='pilot-kick'")
+        .fetch_one(&state.db).await.unwrap();
+    let (status, _) = request(&state, "PUT", &format!("/v1/admin/packs/{pack}/cover"), Some(&owner),
+        json!({"coverAssetId":uploaded})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, library) = request(&state, "GET", "/v1/admin/covers?q=reusable", Some(&owner), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(library["covers"][0]["packCount"], 1);
+    let visible = Request::get(format!("/v1/covers/{uploaded}/image"))
+        .header("Authorization", format!("Bearer {owner}"))
+        .body(Body::empty()).unwrap();
+    assert_eq!(crate::router(state.clone()).oneshot(visible).await.unwrap().status(), StatusCode::OK);
+    Arc::make_mut(&mut state.config).owner_only = false;
+    for (path, expected) in [
+        (format!("/v1/covers/{uploaded}/image"), StatusCode::OK),
+        (format!("/v1/admin/covers/{uploaded}/image"), StatusCode::FORBIDDEN),
+    ] {
+        let image = Request::get(path).header("Authorization", format!("Bearer {customer}"))
+            .body(Body::empty()).unwrap();
+        assert_eq!(crate::router(state.clone()).oneshot(image).await.unwrap().status(), expected);
+    }
     server.abort();
 }
 

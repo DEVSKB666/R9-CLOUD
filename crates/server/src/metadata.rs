@@ -47,12 +47,11 @@ pub async fn apply_effective(
                 map.remove("packGenre");
             }
             if !overridden.iter().any(|f| f == "genre") {
-                if let Some(genre) = crate::pack_genre::pack_genre(s, &pack).await? {
-                    value["genre"] = json!(genre);
-                    value["packGenre"] = json!(genre);
-                    if value.get("classification").is_some() {
-                        value["classification"]["genre"] = json!({"value": genre, "status": "pack", "evidence": []});
-                    }
+                let genre = crate::pack_genre::pack_genre(s, &pack).await?.unwrap_or_else(|| {
+                    crate::pack_genre::title_genres(value["pack"].as_str().unwrap_or_default()).join(", ")
+                });
+                if !genre.is_empty() {
+                    crate::pack_genre::inherit(&mut value, &genre);
                 }
             }
             if !overridden.iter().any(|f| f == "tags") {
@@ -449,19 +448,20 @@ pub async fn patch_pack(
     if m.reset_fields.iter().any(|f| f != "name")
         || m.patch
             .keys()
-            .any(|k| !["name", "genre", "tags"].contains(&k.as_str()))
+            .any(|k| !["name", "description", "genre", "tags"].contains(&k.as_str()))
     {
         return Err(ApiError::bad(
-            "Pack fields supported: name, genre, tags; reset supports name",
+            "Pack fields supported: name, description, genre, tags; reset supports name",
         ));
     }
-    let row = sqlx::query("SELECT title,genre FROM packs WHERE id=$1")
+    let row = sqlx::query("SELECT title,description,genre FROM packs WHERE id=$1")
         .bind(&id)
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(ApiError::not_found)?;
     let mut value =
-        json!({"name":row.try_get::<String,_>("title")?,"genre":row.try_get::<String,_>("genre")?});
+        json!({"name":row.try_get::<String,_>("title")?,"description":row.try_get::<String,_>("description")?,"genre":row.try_get::<String,_>("genre")?});
+    let before = value.clone();
     let mut tx = s.db.begin().await?;
     for field in &m.reset_fields {
         sqlx::query("DELETE FROM metadata_overrides WHERE logical_key=$1 AND field=$2")
@@ -482,22 +482,30 @@ pub async fn patch_pack(
         }
     }
     for (field, v) in m.patch {
+        if field == "description" {
+            let description = v.as_str().filter(|text| text.len() <= 5000)
+                .ok_or_else(|| ApiError::bad("Description must be at most 5000 bytes"))?;
+            sqlx::query("UPDATE packs SET description=$1 WHERE id=$2")
+                .bind(description).bind(&id).execute(&mut *tx).await?;
+            value["description"] = v;
+            continue;
+        }
         validate_field(&field, &v, "pack")?;
         sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(logical_key,field) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind(format!("pack:{id}")).bind(&field).bind(v.to_string()).bind(&owner.sub).bind(crate::routes::now()).execute(&mut *tx).await?;
         value[field] = v;
     }
-    sqlx::query("UPDATE packs SET title=$1,genre=$2 WHERE id=$3")
-        .bind(value["name"].as_str())
-        .bind(value["genre"].as_str())
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+    for (field, column) in [("name", "title"), ("genre", "genre")] {
+        if value[field] != before[field] {
+            sqlx::query(&format!("UPDATE packs SET {column}=$1 WHERE id=$2"))
+                .bind(value[field].as_str()).bind(&id).execute(&mut *tx).await?;
+        }
+    }
     audit_tx(
         &mut tx,
         &owner.sub,
         "pack.metadata",
         &id,
-        json!({}),
+        before,
         value.clone(),
         &m.reason,
     )

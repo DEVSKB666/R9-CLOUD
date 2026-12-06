@@ -28,6 +28,7 @@ function EffectsSetting() {
 }
 export function SettingsPage({
   notify,
+  supportEmail,
   stats,
   session,
   onSignIn,
@@ -35,6 +36,7 @@ export function SettingsPage({
   refresh,
 }: {
   notify: Notify;
+  supportEmail?: string;
   stats: Stats;
   session: Session;
   onSignIn: () => void;
@@ -423,6 +425,7 @@ export function SettingsPage({
                 <div className="detail-row"><span>{t("Account role")}</span>
                   <strong>{t(session.role === "owner" ? "Owner account" : session.role === "customer" ? "Customer account" : "Local mode")}</strong>
                 </div>
+                {supportEmail && <div className="detail-row"><span>{t("Support email")}</span><strong>{supportEmail}</strong></div>}
                 <div className="panel-footer">
                   <span className="muted-text">
                     {t(

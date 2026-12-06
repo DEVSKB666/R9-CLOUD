@@ -14,6 +14,7 @@ import { Field, Input, Select } from "@/components/ui/field";
 import { Drawer, Tabs, TabsList } from "@/components/ui/overlay";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import type { LibraryIssueSummary } from "@/features/types";
+import { useGenreOptions } from "@/features/genres/genre-picker";
 import { api } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
@@ -29,6 +30,7 @@ interface Asset {
   pack: string;
   packId: string;
   genre: string;
+  packGenre?: string;
   instrument: string;
   kind: string;
   bpm: number | null;
@@ -72,6 +74,7 @@ const FIELDS = ["name", "genre", "instrument", "bpm", "key", "tags"] as const;
 function AssetDrawer({ asset, onClose }: { asset: Asset | null; onClose: () => void }) {
   const me = useMe();
   const write = can(me, "catalog.write");
+  const genreOptions = useGenreOptions(write && !!asset);
   const [draft, setDraft] = useState({ name: "", genre: "", instrument: "", bpm: "", key: "", tags: "" });
   const [reason, setReason] = useState("");
   const [shown, setShown] = useState<string | null>(null);
@@ -120,12 +123,17 @@ function AssetDrawer({ asset, onClose }: { asset: Asset | null; onClose: () => v
               label={label[f]}
               htmlFor={`m-${f}`}
               error={f === "bpm" && bpmBad ? "20–400" : undefined}
-              hint={asset.overriddenFields.includes(f) ? "แก้ด้วยมือแล้ว" : undefined}
+              hint={asset.overriddenFields.includes(f) ? "แก้ด้วยมือแล้ว" : f === "genre" && asset.packGenre ? "ใช้แนวตามแพ็ก" : undefined}
             >
-              <Input id={`m-${f}`} value={draft[f]} inputMode={f === "bpm" ? "decimal" : undefined} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} />
+              {f === "genre" ? (
+                <Select id="m-genre" value={draft.genre} onChange={(e) => setDraft({ ...draft, genre: e.target.value })} disabled={!genreOptions.data}>
+                  {!genreOptions.data?.genres.includes(draft.genre) && <option value={draft.genre}>{draft.genre || "รอระบุแนว"}</option>}
+                  {genreOptions.data?.genres.map((genre) => <option key={genre} value={genre}>{genre}</option>)}
+                </Select>
+              ) : <Input id={`m-${f}`} value={draft[f]} inputMode={f === "bpm" ? "decimal" : undefined} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} />}
               {asset.overriddenFields.includes(f) && write ? (
                 <button type="button" className="justify-self-start text-[12px] text-primary hover:underline" onClick={() => reset.mutate(f)}>
-                  คืนค่าจากไฟล์ต้นฉบับ
+                  {f === "genre" ? "ใช้แนวตามแพ็ก" : "คืนค่าจากไฟล์ต้นฉบับ"}
                 </button>
               ) : null}
             </Field>
@@ -192,6 +200,7 @@ function Assets() {
     staleTime: 10 * 60_000,
   });
   const ids = Object.keys(selection).filter((k) => selection[k]);
+  const genreOptions = useGenreOptions(can(me, "catalog.write") && ids.length > 0);
   const bulk = useAction((genre: string) => api<{ updated: number }>("v1/admin/assets/metadata", { method: "PATCH", body: { ids, patch: { genre } } }), {
     success: (r) => `แก้ไข ${r.updated} รายการ`,
     invalidate: [keys.library],
@@ -273,7 +282,10 @@ function Assets() {
           }}
         >
           <span>เลือก {ids.length} รายการ</span>
-          <Input aria-label="แนวเพลงใหม่" placeholder="ตั้งแนวเพลงเป็น…" value={bulkGenre} onChange={(e) => setBulkGenre(e.target.value)} className="h-8 w-48" />
+          <Select aria-label="แนวเพลงใหม่" value={bulkGenre} onChange={(e) => setBulkGenre(e.target.value)} className="h-8 w-48" disabled={!genreOptions.data}>
+            <option value="">เลือกแนวเพลง</option>
+            {genreOptions.data?.genres.map((genre) => <option key={genre} value={genre}>{genre}</option>)}
+          </Select>
           <Button size="sm" type="submit" variant="primary" loading={bulk.isPending} disabled={!bulkGenre.trim() || ids.length > 200}>
             ใช้กับที่เลือก
           </Button>

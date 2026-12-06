@@ -51,7 +51,7 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): Que
     case "storage.updated":
       return [keys.storage];
     case "settings.updated":
-      return [keys.settings, keys.system];
+      return [keys.settings, keys.system, keys.me, keys.releases, keys.plugins, keys.analytics, keys.backups];
     case "notification.created":
     case "notification.updated":
       return [keys.notifications];

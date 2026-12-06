@@ -46,7 +46,7 @@ export function GenresTab() {
   const me = useMe();
   const write = can(me, "catalog.write");
   const [editing, setEditing] = useState<PackGenre | null>(null);
-  const q = useQuery({ queryKey: genreKeys.packs, queryFn: () => api<{ packs: PackGenre[]; webLookup: boolean }>("v1/admin/pack-genres") });
+  const q = useQuery({ queryKey: genreKeys.packs, queryFn: () => api<{ packs: PackGenre[]; webLookup: boolean }>("v1/admin/pack-genres"), refetchInterval: 30_000 });
   if (q.error) return <Panel><QueryError error={q.error} retry={() => void q.refetch()} /></Panel>;
   if (!q.data) return <Skeleton className="h-48" />;
   const packs = [...q.data.packs].sort((a, b) => Number(a.genres.length > 0) - Number(b.genres.length > 0) || a.title.localeCompare(b.title));

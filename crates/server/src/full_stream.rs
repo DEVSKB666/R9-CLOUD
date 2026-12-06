@@ -288,6 +288,7 @@ pub async fn preview_lookup(
     Listener(user): Listener,
     Json(input): Json<LookupInput>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
+    crate::admin_modules::require_cloud_available(&s).await?;
     if input.ids.len() > 200 {
         return Err(ApiError::bad("At most 200 sounds per lookup"));
     }
@@ -327,6 +328,7 @@ async fn start(State(s): State<AppState>, Listener(user): Listener, Json(input):
 }
 
 async fn authorize_playback(s: &AppState, user: Claims, input: Input) -> ApiResult<(Grant, f64, f64)> {
+    crate::admin_modules::require_cloud_available(s).await?;
     if !enabled(&s) {
         return Err(ApiError::config("Full-length streaming"));
     }
