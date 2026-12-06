@@ -30,6 +30,7 @@
     "allow-save-settings",
     "allow-choose-vault-folder",
     "allow-reveal-sample",
+    "allow-open-admin-web",
     "allow-export-sample",
     "allow-backup-library",
     "allow-remote-request",

@@ -19,21 +19,9 @@ export type Step = { id: string; label: string; state: StepState; detail?: strin
  * forget; failures only mean that page fetches on open as before.
  */
 const PREFETCH_ALL = ["/v1/artists"];
-const PREFETCH_OWNER = [
-  "/v1/admin/sources",
-  "/v1/admin/sources/progress",
-  "/v1/admin/import-worker",
-  "/v1/admin/pack-management",
-  "/v1/admin/derive",
-  "/v1/admin/media-worker",
-  "/v1/admin/waveforms",
-  "/v1/admin/full-stream",
-  "/v1/admin/cover-search",
-];
 function prefetch(session: Session | null) {
   if (!session?.authenticated) return;
-  const paths = session.isOwner ? [...PREFETCH_ALL, ...PREFETCH_OWNER] : PREFETCH_ALL;
-  for (const path of paths) void remote("GET", path).catch(() => {});
+  for (const path of PREFETCH_ALL) void remote("GET", path).catch(() => {});
 }
 
 /** Longest the app ever waits for start-up work. */

@@ -40,6 +40,10 @@ export async function remote<T = Record<string, unknown>>(
   invalidateFor(path);
   return result;
 }
+/** Opens the Admin Web (admin.r9clubradio.com) in the system browser; owners manage the service there. */
+export function openAdminWeb(): Promise<void> {
+  return call<void>("open_admin_web");
+}
 export function bytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
