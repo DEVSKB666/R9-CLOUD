@@ -12,7 +12,7 @@ use std::sync::Arc;
 fn key_path(s: &AppState) -> std::path::PathBuf {
     s.config.cloud_data_dir.join("serper-key.sealed")
 }
-async fn key(s: &AppState) -> Result<Option<String>> {
+pub(crate) async fn key(s: &AppState) -> Result<Option<String>> {
     if let Ok(v) = std::env::var("SERPER_API_KEY") {
         if !v.trim().is_empty() {
             return Ok(Some(v));

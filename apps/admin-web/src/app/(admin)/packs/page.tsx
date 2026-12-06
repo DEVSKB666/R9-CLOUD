@@ -19,6 +19,8 @@ import { can } from "@/lib/perms";
 import { keys } from "@/lib/realtime/handlers";
 import { useMe } from "@/providers/app-providers";
 import { CoverEditor } from "@/features/covers/cover-editor";
+import { GenresTab, splitGenres } from "@/features/genres/genres-tab";
+import { GenrePicker } from "@/features/genres/genre-picker";
 
 interface Pack {
   id: string;
@@ -55,10 +57,10 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   const me = useMe();
   const write = can(me, "catalog.write");
   const [shown, setShown] = useState<string | null>(null);
-  const [draft, setDraft] = useState({ name: "", genre: "", tags: "" });
+  const [draft, setDraft] = useState({ name: "", tags: "" });
   if (pack && shown !== pack.id) {
     setShown(pack.id);
-    setDraft({ name: pack.title, genre: pack.genre, tags: pack.tags.join(", ") });
+    setDraft({ name: pack.title, tags: pack.tags.join(", ") });
   }
   const save = useAction((patch: Record<string, unknown>) => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { patch } }), { success: "บันทึกแพ็กแล้ว", invalidate: [keys.packs, keys.library] });
   const resetName = useAction(() => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { resetFields: ["name"] } }), { success: "ใช้ชื่อจาก Drive แล้ว", invalidate: [keys.packs] });
@@ -68,7 +70,6 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   const tags = draft.tags.split(",").map((t) => t.trim()).filter(Boolean);
   const patch: Record<string, unknown> = {};
   if (draft.name.trim() && draft.name.trim() !== pack.title) patch.name = draft.name.trim();
-  if (draft.genre.trim() && draft.genre.trim() !== pack.genre) patch.genre = draft.genre.trim();
   if (tags.join("\n") !== pack.tags.join("\n")) patch.tags = tags;
 
   return (
@@ -85,9 +86,6 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
             <Field label="ชื่อแพ็ก" htmlFor="p-name">
               <Input id="p-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
             </Field>
-            <Field label="แนวเพลง" htmlFor="p-genre">
-              <Input id="p-genre" value={draft.genre} onChange={(e) => setDraft({ ...draft, genre: e.target.value })} />
-            </Field>
             <Field label="แท็ก (คั่นด้วย ,)" htmlFor="p-tags">
               <Input id="p-tags" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} />
             </Field>
@@ -103,6 +101,11 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
             </div>
           ) : null}
         </form>
+
+        <section className="grid gap-3">
+          <h3 className="text-[13px] font-semibold">แนวเพลงของแพ็ก</h3>
+          {write ? <GenrePicker key={pack.id} packId={pack.id} current={splitGenres(pack.genre)} /> : <p className="text-[13px] text-muted">{pack.genre || "–"}</p>}
+        </section>
 
         <section className="grid gap-3">
           <h3 className="text-[13px] font-semibold">ปก</h3>
@@ -514,6 +517,7 @@ function PacksPage() {
   const url = useUrlState();
   const tabs = [
     { value: "packs", label: "แพ็ก" },
+    { value: "genres", label: "แนวเพลง" },
     { value: "covers", label: "ปก" },
     { value: "categories", label: "หมวดหมู่" },
     { value: "artists", label: "ศิลปิน" },
@@ -527,7 +531,7 @@ function PacksPage() {
           <TabsList items={tabs} />
         </div>
       </Tabs>
-      {tab === "covers" ? <CoversTab /> : tab === "categories" ? <CategoriesTab /> : tab === "artists" ? <ArtistsTab /> : <PacksTab />}
+      {tab === "genres" ? <GenresTab /> : tab === "covers" ? <CoversTab /> : tab === "categories" ? <CategoriesTab /> : tab === "artists" ? <ArtistsTab /> : <PacksTab />}
     </>
   );
 }

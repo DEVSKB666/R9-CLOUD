@@ -502,6 +502,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
                     pack_id: String::new(),
                     pack_series_id: String::new(),
                     pack_series_name: String::new(),
+                    pack_genre: String::new(),
                     pack_product: String::new(),
                     folder_path: String::new(),
                     cover_asset_id: None,

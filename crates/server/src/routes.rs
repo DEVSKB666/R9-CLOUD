@@ -69,6 +69,7 @@ pub(crate) fn sample_json(r: &AnyRow) -> ApiResult<Value> {
                 "packSeriesId",
                 "packSeriesName",
                 "packProduct",
+                "packGenre",
                 "folderPath",
                 "categories",
                 "archiveProvenance",
