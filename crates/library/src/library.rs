@@ -539,6 +539,7 @@ impl Library {
             pack_id: String::new(),
             pack_series_id: String::new(),
             pack_series_name: String::new(),
+            pack_genre: String::new(),
             cover_asset_id: None,
             category_ids: vec![],
             instrument: instrument.into(),
@@ -849,7 +850,7 @@ impl Library {
                         COALESCE(json_extract(s.payload,'$.instrument'),''), COALESCE(json_extract(s.payload,'$.genre'),''),
                         (COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)),
                         COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'),''),
-                        d.input
+                        d.input, COALESCE(json_extract(s.payload,'$.packGenre'),'')
                  FROM sample_facets_dirty x JOIN samples s ON s.id=x.sample_id LEFT JOIN sample_facets_done d ON d.sample_id=s.id",
             )?;
             let mut clear = tx.prepare("DELETE FROM sample_facets WHERE sample_id=?1")?;
@@ -863,10 +864,11 @@ impl Library {
                 let (name, folder, instrument, genre) = (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?);
                 let visible: bool = r.get(9)?;
                 let pack_key: String = r.get(10)?;
+                let pack_genre: String = r.get(12)?;
                 let input = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (&name, &folder, &raw_tags, &packs, &instrument, &genre, visible, &pack_key, crate::sound_types::TAXONOMY_VERSION).hash(&mut h);
+                    (&name, &folder, &raw_tags, &packs, &instrument, &genre, &pack_genre, visible, &pack_key, crate::sound_types::TAXONOMY_VERSION).hash(&mut h);
                     format!("{:016x}", h.finish())
                 };
                 if r.get::<_, Option<String>>(11)?.as_deref() == Some(input.as_str()) {
@@ -880,7 +882,7 @@ impl Library {
                     .filter(|t| !packs.iter().any(|p| p.eq_ignore_ascii_case(t)))
                     .collect();
                 let c = crate::sound_types::classify(&crate::sound_types::SoundInfo {
-                    name: &name, folder_path: &folder, tags: &tags, pack_names: &pack_names, instrument: &instrument, genre: &genre, pack_genre: "",
+                    name: &name, folder_path: &folder, tags: &tags, pack_names: &pack_names, instrument: &instrument, genre: &genre, pack_genre: &pack_genre,
                 });
                 clear.execute([&id])?;
                 if let Some(i) = &c.instrument {

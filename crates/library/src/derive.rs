@@ -239,12 +239,19 @@ fn encode_flac(original: &[u8]) -> Result<Option<Vec<u8>>> {
     let input = original.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output()?;
-    writer.join().map_err(|_| anyhow::anyhow!("flac writer panicked"))??;
+    let written = writer.join().map_err(|_| anyhow::anyhow!("flac writer panicked"))?;
     ensure!(
         output.status.success(),
         "flac encoder failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
+    // flac stops reading once the `data` chunk is done, so trailing chunks (DAW
+    // regions, ID3, Apple loop data...) bigger than the pipe buffer end in EPIPE
+    // after a successful encode. The caller proves the result bit-identical.
+    match written {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e.into()),
+        _ => {}
+    }
     ensure!(output.stdout.starts_with(b"fLaC"), "flac encoder produced no FLAC stream");
     Ok(Some(output.stdout))
 }
@@ -307,11 +314,64 @@ fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
     (lufs, peak)
 }
 
+/// A copy of a RIFF/WAVE file with only its `fmt ` and `data` chunks, for files
+/// whose metadata chunks are malformed (e.g. an INFO entry whose length runs past
+/// its LIST), which the strict decoder rejects but players and DAWs accept. The
+/// audio bytes are copied unchanged; a `data` length past the end of the file is
+/// cut to what is actually there. `None` when it is not a WAVE file with both chunks.
+fn wav_core(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut fmt, mut data) = (None, None);
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() && (fmt.is_none() || data.is_none()) {
+        let id = &bytes[offset..offset + 4];
+        let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().ok()?) as usize;
+        let body = offset + 8;
+        let end = body.saturating_add(len).min(bytes.len());
+        match id {
+            b"fmt " if fmt.is_none() && end - body >= 16 => fmt = Some(&bytes[body..end]),
+            b"data" if data.is_none() => data = Some(&bytes[body..end]),
+            _ => {}
+        }
+        offset = body.saturating_add(len).saturating_add(len & 1);
+    }
+    let (fmt, data) = (fmt?, data?);
+    let mut out = Vec::with_capacity(28 + fmt.len() + data.len());
+    let riff_len = 4 + 8 + fmt.len() + (fmt.len() & 1) + 8 + data.len() + (data.len() & 1);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&u32::try_from(riff_len).ok()?.to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    out.extend_from_slice(fmt);
+    if fmt.len() & 1 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    if data.len() & 1 == 1 {
+        out.push(0);
+    }
+    Some(out)
+}
+
 /// Derive a lossless preview, waveform and loudness from an original.
 pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
-    let original: Arc<[u8]> = original.into();
-    let mut decoded = decode(original.clone(), &extension)?;
+    let mut original: Arc<[u8]> = original.into();
+    let mut decoded = match decode(original.clone(), &extension) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            // Retry a WAVE file on its audio alone; keep the first error if that fails too.
+            let Some(core) = wav_core(&original) else { return Err(error) };
+            let core: Arc<[u8]> = core.into();
+            let decoded = decode(core.clone(), "wav").map_err(|_| error)?;
+            original = core;
+            decoded
+        }
+    };
     let channels = decoded.channels;
     let frames = (decoded.floats.len() / channels) as u64;
     let waveform = WaveformV4 {
@@ -443,6 +503,58 @@ mod tests {
         let (a, _) = wav(2, 44_100, 16, 10_000);
         let (b, _) = wav(2, 44_100, 16, 10_000);
         assert_eq!(derive(a, "wav").unwrap().content_hash, derive(b, "wav").unwrap().content_hash);
+    }
+
+    /// Inserts `chunk` right after the `fmt ` chunk (before `data`) and fixes the RIFF size.
+    fn with_chunk(file: &[u8], chunk: &[u8], before_data: bool) -> Vec<u8> {
+        let mut out = if before_data {
+            [&file[..36], chunk, &file[36..]].concat()
+        } else {
+            [file, chunk].concat()
+        };
+        let riff = (out.len() - 8) as u32;
+        out[4..8].copy_from_slice(&riff.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn wav_with_a_broken_info_entry_still_gets_a_bit_identical_preview() {
+        // As in "AMECK - Kick 11.wav": an INFO entry claims 6.5 MB inside a 40-byte LIST.
+        let (file, samples) = wav(2, 44_100, 16, 9_000);
+        let mut list = b"LIST".to_vec();
+        list.extend_from_slice(&28u32.to_le_bytes());
+        list.extend_from_slice(b"INFOIART");
+        list.extend_from_slice(&6_575_181u32.to_le_bytes());
+        list.extend_from_slice(&[b'x'; 16]);
+        let broken = with_chunk(&file, &list, true);
+        assert!(decode(broken.clone().into(), "wav").is_err(), "the strict decoder rejects it");
+        let derived = derive(broken, "wav").unwrap();
+        assert_eq!(derived.codec, PreviewCodec::Flac);
+        let back = decode(derived.preview.into(), "flac").unwrap().ints.unwrap();
+        assert_eq!(back, samples);
+        assert_eq!(derived.content_hash, hash_ints(&samples));
+    }
+
+    #[test]
+    fn large_chunks_after_the_audio_do_not_fail_the_encode() {
+        // DAW exports append region/loop data after `data`; flac stops reading before it.
+        let (file, samples) = wav(2, 44_100, 24, 30_000);
+        let mut trailer = b"LGWV".to_vec();
+        trailer.extend_from_slice(&(400_000u32).to_le_bytes());
+        trailer.extend_from_slice(&vec![7u8; 400_000]);
+        let derived = derive(with_chunk(&file, &trailer, false), "wav").unwrap();
+        assert_eq!(derived.codec, PreviewCodec::Flac);
+        assert_eq!(derived.content_hash, hash_ints(&samples));
+    }
+
+    #[test]
+    fn wav_core_keeps_only_format_and_audio() {
+        let (file, _) = wav(1, 8_000, 16, 101);
+        let noisy = with_chunk(&with_chunk(&file, b"JUNK\x04\0\0\0abcd", true), b"ID3 \x02\0\0\0zz", false);
+        let core = wav_core(&noisy).unwrap();
+        assert_eq!(&core[..file.len()], &file[..], "same header and audio as a plain file");
+        assert!(wav_core(b"RIFF\0\0\0\0WAVE").is_none());
+        assert!(wav_core(b"fLaC").is_none());
     }
 
     #[test]

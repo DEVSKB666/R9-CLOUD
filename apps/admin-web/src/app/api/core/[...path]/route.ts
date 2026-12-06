@@ -6,6 +6,7 @@ import { withSession } from "@/lib/server/with-session";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY = 1_000_000;
+const MAX_COVER_BODY = 14 * 1024 * 1024;
 const PASS_RESPONSE = ["content-type", "content-disposition", "cache-control", "retry-after"];
 
 /** Allowlisted pass-through to the Core API. The bearer token is added here and never leaves the server. */
@@ -18,7 +19,9 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   let body: ArrayBuffer | undefined;
   if (!["GET", "HEAD"].includes(request.method)) {
     body = await request.arrayBuffer();
-    if (body.byteLength > MAX_BODY) return jsonError(413, "TOO_LARGE", "Request is too large");
+    // Cover uploads carry an image as base64 (the Core accepts up to 10 MB decoded).
+    const limit = joined === "v1/admin/covers" ? MAX_COVER_BODY : MAX_BODY;
+    if (body.byteLength > limit) return jsonError(413, "TOO_LARGE", "Request is too large");
   }
   return withSession(request, async (session) => {
     const headers: Record<string, string> = { ...clientHeaders(request), authorization: `Bearer ${session.access}` };

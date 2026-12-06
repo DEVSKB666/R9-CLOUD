@@ -309,3 +309,65 @@ fn committed_postgres_schema_matches_the_generator() {
         assert!(!upper.contains(forbidden), "{forbidden} in admin schema");
     }
 }
+
+#[tokio::test]
+async fn pack_covers_can_be_found_or_imported_only_safely() {
+    const PACK: &str = "00000000-0000-4000-8000-000000000004";
+    let (_dir, s) = setup().await;
+    let cover = "/v1/admin/cover-search/jobs";
+    // Viewers cannot search or import.
+    for action in ["find", "import"] {
+        let body = json!({"action": action, "packId": PACK, "imageUrl": "https://img.example.com/a.jpg"});
+        assert_eq!(call(&s, "POST", cover, DAVE, body).await.0, StatusCode::FORBIDDEN, "{action}");
+    }
+    // Without a Serper key, a search says so instead of returning nothing.
+    let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "find", "packId": PACK})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "CONFIG_REQUIRED");
+    assert_eq!(call(&s, "POST", cover, CAROL, json!({"action": "find", "packId": "no-such-pack"})).await.0, StatusCode::NOT_FOUND);
+    // A pasted link may never reach a private network, and the pack must exist.
+    for url in ["https://127.0.0.1/a.png", "https://10.1.2.3/a.png", "http://localhost/a.png", "file:///etc/passwd", "https://169.254.169.254/latest"] {
+        let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "import", "packId": PACK, "imageUrl": url})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
+    }
+    let body = json!({"action": "import", "packId": "no-such-pack", "imageUrl": "https://img.example.com/a.jpg"});
+    assert_eq!(call(&s, "POST", cover, CAROL, body).await.0, StatusCode::NOT_FOUND);
+    // Picking a search result still requires one we returned.
+    let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "select", "packId": PACK, "imageUrl": "https://img.example.com/a.jpg"})).await;
+    assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Unknown cover candidate")));
+}
+
+#[tokio::test]
+async fn a_pack_genre_is_picked_from_the_list_and_every_sound_inherits_it() {
+    const PACK: &str = "00000000-0000-4000-8000-000000000004";
+    const SOUND: &str = "00000000-0000-4000-8000-000000000005";
+    let (_dir, s) = setup().await;
+    // A sound whose file name made the old per-sound guess say "Metal".
+    sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,version,created_at) VALUES($1,'sample','sound:genre-test',$2,'v1',0)")
+        .bind(SOUND).bind(PACK).execute(&s.db).await.unwrap();
+    crate::metadata::record_base(&s, SOUND, &json!({"name":"Metal Hit 3","genre":"Metal","instrument":"Drums","kind":"One-shot","packId":PACK,"tags":[]})).await.unwrap();
+    crate::metadata::sync_asset(&s, SOUND).await.unwrap();
+    let genre = || async { sqlx::query_scalar::<_, String>("SELECT genre FROM samples WHERE id=$1").bind(SOUND).fetch_one(&s.db).await.unwrap() };
+    assert_eq!(genre().await, "Metal");
+
+    let (_, options) = call(&s, "GET", "/v1/admin/genres", DAVE, Value::Null).await;
+    assert!(options["genres"].as_array().unwrap().iter().any(|g| g == "Future Bass"));
+    let path = format!("/v1/admin/packs/{PACK}/genre");
+    assert_eq!(call(&s, "PUT", &path, DAVE, json!({"genres":["Trap"]})).await.0, StatusCode::FORBIDDEN, "viewers only read");
+    assert_eq!(call(&s, "PUT", &path, CAROL, json!({"genres":["Made Up Genre"]})).await.0, StatusCode::BAD_REQUEST, "only genres from the list");
+    assert_eq!(call(&s, "PUT", &path, CAROL, json!({"genres":["Trap","House","Pop","Rock"]})).await.0, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(&s, "PUT", &path, CAROL, json!({"genres":["Future Bass","Trap"]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    crate::pack_genre::resync_pack(&s, PACK).await.unwrap();
+    assert_eq!(genre().await, "Future Bass, Trap", "the sound follows its pack");
+    let (_, list) = call(&s, "GET", "/v1/admin/pack-genres", DAVE, Value::Null).await;
+    let pack = list["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap().clone();
+    assert_eq!((pack["genres"].clone(), pack["source"].clone()), (json!(["Future Bass", "Trap"]), json!("admin")));
+    assert_eq!(audit_actions(&s, "pack.genre").await.len(), 1);
+
+    // An empty choice hands the pack back to the automatic lookup; the sound's own data returns.
+    assert_eq!(call(&s, "PUT", &path, CAROL, json!({"genres":[]})).await.0, StatusCode::OK);
+    crate::pack_genre::resync_pack(&s, PACK).await.unwrap();
+    assert_eq!(genre().await, "Metal");
+}

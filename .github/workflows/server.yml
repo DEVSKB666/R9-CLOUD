@@ -43,6 +43,8 @@ jobs:
           cache-to: type=gha,mode=max
   deploy:
     needs: build
+    # A manual run from another branch only builds the image (to try a Dockerfile change).
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # Add required reviewers to the "production" environment in repo settings
     # to approve each deploy with one click.

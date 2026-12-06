@@ -42,6 +42,19 @@ pub async fn apply_effective(
         {
             value["pack"] = json!(row.get::<String, _>("title"));
             value["packSeriesName"] = value["pack"].clone();
+            // Genre lives on the pack; a sound keeps its own only when the owner set one on it.
+            if let Some(map) = value.as_object_mut() {
+                map.remove("packGenre");
+            }
+            if !overridden.iter().any(|f| f == "genre") {
+                if let Some(genre) = crate::pack_genre::pack_genre(s, &pack).await? {
+                    value["genre"] = json!(genre);
+                    value["packGenre"] = json!(genre);
+                    if value.get("classification").is_some() {
+                        value["classification"]["genre"] = json!({"value": genre, "status": "pack", "evidence": []});
+                    }
+                }
+            }
             if !overridden.iter().any(|f| f == "tags") {
                 if let Some(tags) = sqlx::query_scalar::<_, String>(
                     "SELECT value FROM metadata_overrides WHERE logical_key=$1 AND field='tags'",
@@ -142,6 +155,8 @@ pub(crate) async fn sync_sample_impl(s: &AppState, id: &str, notify: bool) -> Re
                 effective[field] = v.clone();
             }
         }
+        // Present only while the pack has a genre; cleared with it.
+        effective["packGenre"] = value.get("packGenre").cloned().unwrap_or(json!(""));
         record.sample = serde_json::from_value(effective)?;
         let db = s.sources.catalog.library.connect()?;
         db.execute(

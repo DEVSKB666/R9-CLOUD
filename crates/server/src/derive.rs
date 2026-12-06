@@ -266,7 +266,8 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
             let reason = if auth {
                 "Reconnect Google Drive".to_owned()
             } else {
-                let text = error.to_string();
+                // `{:#}` keeps the cause ("…: riff: chunk length exceeds…"), not just the outer context.
+                let text = format!("{error:#}");
                 format!("Preview could not be prepared: {}", text.chars().take(160).collect::<String>())
             };
             sqlx::query("UPDATE source_jobs SET state=$1,attempts=$2,next_attempt=$3,error=$4 WHERE id=$5")

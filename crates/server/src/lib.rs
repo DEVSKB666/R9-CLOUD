@@ -37,6 +37,7 @@ pub mod waveforms;
 mod pilot_media_cache;
 pub mod taxonomy_admin;
 pub mod pack_registry;
+pub mod pack_genre;
 pub mod presets;
 mod remote_audio;
 pub mod routes;
@@ -517,6 +518,10 @@ pub fn router(state: AppState) -> Router {
             post(covers::upload).layer(DefaultBodyLimit::max(14 * 1024 * 1024 + 1024)),
         )
         .route("/v1/admin/assets/{id}/cover", put(covers::select_asset))
+        .route("/v1/admin/genres", get(pack_genre::options))
+        .route("/v1/admin/pack-genres", get(pack_genre::list))
+        .route("/v1/admin/pack-genres/lookup", post(pack_genre::lookup_now))
+        .route("/v1/admin/packs/{id}/genre", put(pack_genre::set))
         .route("/v1/admin/packs/{id}/cover", put(covers::select_pack))
         .route(
             "/v1/admin/assets/{id}/cover-candidates",

@@ -12,7 +12,7 @@
 //! the sounds filed under "Other" get a real instrument.
 
 /// Bump when the vocabulary or rules change; stored classifications are rebuilt.
-pub const TAXONOMY_VERSION: u32 = 3;
+pub const TAXONOMY_VERSION: u32 = 4;
 
 /// (sound type, parent instrument, synonyms: single words or "two words").
 const TYPES: &[(&str, &str, &[&str])] = &[
@@ -217,6 +217,33 @@ fn genres_in(text: &str) -> Vec<&'static str> {
     found
 }
 
+/// Every genre in the vocabulary, in display order.
+pub fn genre_names() -> impl Iterator<Item = &'static str> {
+    GENRES.iter().map(|(g, _)| *g)
+}
+
+/// Genres named anywhere in a free text (a pack title, a store page's title or
+/// description), longest phrase first.
+pub fn genres_in_text(text: &str) -> Vec<&'static str> {
+    genres_in(text)
+}
+
+/// The real genres in a comma-separated genre field: placeholders ("Electronic",
+/// "Uncategorized") dropped, aliases made canonical, order kept, no duplicates.
+pub fn real_genres(field: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in field.split(',').map(str::trim) {
+        if PLACEHOLDER_GENRES.contains(&value.to_lowercase().as_str()) {
+            continue;
+        }
+        let g = canonical_genre(value).map(String::from).unwrap_or_else(|| value.to_owned());
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
 /// Classify one sound. Deterministic; the result's lists are sorted and unique.
 pub fn classify(info: &SoundInfo) -> Classification {
     let ignored: std::collections::HashSet<String> = info.pack_names.iter().flat_map(|p| tokens(p)).collect();
@@ -266,13 +293,16 @@ pub fn classify(info: &SoundInfo) -> Classification {
         votes.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0))).map(|(p, _)| p.to_owned())
     };
 
-    // Genre priority: the sound's own words, then the catalog/owner genre, then the
-    // genre words in the pack title.
-    let mut genres: Vec<String> = Vec::new();
-    let own = format!("{} {}", info.name, info.folder_path);
-    genres.extend(genres_in(&own).into_iter().map(String::from));
+    // Genre priority: the pack's genre when one is set (a pack is one style; words in
+    // file names like "metal" or "hip hop" are usually sound descriptions), then the
+    // sound's own words, then the catalog genre, then the genre words in the pack title.
+    let mut genres: Vec<String> = real_genres(info.pack_genre);
     if genres.is_empty() {
-        for value in info.genre.split(',').chain(info.pack_genre.split(',')) {
+        let own = format!("{} {}", info.name, info.folder_path);
+        genres.extend(genres_in(&own).into_iter().map(String::from));
+    }
+    if genres.is_empty() {
+        for value in info.genre.split(',') {
             let value = value.trim();
             if PLACEHOLDER_GENRES.contains(&value.to_lowercase().as_str()) {
                 continue;
@@ -352,6 +382,11 @@ mod tests {
         assert_eq!(g("Kick 1", "", "Disco", "Electronic", "OLIVER"), ["Disco"], "catalog genre kept");
         assert_eq!(g("Kick 1", "", "Big Room, Trap", "", "HIT KIT V3"), ["Big Room", "Trap"], "owner sets several genres on the pack");
         assert!(g("Kick 1", "", "Uncategorized", "Electronic", "HIT KIT V3").is_empty(), "placeholders are not genres");
+        // Once the pack has a genre, a word in the file name no longer overrides it.
+        assert_eq!(g("KSHMR Metal Hit 3", "", "Metal", "Big Room, Trap", "Sounds of KSHMR"), ["Big Room", "Trap"]);
+        assert_eq!(real_genres("Electronic, dnb, Trap, Trap"), ["Drum & Bass", "Trap"]);
+        assert_eq!(genres_in_text("Splice - Melodic Deep House Vol. 3 | Royalty-Free"), ["Deep House"]);
+        assert!(genre_names().any(|g| g == "Future Bass"));
         assert_eq!(canonical_genre("dnb"), Some("Drum & Bass"));
         assert_eq!(canonical_type("hats"), Some("hi-hat"));
     }

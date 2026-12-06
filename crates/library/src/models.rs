@@ -32,6 +32,10 @@ pub struct Sample {
     pub category_ids: Vec<String>,
     pub instrument: String,
     pub genre: String,
+    /// The pack's genre(s) when the owner or the server's lookup set one; then it
+    /// is the sound's genre for filtering, ahead of words in the file name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pack_genre: String,
     pub kind: String,
     pub bpm: Option<f64>,
     pub key: Option<String>,
