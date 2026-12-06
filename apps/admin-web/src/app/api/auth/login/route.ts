@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { corePost } from "@/lib/server/core";
 import { env } from "@/lib/server/env";
+import { pkcePair } from "@/lib/server/pkce";
 import { writeFlow } from "@/lib/server/session";
 import { safeNext } from "@/lib/safe-next";
 
@@ -10,8 +10,7 @@ export const dynamic = "force-dynamic";
 /** Start Google sign-in through the Core API with PKCE held in a sealed cookie. */
 export async function GET(request: NextRequest) {
   const { publicUrl, callbackUrl } = env();
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const { verifier, challenge } = pkcePair();
   const next = safeNext(request.nextUrl.searchParams.get("next"));
   try {
     const { status, data } = await corePost<{ url?: string }>("/v1/auth/google/start", { redirect_uri: callbackUrl, challenge }, request);

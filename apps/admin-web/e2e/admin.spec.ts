@@ -1,6 +1,10 @@
-import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import { seal } from "../src/lib/server/seal";
+import { seal, unseal } from "../src/lib/server/seal";
 import { CORE_URL, CUSTOMERS, OWNER, SESSION_SECRET, SIGNING_KEY_HEX, SUPPORT, VIEWER, WEB_URL } from "./env";
 
 /** An access token exactly as the Core issues it (HS256, 2 h so no refresh is needed). */
@@ -26,6 +30,27 @@ function collectErrors(page: Page) {
   page.on("pageerror", (e) => errors.push(e.message));
   return errors;
 }
+
+test("Google sign-in completes through the real Core exchange", async ({ page, context, request }) => {
+  // 1. Start sign-in: the BFF asks the Core for the Google URL and keeps PKCE in a sealed cookie.
+  const start = await request.get("/api/auth/login?next=%2Fusers", { maxRedirects: 0 });
+  expect(start.status()).toBe(303);
+  expect(start.headers().location).toMatch(/^https:\/\/accounts\.google\.com\//);
+  const flowCookie = start.headersArray().find((h) => h.name.toLowerCase() === "set-cookie" && h.value.startsWith("r9a_flow="))!.value.split(";")[0]!.slice("r9a_flow=".length);
+  const flow = unseal<{ verifier: string }>(SESSION_SECRET, flowCookie, "flow")!;
+  // 2. Play Google + the Core callback: the Core hands back a one-time ticket bound to our challenge.
+  const ticket = randomBytes(32).toString("hex");
+  const challenge = createHash("sha256").update(flow.verifier).digest("base64url");
+  const db = readFileSync(join(tmpdir(), "r9-admin-e2e-db-path"), "utf8");
+  execFileSync("sqlite3", [db], {
+    input: `INSERT INTO login_tickets(ticket_hash,desktop_challenge,user_id,expires_at,client_kind) VALUES('${createHash("sha256").update(ticket).digest("hex")}','${challenge}','${OWNER.id}',${Math.floor(Date.now() / 1000) + 60},'admin-web');`,
+  });
+  // 3. Return to the BFF callback: it must redeem the ticket with the Core and open a session.
+  await context.addCookies([{ name: "r9a_flow", value: flowCookie, url: WEB_URL, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(`/api/auth/callback?code=${ticket}`);
+  await expect(page).toHaveURL(/\/users$/);
+  await expect(page.locator("main h1")).toBeVisible();
+});
 
 test("signed-out visitors land on the sign-in page", async ({ page }) => {
   await page.goto("/users?q=x");
