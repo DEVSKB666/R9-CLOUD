@@ -309,3 +309,30 @@ fn committed_postgres_schema_matches_the_generator() {
         assert!(!upper.contains(forbidden), "{forbidden} in admin schema");
     }
 }
+
+#[tokio::test]
+async fn pack_covers_can_be_found_or_imported_only_safely() {
+    const PACK: &str = "00000000-0000-4000-8000-000000000004";
+    let (_dir, s) = setup().await;
+    let cover = "/v1/admin/cover-search/jobs";
+    // Viewers cannot search or import.
+    for action in ["find", "import"] {
+        let body = json!({"action": action, "packId": PACK, "imageUrl": "https://img.example.com/a.jpg"});
+        assert_eq!(call(&s, "POST", cover, DAVE, body).await.0, StatusCode::FORBIDDEN, "{action}");
+    }
+    // Without a Serper key, a search says so instead of returning nothing.
+    let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "find", "packId": PACK})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "CONFIG_REQUIRED");
+    assert_eq!(call(&s, "POST", cover, CAROL, json!({"action": "find", "packId": "no-such-pack"})).await.0, StatusCode::NOT_FOUND);
+    // A pasted link may never reach a private network, and the pack must exist.
+    for url in ["https://127.0.0.1/a.png", "https://10.1.2.3/a.png", "http://localhost/a.png", "file:///etc/passwd", "https://169.254.169.254/latest"] {
+        let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "import", "packId": PACK, "imageUrl": url})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
+    }
+    let body = json!({"action": "import", "packId": "no-such-pack", "imageUrl": "https://img.example.com/a.jpg"});
+    assert_eq!(call(&s, "POST", cover, CAROL, body).await.0, StatusCode::NOT_FOUND);
+    // Picking a search result still requires one we returned.
+    let (status, body) = call(&s, "POST", cover, CAROL, json!({"action": "select", "packId": PACK, "imageUrl": "https://img.example.com/a.jpg"})).await;
+    assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Unknown cover candidate")));
+}

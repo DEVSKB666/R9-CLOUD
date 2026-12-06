@@ -1,9 +1,8 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { MoreHorizontal, Plus, RefreshCw, Search } from "lucide-react";
 import { Suspense, useState } from "react";
-import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
 import { DataTable, type Column } from "@/components/data-table";
 import { Empty, PageHeader, QueryError, Stat, StatRow } from "@/components/page";
@@ -15,10 +14,11 @@ import { Dialog, DialogContent, Drawer, Menu, MenuContent, MenuItem, MenuSeparat
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import { api } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
-import { errorMessage, useAction } from "@/lib/mutate";
+import { useAction } from "@/lib/mutate";
 import { can } from "@/lib/perms";
 import { keys } from "@/lib/realtime/handlers";
 import { useMe } from "@/providers/app-providers";
+import { CoverEditor } from "@/features/covers/cover-editor";
 
 interface Pack {
   id: string;
@@ -56,20 +56,12 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   const write = can(me, "catalog.write");
   const [shown, setShown] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", genre: "", tags: "" });
-  const [candidates, setCandidates] = useState<{ url: string; title: string; source: string }[] | null>(null);
   if (pack && shown !== pack.id) {
     setShown(pack.id);
     setDraft({ name: pack.title, genre: pack.genre, tags: pack.tags.join(", ") });
-    setCandidates(null);
   }
   const save = useAction((patch: Record<string, unknown>) => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { patch } }), { success: "บันทึกแพ็กแล้ว", invalidate: [keys.packs, keys.library] });
   const resetName = useAction(() => api(`v1/admin/packs/${pack?.id}/metadata`, { method: "PATCH", body: { resetFields: ["name"] } }), { success: "ใช้ชื่อจาก Drive แล้ว", invalidate: [keys.packs] });
-  const find = useMutation({
-    mutationFn: () => api<{ candidates: { url: string; title: string; source: string }[] }>("v1/admin/cover-search/jobs", { method: "POST", body: { action: "candidates", packId: pack?.id } }),
-    onSuccess: (r) => setCandidates(r.candidates),
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-  const select = useAction((imageUrl: string) => api("v1/admin/cover-search/jobs", { method: "POST", body: { action: "select", packId: pack?.id, imageUrl } }), { success: "ตั้งปกแล้ว", invalidate: [keys.packs] });
   const clear = useAction(() => api(`v1/admin/packs/${pack?.id}/cover`, { method: "PUT", body: { coverAssetId: null } }), { success: "ล้างปกที่เลือกเองแล้ว", invalidate: [keys.packs] });
   if (!pack) return null;
 
@@ -116,36 +108,13 @@ function PackDrawer({ pack, onClose }: { pack: Pack | null; onClose: () => void 
           <h3 className="text-[13px] font-semibold">ปก</h3>
           <div className="flex items-center gap-3">
             <Cover id={pack.coverAssetId} title={pack.title} size={96} />
-            {write ? (
-              <div className="flex flex-col gap-2">
-                <Button size="sm" onClick={() => find.mutate()} loading={find.isPending}>
-                  <Search /> ค้นหาปกจากเว็บ
-                </Button>
-                {pack.coverAssetId ? (
-                  <Button size="sm" variant="ghost" onClick={() => clear.mutate(undefined)}>
-                    กลับไปใช้ปกอัตโนมัติ
-                  </Button>
-                ) : null}
-              </div>
+            {write && pack.coverAssetId ? (
+              <Button size="sm" variant="ghost" onClick={() => clear.mutate(undefined)}>
+                กลับไปใช้ปกอัตโนมัติ
+              </Button>
             ) : null}
           </div>
-          {candidates ? (
-            candidates.length === 0 ? (
-              <p className="text-[13px] text-muted">ไม่พบรูปที่เข้ากับชื่อแพ็กนี้</p>
-            ) : (
-              <ul className="grid grid-cols-3 gap-2">
-                {candidates.map((c) => (
-                  <li key={c.url}>
-                    <button type="button" onClick={() => select.mutate(c.url)} disabled={select.isPending} className="group grid w-full gap-1 text-left" title={c.title}>
-                      {/* Candidates are remote search results; CSP blocks third-party images, so show source text only. */}
-                      <span className="grid aspect-square place-items-center rounded-[6px] border border-border bg-surface-2 p-2 text-center text-[12px] text-muted group-hover:border-primary">{c.source}</span>
-                      <span className="truncate text-[12px]">{c.title}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )
-          ) : null}
+          {write ? <CoverEditor key={pack.id} packId={pack.id} title={pack.title} /> : null}
         </section>
       </div>
     </Drawer>
@@ -267,6 +236,7 @@ const COVER_STATE: Record<string, string> = { missing: "ไม่มีปก", 
 function CoversTab() {
   const me = useMe();
   const [key, setKey] = useState("");
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const q = useQuery({ queryKey: [...keys.packs, "covers"], queryFn: () => api<CoverStatus>("v1/admin/cover-search") });
   const job = useAction((body: { action: string; packId?: string }) => api("v1/admin/cover-search/jobs", { method: "POST", body }), { success: "ส่งงานแล้ว", invalidate: [keys.packs] });
   const saveKey = useAction((apiKey: string) => api("v1/admin/cover-search", { method: "POST", body: { apiKey } }), { success: "บันทึก API key แล้ว", invalidate: [keys.packs] });
@@ -335,9 +305,9 @@ function CoversTab() {
                   {p.error ? <span className="text-muted"> · {p.error}</span> : null}
                 </span>
                 <Badge tone={p.state === "failed" ? "destructive" : "neutral"}>{COVER_STATE[p.state] ?? p.state}</Badge>
-                {write && p.state !== "searching" ? (
-                  <Button size="sm" variant="ghost" onClick={() => job.mutate({ action: "retry", packId: p.id })}>
-                    ลองใหม่
+                {write ? (
+                  <Button size="sm" onClick={() => setEditing({ id: p.id, title: p.title })}>
+                    ตั้งปก
                   </Button>
                 ) : null}
               </li>
@@ -345,6 +315,13 @@ function CoversTab() {
           </ul>
         )}
       </Panel>
+      <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
+        {editing ? (
+          <DialogContent title={`ปกของ ${editing.title}`} wide>
+            <CoverEditor key={editing.id} packId={editing.id} title={editing.title} />
+          </DialogContent>
+        ) : null}
+      </Dialog>
     </div>
   );
 }
