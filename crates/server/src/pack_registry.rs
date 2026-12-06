@@ -101,7 +101,7 @@ pub async fn pack_titles(
             }
         }
         q.push(")");
-        for r in q.build().fetch_all(&s.db).await? {
+        for r in crate::catalog_ingest::fetch_batch(&mut q, &s.db).await? {
             let title = r.get::<Option<String>, _>("import_name")
                 .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
                 .unwrap_or_else(|| r.get::<String, _>("title"));
