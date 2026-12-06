@@ -79,6 +79,7 @@ export function useWorkspace() {
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [notifications, setNotifications] = useState<Notification[]>([]),
+    [catalogRevision, setCatalogRevision] = useState(0),
     [syncing, setSyncing] = useState(false),
     [connection, setConnection] = useState<CatalogConnection | "local">(
       "local",
@@ -184,6 +185,8 @@ export function useWorkspace() {
   const refreshAll = useCallback(async () => {
     await Promise.all([refresh(), refreshStats()]);
   }, [refresh, refreshStats]);
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -215,7 +218,10 @@ export function useWorkspace() {
       if (disposed) return;
       if (refreshing) { dirty = true; return; }
       refreshing = true;
-      try { await refreshAll(); } finally {
+      try {
+        await refreshAllRef.current();
+        if (!disposed) setCatalogRevision((revision) => revision + 1);
+      } finally {
         refreshing = false;
         if (dirty && !disposed) { dirty = false; refreshTimer = setTimeout(() => void flush(), 300); }
       }
@@ -263,7 +269,7 @@ export function useWorkspace() {
       void c.then((f) => f());
       void d.then((f) => f());
     };
-  }, [refreshAll, loadNotifications, notify, refreshSession]);
+  }, [loadNotifications, notify, refreshSession]);
   const play = useCallback(
     async (sample: Sample) => {
       const playId = ++playRequest.current;
@@ -385,6 +391,7 @@ export function useWorkspace() {
     busy,
     error,
     notifications,
+    catalogRevision,
     syncing,
     connection,
     notify,
