@@ -224,6 +224,19 @@ fn unclassified_sounds_are_listed() {
 }
 
 #[test]
+fn cloud_genres_from_older_catalog_rows_win_over_filename_guesses() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &[("Hip Hop Kick", "Drums", "Test Pack", "", "One-shot")]);
+    lib.connect().unwrap().execute(
+        "UPDATE samples SET payload=json_set(payload,'$.genre','Melodic Bass') WHERE id='s0'",
+        [],
+    ).unwrap();
+    let filter = SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
+    assert_eq!(lib.search(&filter).unwrap().total, 1);
+}
+
+#[test]
 fn search_ignores_standalone_punctuation_and_excludes_hidden_rows_from_the_total() {
     let temp = TempDir::new().unwrap();
     let lib = library(&temp);
