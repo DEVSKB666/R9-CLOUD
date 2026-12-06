@@ -37,7 +37,7 @@ it("keeps sign-in available for retry when Supabase restricts the project", asyn
 it("hides Owner navigation and connection controls for customer accounts", async () => {
   render(<App/>);
   await screen.findByRole("button", { name: t("Account") });
-  expect(screen.queryByRole("button", { name: t("Owner console") })).toBeNull();
+  expect(screen.queryByRole("button", { name: t("Admin Web") })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: t("Settings") }));
   await screen.findByRole("button", { name: t("Appearance") });
   expect(screen.queryByRole("button", { name: t("Connections") })).toBeNull();

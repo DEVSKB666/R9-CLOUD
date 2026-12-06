@@ -1,0 +1,8 @@
+node_modules
+.next
+.env*
+playwright-report
+test-results
+*.tsbuildinfo
+Dockerfile
+.dockerignore

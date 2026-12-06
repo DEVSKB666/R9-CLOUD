@@ -98,7 +98,6 @@
   "Collections": "คอลเลกชัน",
   "COLLECTIONS": "คอลเลกชัน",
   "Cloud library": "คลังคลาวด์",
-  "Owner console": "ผู้ดูแลระบบ",
   "Main navigation": "เมนูหลัก",
   "YOUR WORKSPACE": "พื้นที่ทำงาน",
   "CREATE": "สร้างสรรค์",
@@ -907,14 +906,11 @@
   "move": "เลื่อน",
   "open / play": "เปิด / เล่น",
   "close": "ปิด",
-  "Retry failed conversions": "ลองแปลงไฟล์ที่ล้มเหลวใหม่",
-  "Failed conversions were queued again.": "ส่งไฟล์ที่แปลงไม่สำเร็จเข้าคิวใหม่แล้ว",
   "Artists": "ศิลปิน",
   "Artists & collections": "ศิลปินและคอลเลกชัน",
   "Signature sounds, curated by style.": "เสียงเอกลักษณ์ คัดสรรตามสไตล์",
   "Artists are not available right now": "ยังโหลดหน้าศิลปินไม่ได้ในตอนนี้",
   "No artist pages yet": "ยังไม่มีหน้าศิลปิน",
-  "The owner can create artist pages and style collections in the Owner console.": "ผู้ดูแลสร้างหน้าศิลปินและคอลเลกชันตามสไตล์ได้ในหน้าผู้ดูแลระบบ",
   "Artist": "ศิลปิน",
   "Sound collection": "คอลเลกชันเสียง",
   "All artists": "ศิลปินทั้งหมด",
@@ -1306,5 +1302,8 @@
   "Add an instrument channel for the chords (any plugin), then try again": "โปรเจคนี้ยังไม่มีเครื่องดนตรีให้ใส่คอร์ด เพิ่มปลั๊กอินเครื่องดนตรีสักตัวใน Channel Rack (เช่น FLEX) แล้วกดใส่ลง FL อีกครั้ง",
   "And": "และอีก",
   "more packs": "แพ็ก",
-  "New pack arrived": "แพ็กใหม่มาแล้ว"
+  "New pack arrived": "แพ็กใหม่มาแล้ว",
+  "The owner can create artist pages and style collections in the Admin Web.": "ผู้ดูแลสร้างหน้าศิลปินและคอลเลกชันตามสไตล์ได้ใน Admin Web",
+  "Open Admin Web": "เปิด Admin Web",
+  "Admin Web": "Admin Web"
 }

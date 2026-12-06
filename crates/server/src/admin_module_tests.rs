@@ -1,0 +1,311 @@
+//! Admin Web module endpoints (Phase 3): jobs, accounts, library health,
+//! settings, notifications, analytics, backups, plugins. Real rows only.
+use super::*;
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const OWNER: &str = "00000000-0000-4000-8000-000000000001";
+const ALICE: &str = "00000000-0000-4000-8000-000000000002"; // administrator
+const BOB: &str = "00000000-0000-4000-8000-000000000003"; // support
+const CAROL: &str = "00000000-0000-4000-8000-0000000000c0"; // content manager
+const DAVE: &str = "00000000-0000-4000-8000-0000000000d0"; // viewer
+const CUSTOMER: &str = "00000000-0000-4000-8000-0000000000e0";
+
+fn token(user: &str) -> String {
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key".into());
+    jsonwebtoken::encode(
+        &header,
+        &json!({"sub":user,"exp":chrono::Utc::now().timestamp()+3600,"iss":"https://test-only.supabase.co/auth/v1","aud":"authenticated","role":"authenticated","email":"test@example.invalid","amr":"pwd"}),
+        &EncodingKey::from_rsa_pem(include_bytes!("../tests/fixtures/test-only-rsa.pem")).unwrap(),
+    )
+    .unwrap()
+}
+
+async fn raw(s: &AppState, method: &str, path: &str, user: &str, body: Value, extra: &[(&str, &str)]) -> (StatusCode, Vec<u8>) {
+    let mut builder = Request::builder().method(method).uri(path).header("content-type", "application/json").header("authorization", format!("Bearer {}", token(user)));
+    for (k, v) in extra {
+        builder = builder.header(*k, *v);
+    }
+    let response = router(s.clone())
+        .oneshot(builder.body(if body.is_null() { Body::empty() } else { Body::from(body.to_string()) }).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+async fn call(s: &AppState, method: &str, path: &str, user: &str, body: Value) -> (StatusCode, Value) {
+    let (status, bytes) = raw(s, method, path, user, body, &[]).await;
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn setup() -> (tempfile::TempDir, AppState) {
+    let (dir, s) = crate::security_tests::setup().await;
+    for (id, email) in [(CAROL, "carol@example.invalid"), (DAVE, "dave@example.invalid"), (CUSTOMER, "customer@example.invalid")] {
+        sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'active',0)").bind(id).bind(email).execute(&s.db).await.unwrap();
+        sqlx::query("INSERT INTO wallets VALUES($1,0)").bind(id).execute(&s.db).await.unwrap();
+    }
+    for (id, role) in [(ALICE, "administrator"), (BOB, "support"), (CAROL, "content_manager"), (DAVE, "viewer")] {
+        sqlx::query("UPDATE users SET status='active' WHERE id=$1").bind(id).execute(&s.db).await.unwrap();
+        sqlx::query("INSERT INTO admin_members(user_id,role,created_by,created_at,updated_at) VALUES($1,$2,$3,0,0)")
+            .bind(id).bind(role).bind(OWNER).execute(&s.db).await.unwrap();
+    }
+    (dir, s)
+}
+
+async fn audit_actions(s: &AppState, prefix: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE $1 ORDER BY created_at")
+        .bind(format!("{prefix}%"))
+        .fetch_all(&s.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn job_retry_and_cancel_are_idempotent_and_audited() {
+    let (_dir, s) = setup().await;
+    sqlx::query("INSERT INTO source_jobs(id,kind,payload,state,attempts,next_attempt,error) VALUES('derive-v1:a:v1','derive-v1','a','failed',3,0,'boom'),('derive-v1:b:v1','derive-v1','b','queued',0,0,''),('derive-v1:c:v1','derive-v1','c','queued',0,0,'')")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO source_job_leases(job_id,owner,expires_at) VALUES('derive-v1:c:v1','w',$1)").bind(crate::routes::now() + 60_000).execute(&s.db).await.unwrap();
+
+    // Viewers read the queue but cannot act on it.
+    let (status, list) = call(&s, "GET", "/v1/admin/jobs?kind=derive-v1", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["jobs"].as_array().unwrap().len(), 3);
+    assert_eq!(list["jobs"][2]["state"], "running");
+    let (_, failed) = call(&s, "GET", "/v1/admin/jobs?state=failed", DAVE, Value::Null).await;
+    assert_eq!(failed["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:a:v1/retry", DAVE, Value::Null).await.0, StatusCode::FORBIDDEN);
+
+    // Retry twice: one change, one audit row.
+    let key = [("idempotency-key", "retry-1")];
+    let (status, first) = raw(&s, "POST", "/v1/admin/jobs/derive-v1:a:v1/retry", CAROL, Value::Null, &key).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&first).unwrap()["changed"], true);
+    let (_, second) = call(&s, "POST", "/v1/admin/jobs/derive-v1:a:v1/retry", CAROL, Value::Null).await;
+    assert_eq!(second["changed"], false);
+    assert_eq!(audit_actions(&s, "job.retry").await.len(), 1);
+
+    // Cancel queued; a running job refuses.
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:b:v1/cancel", CAROL, Value::Null).await.1["changed"], true);
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:b:v1/cancel", CAROL, Value::Null).await.1["changed"], false);
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:c:v1/cancel", CAROL, Value::Null).await.0, StatusCode::CONFLICT);
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:z:v1/cancel", CAROL, Value::Null).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/derive-v1:a:v1/explode", CAROL, Value::Null).await.0, StatusCode::BAD_REQUEST);
+
+    let (_, stats) = call(&s, "GET", "/v1/admin/jobs/stats", DAVE, Value::Null).await;
+    assert_eq!(stats["running"], 1);
+    assert_eq!(stats["kinds"][0]["states"]["cancelled"], 1);
+
+    // Bulk needs a reason and is audited once.
+    assert_eq!(call(&s, "POST", "/v1/admin/jobs/bulk", CAROL, json!({"kind":"derive-v1","action":"retry-failed","reason":"x"})).await.0, StatusCode::BAD_REQUEST);
+    let (_, bulk) = call(&s, "POST", "/v1/admin/jobs/bulk", CAROL, json!({"kind":"derive-v1","action":"cancel-queued","reason":"Clearing the queue for a test"})).await;
+    assert_eq!(bulk["jobs"], 1, "only the queued, unleased job: {bulk}");
+}
+
+#[tokio::test]
+async fn accounts_search_and_bulk_actions_skip_staff() {
+    let (_dir, s) = setup().await;
+    let (status, all) = call(&s, "GET", "/v1/admin/accounts?q=customer", BOB, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(all["total"], 1);
+    assert_eq!(all["accounts"][0]["id"], CUSTOMER);
+    assert_eq!(all["accounts"][0]["staffRole"], Value::Null);
+    let (_, staff) = call(&s, "GET", "/v1/admin/accounts?staff=true&sort=email", BOB, Value::Null).await;
+    let roles: Vec<_> = staff["accounts"].as_array().unwrap().iter().map(|a| a["staffRole"].as_str().unwrap().to_owned()).collect();
+    assert!(roles.contains(&"owner".to_owned()) && roles.contains(&"viewer".to_owned()), "{roles:?}");
+    // Viewers have no users.read.
+    assert_eq!(call(&s, "GET", "/v1/admin/accounts", DAVE, Value::Null).await.0, StatusCode::FORBIDDEN);
+
+    let (_, detail) = call(&s, "GET", &format!("/v1/admin/accounts/{CUSTOMER}"), BOB, Value::Null).await;
+    assert_eq!(detail["account"]["email"], "customer@example.invalid");
+    assert!(detail["sessions"].as_array().unwrap().is_empty());
+
+    let (status, bulk) = call(&s, "POST", "/v1/admin/accounts/bulk", BOB, json!({"ids":[CUSTOMER, DAVE, OWNER],"action":"suspend","reason":"Bulk suspension test"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bulk["changed"], json!([CUSTOMER]));
+    assert_eq!(bulk["skipped"], json!([DAVE, OWNER]));
+    let status: String = sqlx::query_scalar("SELECT status FROM users WHERE id=$1").bind(CUSTOMER).fetch_one(&s.db).await.unwrap();
+    assert_eq!(status, "suspended");
+    assert_eq!(audit_actions(&s, "account.status").await.len(), 1);
+}
+
+#[tokio::test]
+async fn library_issues_report_real_duplicates_and_failures() {
+    let (_dir, s) = setup().await;
+    let (_, empty) = call(&s, "GET", "/v1/admin/library/issues", DAVE, Value::Null).await;
+    let base_dupes = empty["duplicateGroups"].as_i64().unwrap();
+    let sha = "ab".repeat(32);
+    for id in ["00000000-0000-4000-8000-00000000aa01", "00000000-0000-4000-8000-00000000aa02"] {
+        sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES($1,'00000000-0000-4000-8000-000000000004','Kick','kick.wav',10,'published',$2,0)")
+            .bind(id).bind(&sha).execute(&s.db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO source_jobs(id,kind,payload,state,attempts,next_attempt,error) VALUES('waveform-v3:x','waveform-v3','x','failed',5,0,'decode')").execute(&s.db).await.unwrap();
+    let (_, summary) = call(&s, "GET", "/v1/admin/library/issues", DAVE, Value::Null).await;
+    assert_eq!(summary["duplicateGroups"].as_i64().unwrap(), base_dupes + 1);
+    assert_eq!(summary["failedProcessing"], 1);
+    let (_, dupes) = call(&s, "GET", "/v1/admin/library/issues?type=duplicate", DAVE, Value::Null).await;
+    let group = dupes["items"].as_array().unwrap().iter().find(|g| g["sha256"] == sha.as_str()).unwrap();
+    assert_eq!(group["samples"].as_array().unwrap().len(), 2);
+    assert_eq!(call(&s, "GET", "/v1/admin/library/issues?type=nope", DAVE, Value::Null).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn settings_are_validated_permissioned_and_audited() {
+    let (_dir, s) = setup().await;
+    let (_, all) = call(&s, "GET", "/v1/admin/settings", DAVE, Value::Null).await;
+    assert_eq!(all["settings"]["maintenance"]["enabled"], false);
+    assert_eq!(all["settings"]["flags"]["plugins"], false);
+    let text = all.to_string();
+    for secret in ["SESSION_SIGNING_KEY", "secret", "DATABASE_URL", "access_key"] {
+        assert!(!text.contains(secret), "settings leak {secret}");
+    }
+    let maintenance = json!({"value":{"enabled":true,"message":"Upgrading storage"},"reason":"Planned maintenance window"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/maintenance", CAROL, maintenance.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/maintenance", ALICE, json!({"value":{"enabled":"yes"},"reason":"Planned maintenance window"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/maintenance", ALICE, json!({"value":{"databaseUrl":"x"},"reason":"Planned maintenance window"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/secrets", ALICE, json!({"value":{},"reason":"Planned maintenance window"})).await.0, StatusCode::NOT_FOUND);
+    let (status, saved) = call(&s, "PUT", "/v1/admin/settings/maintenance", ALICE, maintenance).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["value"]["enabled"], true);
+    // The monitor reads the same key.
+    let (_, system) = call(&s, "GET", "/v1/admin/system", DAVE, Value::Null).await;
+    assert_eq!(system["maintenance"], true, "{system}");
+    assert_eq!(system["status"], "maintenance");
+    // Featured packs are a catalog decision: content managers may, support may not.
+    let featured = json!({"value":{"ids":["00000000-0000-4000-8000-000000000004"]},"reason":"Featuring the launch pack"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/packs.featured", BOB, featured.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/packs.featured", CAROL, featured).await.0, StatusCode::OK);
+    assert_eq!(audit_actions(&s, "settings.").await, vec!["settings.maintenance"]);
+    assert_eq!(audit_actions(&s, "packs.featured").await.len(), 1);
+}
+
+#[tokio::test]
+async fn notifications_dedupe_filter_by_permission_and_track_reads() {
+    let (_dir, s) = setup().await;
+    assert!(crate::admin_modules::raise(&s, "job.failed", "warning", "3 derive jobs failed", "", ("job_kind", "derive-v1"), crate::rbac::Perm::Read, "job.failed:derive-v1").await.unwrap());
+    assert!(!crate::admin_modules::raise(&s, "job.failed", "warning", "again", "", ("job_kind", "derive-v1"), crate::rbac::Perm::Read, "job.failed:derive-v1").await.unwrap());
+    crate::admin_modules::raise(&s, "security", "critical", "Owner only", "", ("x", "y"), crate::rbac::Perm::BackupsRestore, "").await.unwrap();
+    let (_, viewer) = call(&s, "GET", "/v1/admin/notifications", DAVE, Value::Null).await;
+    assert_eq!(viewer["unread"], 1);
+    assert_eq!(viewer["notifications"][0]["title"], "3 derive jobs failed");
+    let (_, owner) = call(&s, "GET", "/v1/admin/notifications", OWNER, Value::Null).await;
+    assert_eq!(owner["unread"], 2);
+    let id = viewer["notifications"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&s, "POST", "/v1/admin/notifications/read", DAVE, json!({"ids":[id]})).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "GET", "/v1/admin/notifications", DAVE, Value::Null).await.1["unread"], 0);
+    assert_eq!(call(&s, "GET", "/v1/admin/notifications", OWNER, Value::Null).await.1["unread"], 2, "reads are per staff member");
+    // Creating one is an event on the stream.
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_events WHERE type='notification.created'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(n, 2);
+    // Announcements need notifications.manage.
+    let note = json!({"kind":"maintenance","severity":"info","title":"Maintenance tonight","body":"22:00–23:00"});
+    assert_eq!(call(&s, "POST", "/v1/admin/notifications", CAROL, note.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "POST", "/v1/admin/notifications", ALICE, note).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn analytics_counts_only_recorded_usage() {
+    let (_dir, s) = setup().await;
+    let day = 86_400_000i64;
+    let to = (crate::routes::now() / day + 1) * day;
+    let from = to - 3 * day;
+    let path = format!("/v1/admin/analytics?from={from}&to={to}");
+    let (status, empty) = call(&s, "GET", &path, DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["series"].as_array().unwrap().len(), 3);
+    assert_eq!(empty["dataSince"], Value::Null, "no invented history");
+    let at = to - day + 1000;
+    for (id, user, kind) in [("e1", CUSTOMER, "stream"), ("e2", CUSTOMER, "stream"), ("e3", CUSTOMER, "download"), ("e4", DAVE, "login")] {
+        sqlx::query("INSERT INTO usage_events(id,user_id,kind,platform,country,created_at) VALUES($1,$2,$3,'macos','TH',$4)")
+            .bind(id).bind(user).bind(kind).bind(at).execute(&s.db).await.unwrap();
+    }
+    let (_, data) = call(&s, "GET", &path, DAVE, Value::Null).await;
+    let last = &data["series"][2];
+    assert_eq!(last["streams"], 2);
+    assert_eq!(last["downloads"], 1);
+    assert_eq!(last["logins"], 1);
+    assert_eq!(last["activeUsers"], 2);
+    assert_eq!(data["platforms"][0], json!({"key":"macos","users":2}));
+    assert_eq!(data["countries"][0]["key"], "TH");
+    // CSV export; support has no analytics.read.
+    let (status, csv) = raw(&s, "GET", &format!("/v1/admin/analytics/export.csv?from={from}&to={to}"), DAVE, Value::Null, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let csv = String::from_utf8(csv).unwrap();
+    assert!(csv.starts_with("date,active_users,streams") && csv.lines().count() == 4, "{csv}");
+    assert_eq!(call(&s, "GET", &path, BOB, Value::Null).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "GET", &format!("/v1/admin/analytics?from={to}&to={from}"), DAVE, Value::Null).await.0, StatusCode::BAD_REQUEST);
+    // Usage capture from headers.
+    assert_eq!(crate::admin_modules::platform_of("Mozilla/5.0 (Windows NT 10.0)"), "windows");
+}
+
+#[tokio::test]
+async fn backups_never_report_healthy_without_runs_and_restore_is_only_requested() {
+    let (_dir, s) = setup().await;
+    let (_, none) = call(&s, "GET", "/v1/admin/backups", DAVE, Value::Null).await;
+    assert_eq!(none["status"], "unknown");
+    let now = crate::routes::now();
+    sqlx::query("INSERT INTO backup_runs(id,started_at,finished_at,ok,size_bytes,snapshot_id,error,host) VALUES('b1',$1,$1,1,100,'abc123','','vps')").bind(now - 1000).execute(&s.db).await.unwrap();
+    assert_eq!(call(&s, "GET", "/v1/admin/backups", DAVE, Value::Null).await.1["status"], "ok");
+    sqlx::query("INSERT INTO backup_runs(id,started_at,finished_at,ok,size_bytes,snapshot_id,error,host) VALUES('b2',$1,$1,0,0,'','Backup failed during upload (exit 1)','vps')").bind(now).execute(&s.db).await.unwrap();
+    assert_eq!(call(&s, "GET", "/v1/admin/backups", DAVE, Value::Null).await.1["status"], "failed");
+    let request = json!({"snapshotId":"abc123","reason":"Restoring after a test incident"});
+    // Administrators lack backups.restore; the Owner needs MFA.
+    assert_eq!(call(&s, "POST", "/v1/admin/backups/restore-request", ALICE, request.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "POST", "/v1/admin/backups/restore-request", OWNER, request).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn plugin_catalog_is_hidden_until_flagged_on() {
+    let (_dir, s) = setup().await;
+    let plugin = "00000000-0000-4000-8000-0000000000f1";
+    assert_eq!(call(&s, "GET", "/v1/admin/plugins", DAVE, Value::Null).await.0, StatusCode::NOT_FOUND);
+    call(&s, "PUT", "/v1/admin/settings/flags", ALICE, json!({"value":{"plugins":true},"reason":"Opening the plugin catalog"})).await;
+    let save = json!({"name":"R9 Comp","vendor":"R9","status":"draft","reason":"Adding the first plugin"});
+    assert_eq!(call(&s, "PUT", &format!("/v1/admin/plugins/{plugin}"), CAROL, save).await.0, StatusCode::OK);
+    let build = json!({"version":"1.0.0","format":"au","os":"windows","arch":"x64","reason":"First plugin build"});
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/plugins/{plugin}/versions"), CAROL, build).await.0, StatusCode::BAD_REQUEST, "AU is macOS only");
+    let build = json!({"version":"1.0.0","format":"vst3","os":"windows","arch":"x64","reason":"First plugin build"});
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/plugins/{plugin}/versions"), CAROL, build.clone()).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/plugins/{plugin}/versions"), CAROL, build).await.0, StatusCode::CONFLICT);
+    let (_, list) = call(&s, "GET", "/v1/admin/plugins", DAVE, Value::Null).await;
+    assert_eq!(list["plugins"][0]["versions"][0]["format"], "vst3");
+    assert_eq!(list["host"]["available"], false);
+    // Billing stays hidden while ENABLE_BILLING is off.
+    assert_eq!(call(&s, "GET", "/v1/admin/subscriptions", OWNER, Value::Null).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn overview_and_storage_report_real_counts() {
+    let (_dir, s) = setup().await;
+    let (status, overview) = call(&s, "GET", "/v1/admin/overview", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(overview["users"]["total"].as_i64().unwrap() >= 5);
+    assert_eq!(overview["usage"]["dataSince"], Value::Null);
+    let (status, storage) = call(&s, "GET", "/v1/admin/storage", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(storage["quotaBytes"], Value::Null, "no invented capacity");
+    assert_eq!(storage["cdnHealth"]["status"], "unknown");
+    assert_eq!(storage["providers"].as_array().unwrap().len(), 4);
+    assert!(!storage.to_string().to_lowercase().contains("secret"));
+}
+
+#[test]
+fn committed_postgres_schema_matches_the_generator() {
+    let committed = include_str!("../../../deploy/admin-postgres.sql");
+    let generated = crate::admin_postgres_sql();
+    assert_eq!(committed, generated, "Regenerate with: cargo run -p samplevault-server -- --admin-postgres-sql > deploy/admin-postgres.sql");
+    // Additive only: nothing that drops or rewrites existing data. (DROP TRIGGER IF EXISTS
+    // only replaces the audit triggers this schema itself owns.)
+    let upper = generated.to_uppercase();
+    for forbidden in ["DROP TABLE", "DROP COLUMN", "TRUNCATE", "DELETE FROM", "ALTER COLUMN", "RENAME "] {
+        assert!(!upper.contains(forbidden), "{forbidden} in admin schema");
+    }
+}

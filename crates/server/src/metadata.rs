@@ -1,6 +1,5 @@
 //! Source metadata and Owner overrides have independent lifetimes.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -175,7 +174,7 @@ pub struct AssetQuery {
 }
 pub async fn assets(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Query(q): Query<AssetQuery>,
 ) -> ApiResult<Json<Value>> {
     if q.text.len() > 512 || !["", "sample", "preset"].contains(&q.kind.as_str()) {
@@ -343,7 +342,7 @@ async fn mutate(s: &AppState, owner: &str, ids: &[String], m: &Mutation) -> ApiR
 }
 pub async fn patch(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
     Json(m): Json<Mutation>,
 ) -> ApiResult<Json<Value>> {
@@ -353,7 +352,7 @@ pub async fn patch(
 }
 pub async fn bulk(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(m): Json<BulkMutation>,
 ) -> ApiResult<Json<Value>> {
     mutate(&s, &owner.sub, &m.ids, &m.mutation).await?;
@@ -362,7 +361,7 @@ pub async fn bulk(
 pub async fn categories(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(crate::taxonomy_admin::categories(&s,true).await?))
 }
-pub async fn admin_categories(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_categories(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     Ok(Json(crate::taxonomy_admin::categories(&s,false).await?))
 }
 
@@ -374,7 +373,7 @@ pub struct CategoryInput {
 }
 pub async fn create_category(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(input): Json<CategoryInput>,
 ) -> ApiResult<Json<Value>> {
     if !printable(&input.name, 80) {
@@ -428,7 +427,7 @@ pub(crate) async fn audit_tx(
 }
 pub async fn patch_pack(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
     Json(m): Json<Mutation>,
 ) -> ApiResult<Json<Value>> {

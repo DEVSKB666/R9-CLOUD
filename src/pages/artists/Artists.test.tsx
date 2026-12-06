@@ -38,8 +38,3 @@ it("lists collections and opens a page with signature sounds and Sound DNA", asy
   fireEvent.click(screen.getByRole("button", { name: "Future Bass" }));
   expect(searchFor).toHaveBeenCalledWith("Future Bass");
 });
-
-it("makes safe page addresses from names", async () => {
-  const { slugify } = await import("../admin/ArtistAdmin");
-  expect(slugify("Melodic Bass Vol. 2!")).toBe("melodic-bass-vol-2");
-});

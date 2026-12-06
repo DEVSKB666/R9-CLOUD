@@ -21,7 +21,7 @@ Full playback is an active-account capability, separate from license/DAW downloa
 ## Deployed infrastructure — 2026-11-13
 
 - Tunnel `samplevault-listen` (`198a14e8-8195-4ef2-8feb-97b1ae596629`) routes **cloud.r9clubradio.com → http://media:8788**. Public HTTPS health returns `full-listen-v2`.
-- Private `samplevault-media-cache` bucket created; Cloudflare Public Access observed **Disabled**. Dedicated Object Read & Write credential is scoped only to this bucket and source IPv4 `135.148.32.170`. Existing public bucket/token unchanged.
+- Private `samplevault-media-cache` bucket created; Cloudflare Public Access observed **Disabled**. Dedicated Object Read & Write credential is scoped only to this bucket and the VPS source IPv4. Existing public bucket/token unchanged.
 - R2 verified from VPS over IPv4: PUT, first/middle/end exact206, HEAD, unauthenticated access denied, disposable object DELETE. Separate R2_CACHE_ACCESS_KEY_ID/R2_CACHE_SECRET_ACCESS_KEY avoid changing derivative storage credentials.
 - API + media enabled and running image binary SHA256 **a8f95ccdcf62a6e7bb10a77023baef78ce03d36a23984a083ec8bde3e5502c33**. Both container hashes matched the compiled artifact. Media has a separate startup path that validates existing tables without schema migrations/import-job mutation. API batches PostgreSQL security DDL, distinguishes missing columns from connection failures and retries initialization.
 - Worker and unrelated 9router/Umami/Umami DB were not restarted. No ports80/443 or reverse proxy changes. API remains loopback58787; media loopback58788, reached publicly only through Tunnel.

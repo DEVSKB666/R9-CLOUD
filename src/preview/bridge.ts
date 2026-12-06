@@ -324,15 +324,6 @@ export async function previewCall(
   }
   if (command === "remote_request" && args.method === "GET") {
     const path = String(args.path);
-    if (path.startsWith("/v1/admin/sampledrive?")) return {
-      connected: false, total: 2,
-      roots: [{ id: "root_main", name: "R9CLUB-STORE", primary: true }],
-      packs: [
-        { id: 77682, title: "Wethesound Arabian Night WAV", size: "201.00 MB", url: "https://www.sampledrive.org/wethesound-arabian-night-wav/", download: "", direct: "", category: "Sample Packs" },
-        { id: 77680, title: "Studio Drums — Sample Pack", size: "420 MB", url: "https://www.sampledrive.org/", download: "", direct: "", category: "Sample Packs" },
-      ],
-      jobs: [{ id: "preview-sampledrive-job", postId: 77680, rootId: "root_main", title: "Studio Drums — Sample Pack", state: "running", phase: "upload", error: "", downloadedBytes: 420000000, totalBytes: 420000000, uploadedBytes: 160000000, completedFiles: 48, totalFiles: 120 }],
-    };
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};
     // UI preview only: sample "inspired" collections to showcase the artist pages.
     if (path.endsWith("/matching-packs")) {
@@ -354,31 +345,7 @@ export async function previewCall(
       const one = all.find((a) => path.endsWith(a.slug)) ?? all[0];
       return { ...one, dna: { instruments: { Synth: 42, Drums: 21, Vocals: 12, Bass: 9, FX: 6 }, characters: { bright: 20, tonal: 18, punchy: 9 }, kinds: { loop: 30 } } };
     }
-    if(path.startsWith("/v1/admin/drive/browse")) return {items:[{id:"root_main",name:"R9-CLOUD",folder:true,archive:false,rootId:"root_main",state:"imported",count:497,error:""}],nextPageToken:null};
-    if (path === "/v1/admin/pack-management") return {packs:[{id:"preview-pack",title:"Brighter Days Future Bass Sample Pack",genre:"Future Bass",state:"published",sounds:497,presets:0,tags:["bright"],sources:[]}]};
-    if (path.startsWith("/v1/admin/assets?") || path === "/v1/admin/assets") {
-      const query = new URLSearchParams(path.split("?")[1]);
-      const kind = query.get("kind");
-      const text = query.get("text") ?? "";
-      const offset = Number(query.get("offset") ?? 0);
-      const rows =
-        kind === "preset"
-          ? []
-          : sounds
-              .filter((s) =>
-                `${s.name} ${s.tags.join(" ")}`
-                  .toLowerCase()
-                  .includes(text.toLowerCase()),
-              )
-              .map((s) => ({
-                ...s,
-                assetKind: "sample",
-                categoryIds: [],
-                overriddenFields: [],
-              }));
-      return { assets: rows.slice(offset, offset + 100), total: rows.length };
-    }
-    if (path === "/v1/admin/categories" || path === "/v1/categories")
+    if (path === "/v1/categories")
       return {
         categories: [
           { id: "cat-drums", parentId: null, name: "Drums" },
@@ -386,76 +353,8 @@ export async function previewCall(
           { id: "cat-house", parentId: null, name: "Thai House" },
         ],
       };
-    if (path === "/v1/admin/drive/connection")
-      return { configured: false, connected: false, source: "none" };
-    if (path === "/v1/admin/archive-jobs")
-      return {
-        jobs: [
-          {
-            id: "preview-job",
-            name: "DJLOY — Producer Kit.zip",
-            state: "paused",
-            phase: "upload",
-            totalEntries: 248,
-            completedEntries: 112,
-            totalBytes: 2400000000,
-            uploadedBytes: 1100000000,
-            error: "",
-          },
-        ],
-      };
-    if (path.includes("/cover-candidates")) return { candidates: [] };
-    if (args.path === "/v1/admin/sources/progress") return {checkedAt:Date.now(),roots:[{id:"root_main",name:"R9CLUB-STORE",enabled:true,phase:"publishing",known:true,total:1424,discovered:1424,completed:1178,pending:246,errors:0,foldersDone:38,foldersDiscovered:38,unknownArchives:0,ignoredArchives:0,packs:[{id:"demo-a",name:"Warm Analog Library",kind:"folder",total:800,completed:800,known:true,errors:0},{id:"demo-b",name:"Drum Essentials.zip",kind:"zip",total:624,completed:378,known:true,errors:0}]}]};
-    if (args.path === "/v1/admin/sources")
-      return {
-        configured: false,
-        pollSeconds: 30,
-        roots: [
-          {
-            id: "root_main",
-            name: "R9CLUB-STORE",
-            primary: true,
-            enabled: true,
-            autoZip: true,
-            zipMode: "extract-drive",
-            initialized: true,
-            lastScan: Date.now() - 10000,
-            files: 1424,
-          },
-          {
-            id: "root_extra",
-            name: "Archive Sessions",
-            primary: false,
-            enabled: false,
-            autoZip: false,
-            initialized: true,
-            lastScan: Date.now() - 100000,
-            files: 768,
-          },
-        ],
-        jobs: [],
-        resources: [],
-      };
-    if (args.path === "/v1/admin/users")
-      return {
-        users: [
-          { id: "customer", email: "producer@example.com", status: "pending" },
-          { id: "approved", email: "studio@example.com", status: "active" },
-        ],
-      };
-    if (args.path === "/v1/admin/audit")
-      return {
-        events: [
-          {
-            id: "1",
-            action: "source.added",
-            reason: "Owner authorized workspace publication",
-            actorId: "owner-fixture",
-            createdAt: Date.now() - 3600000,
-          },
-        ],
-      };
   }
+  if (command === "open_admin_web") { window.open("https://admin.r9clubradio.com", "_blank", "noopener"); return null; }
   if (command === "cancel_sample_drag") return null;
   if (command.startsWith("stem")) return previewStems(command, args);
   return readonly();

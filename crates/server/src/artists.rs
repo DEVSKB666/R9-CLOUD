@@ -167,7 +167,7 @@ fn https_or_empty(url: &str) -> bool {
 }
 
 /// `GET /v1/admin/artists`: every page including drafts (owner).
-pub async fn admin_list(State(s): State<AppState>, _owner: crate::auth::Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_list(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT * FROM artists ORDER BY sort_order,name LIMIT 500").fetch_all(&s.db).await?;
     Ok(Json(json!({"artists": rows.iter().map(|r| with_research(row_json(r, true), r)).collect::<Vec<_>>()})))
 }
@@ -175,7 +175,7 @@ pub async fn admin_list(State(s): State<AppState>, _owner: crate::auth::Owner) -
 /// `PUT /v1/admin/artists/{slug}`: create or update (owner).
 pub async fn upsert(
     State(s): State<AppState>,
-    owner: crate::auth::Owner,
+    owner: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(slug): Path<String>,
     Json(input): Json<ArtistInput>,
 ) -> ApiResult<Json<Value>> {
@@ -225,7 +225,7 @@ pub async fn upsert(
 }
 
 /// `DELETE /v1/admin/artists/{slug}` (owner).
-pub async fn remove(State(s): State<AppState>, owner: crate::auth::Owner, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn remove(State(s): State<AppState>, owner: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
     let mut tx = s.db.begin().await?;
     sqlx::query("DELETE FROM artists WHERE slug=$1").bind(&slug).execute(&mut *tx).await?;
     crate::metadata::audit_tx(&mut tx, &owner.0.sub, "artist.delete", &slug, json!({}), json!({}), "Owner artist page").await?;
@@ -301,7 +301,7 @@ fn prepare_photo(bytes: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>, String)> {
 /// rights by marking the page official.
 pub async fn upload_image(
     State(s): State<AppState>,
-    owner: crate::auth::Owner,
+    owner: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(slug): Path<String>,
     Json(input): Json<ImageUpload>,
 ) -> ApiResult<Json<Value>> {
@@ -348,10 +348,13 @@ pub async fn upload_image(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{Claims, Owner};
+    use crate::auth::Claims;
 
-    fn owner() -> Owner {
-        Owner(Claims { sub: "owner".into(), exp: u64::MAX, iss: String::new(), email: String::new(), aal: "aal1".into(), role: String::new() })
+    fn owner<P: crate::rbac::Permission>() -> crate::rbac::Staff<P> {
+        crate::rbac::Staff::internal(
+            Claims { sub: "owner".into(), exp: u64::MAX, iss: String::new(), email: String::new(), aal: "aal1".into(), role: String::new(), amr: String::new() },
+            crate::rbac::Role::Owner,
+        )
     }
 
     fn input(kind: &str, hero: &str, published: bool) -> ArtistInput {

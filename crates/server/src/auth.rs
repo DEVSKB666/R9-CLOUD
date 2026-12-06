@@ -23,6 +23,16 @@ pub struct Claims {
     pub aal: String,
     #[serde(default)]
     pub role: String,
+    /// "mfa" when the session was verified with a second factor (Admin Web only).
+    /// Supabase tokens carry `amr` as an array; those never count as our MFA.
+    #[serde(default, deserialize_with = "amr_string")]
+    pub amr: String,
+}
+fn amr_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(v) => v,
+        _ => String::new(),
+    })
 }
 fn aal1() -> String {
     "aal1".into()

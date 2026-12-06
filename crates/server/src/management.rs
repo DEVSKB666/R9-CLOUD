@@ -1,6 +1,5 @@
 //! Owner pack lifecycle and live Drive browser.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -11,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-pub async fn packs(State(s): State<AppState>, _: Owner) -> ApiResult<Json<Value>> {
+pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows=sqlx::query("SELECT p.id,p.title,p.genre,p.status,(SELECT MAX(cover_asset_id) FROM samples WHERE pack_id=p.id) AS cover,COALESCE(l.state,p.status) AS state,(SELECT COUNT(*) FROM samples a WHERE a.pack_id=p.id) AS sounds,(SELECT COUNT(*) FROM presets a WHERE a.pack_id=p.id) AS presets FROM packs p LEFT JOIN pack_lifecycle l ON l.pack_id=p.id WHERE EXISTS(SELECT 1 FROM samples WHERE pack_id=p.id) OR EXISTS(SELECT 1 FROM presets WHERE pack_id=p.id) ORDER BY p.title").fetch_all(&s.db).await?;
     let mut result = vec![];
     for r in rows {
@@ -38,7 +37,7 @@ pub struct Action {
 }
 pub async fn action(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
     Json(input): Json<Action>,
 ) -> ApiResult<Json<Value>> {
@@ -185,7 +184,7 @@ fn safe_id(s: &str) -> bool {
 }
 pub async fn browse(
     State(s): State<AppState>,
-    _: Owner,
+    _: crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Query(q): Query<Browse>,
 ) -> ApiResult<Json<Value>> {
     if !safe_id(&q.parent) {

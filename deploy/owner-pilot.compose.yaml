@@ -79,6 +79,29 @@ services:
     command: ["--catalog-preview-worker"]
     cpus: 0.5
     mem_limit: 384m
+  # Admin Web (admin.r9clubradio.com). Talks only to the Core API over the compose
+  # network; it has no database access, no Docker socket and no shell exposure.
+  # In its own profile so API deploys never touch it; r9-deploy "admin <sha>" does.
+  admin:
+    image: ${SAMPLEVAULT_ADMIN_IMAGE:-ghcr.io/devskb666/r9-cloud-admin:unset}
+    pull_policy: never
+    profiles: ["admin"]
+    env_file:
+      - path: ${SAMPLEVAULT_ADMIN_ENV:-../admin.env}
+        required: false
+    ports: ["127.0.0.1:58799:3000"]
+    networks: [outbound]
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    stop_grace_period: 15s
+    cpus: 1
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
   # Cloudflare Tunnel for cloud.r9clubradio.com (media) and samplevault-api.r9clubradio.com
   # (API). Ingress is managed in Cloudflare and targets samplevault-owner-{media,api}-1.
   tunnel:

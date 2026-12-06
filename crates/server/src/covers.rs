@@ -1,6 +1,5 @@
 //! Bounded cover decoding; normalized images live in private object storage.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -239,7 +238,7 @@ pub struct Upload {
 }
 pub async fn upload(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Json(input): Json<Upload>,
 ) -> ApiResult<Json<Value>> {
     if input.data.len() > 14 * 1024 * 1024 {
@@ -345,7 +344,7 @@ async fn select(
 }
 pub async fn select_asset(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
     Json(input): Json<Selection>,
 ) -> ApiResult<Json<Value>> {
@@ -354,7 +353,7 @@ pub async fn select_asset(
 }
 pub async fn select_pack(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
     Json(input): Json<Selection>,
 ) -> ApiResult<Json<Value>> {
@@ -494,7 +493,7 @@ pub async fn auto_cover(s: &AppState, id: &str) -> Result<Option<String>> {
 }
 pub async fn candidates(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let rows = matching(&s, &id).await?;
@@ -513,7 +512,7 @@ async fn published_cover(s: &AppState, id: &str) -> ApiResult<sqlx::any::AnyRow>
         .bind(id).fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)
 }
 
-pub async fn pilot_image(State(s): State<AppState>, _: Owner, Path(id): Path<String>) -> ApiResult<Response<Body>> {
+pub async fn pilot_image(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>, Path(id): Path<String>) -> ApiResult<Response<Body>> {
     if !local_store(&s) || !samplevault_library::cloud::valid_sha(&id) {
         return Err(ApiError::not_found());
     }

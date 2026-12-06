@@ -29,5 +29,5 @@ it("filters with the keyboard and runs the selected command", () => {
 it("only offers owner actions to the owner", () => {
   render(<CommandPalette w={workspace()} open onClose={vi.fn()} onSignIn={vi.fn()} />);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "owner" } });
-  expect(screen.queryByRole("option", { name: /Owner console|ผู้ดูแลระบบ/ })).toBeNull();
+  expect(screen.queryByRole("option", { name: /Open Admin Web|เปิด Admin Web/ })).toBeNull();
 });

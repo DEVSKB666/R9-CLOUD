@@ -1,6 +1,6 @@
 //! FL Studio presets are opaque assets, separate from the audio pipeline.
 use crate::{
-    auth::{Owner, User},
+    auth::User,
     error::{ApiError, ApiResult},
     remote_audio::RemoteAudio,
     AppState,
@@ -238,7 +238,7 @@ pub async fn list(
 }
 pub async fn admin_list(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Query(q): Query<PresetQuery>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(listing(&s, q, true).await?))
@@ -259,7 +259,7 @@ async fn source(s: &AppState, id: &str) -> Result<DriveFile> {
 }
 pub async fn inspect(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let file = source(&s, &id).await?;

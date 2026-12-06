@@ -1,5 +1,5 @@
 //! MIDI and plugin presets share the pack tree while keeping source formats opaque.
-use crate::{auth::{Owner, User}, error::{ApiError, ApiResult}, AppState};
+use crate::{auth::User, error::{ApiError, ApiResult}, AppState};
 use anyhow::{ensure, Context, Result};
 use axum::{body::Body, extract::{Path, Query, State}, http::{header, Response, StatusCode}, Json};
 use samplevault_library::{archive::ArchiveEntry, cloud::{content_version, DriveFile, WatchRoot}};
@@ -301,7 +301,7 @@ pub async fn detail(State(s):State<AppState>,User(user):User,Path(id):Path<Strin
     Ok(Json(json!({"version":row.get::<String,_>("version"),"previewState":row.get::<String,_>("preview_state"),"preview":preview})))
 }
 
-pub async fn override_plugin(State(s):State<AppState>,_:Owner,Path(id):Path<String>,Json(body):Json<Value>)->ApiResult<Json<Value>> {
+pub async fn override_plugin(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,Path(id):Path<String>,Json(body):Json<Value>)->ApiResult<Json<Value>> {
     let row=published(&s,&id).await?;
     let plugin=body["plugin"].as_str().unwrap_or("");
     if row.get::<String,_>("kind")!="preset" || !matches!(plugin,""|"serum"|"sylenth1"|"other"|"fl-studio") {

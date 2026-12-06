@@ -10,6 +10,7 @@ import {
   CloudOff,
   CircleAlert,
   Heart,
+  ExternalLink,
   Info,
   KeyboardMusic,
   Layers,
@@ -36,16 +37,15 @@ import { useEffects } from "../motion/EffectsProvider";
 const Aurora = lazy(() => import("../components/reactbits/Aurora"));
 import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "../components/reactbits";
 import { brand } from "../launch/members";
-// Settings, the Owner console and sign-in load on demand so the library opens fast.
+// Settings and sign-in load on demand so the library opens fast.
 const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
-const OwnerPage = lazy(() => import("../pages/admin/OwnerPage").then((m) => ({ default: m.OwnerPage })));
 const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default: m.SignIn })));
 const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
 const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
-import { bytes, isUiPreview } from "../lib/api";
+import { bytes, isUiPreview, openAdminWeb } from "../lib/api";
 import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
 import { LibraryView } from "../pages/library/LibraryView";
@@ -132,9 +132,6 @@ export default function App() {
   useEffect(() => {
     if (layout.mode === "wide") setSidebarOpen(false);
   }, [layout.mode]);
-  useEffect(() => {
-    if (w.page === "admin" && w.session.role !== "owner") w.navigate("library");
-  }, [w.page, w.session.role, w.navigate]);
 
   return (
     <ClickSpark>
@@ -351,22 +348,14 @@ export default function App() {
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
-              {w.page === "settings" ? (
-                <SettingsPage
-                  notify={w.notify}
-                  stats={w.stats}
-                  session={w.session}
-                  onSignIn={() => setSignIn(true)}
-                  refreshSession={w.refreshSession}
-                  refresh={w.refreshStats}
-                />
-              ) : (
-                <OwnerPage
-                  session={w.session}
-                  notify={w.notify}
-                  onSignIn={() => setSignIn(true)}
-                />
-              )}
+              <SettingsPage
+                notify={w.notify}
+                stats={w.stats}
+                session={w.session}
+                onSignIn={() => setSignIn(true)}
+                refreshSession={w.refreshSession}
+                refresh={w.refreshStats}
+              />
               </Suspense>
             </div>
           )}
@@ -641,13 +630,13 @@ function Sidebar({
         <nav aria-label={t("Workspace settings")}>
           {w.session.role === "owner" && (
           <button
-            className={`nav-item ${w.page === "admin" ? "selected" : ""}`}
-            title={t("Owner console")}
-            onClick={() => navigate("admin")}
+            className="nav-item"
+            title={t("Open Admin Web")}
+            onClick={() => void openAdminWeb().catch((error) => w.notify(String(error), true))}
           >
-            <NavLed active={w.page === "admin"} id="nav" />
             <ShieldCheck size={19} />
-            <span>{t("Owner console")}</span>
+            <span>{t("Admin Web")}</span>
+            <ExternalLink size={14} aria-hidden />
           </button>
           )}
           <button

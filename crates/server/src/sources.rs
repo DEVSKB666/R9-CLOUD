@@ -1,6 +1,6 @@
 //! Owner-managed Google Drive sources. Customers receive metadata and signed media only.
 use crate::{
-    auth::{Owner, User},
+    auth::User,
     error::{ApiError, ApiResult},
     routes, AppState,
 };
@@ -896,7 +896,7 @@ pub struct SourceInput {
     #[serde(default)]
     pub zip_mode: Option<String>,
 }
-pub async fn list(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn list(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let mut roots = vec![];
     for root in s.sources.catalog.roots()? {
         let mut value = serde_json::to_value(&root).map_err(anyhow::Error::from)?;
@@ -910,7 +910,7 @@ pub async fn list(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Va
 }
 pub async fn add(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Json(input): Json<SourceInput>,
 ) -> ApiResult<Json<Value>> {
     if !input.rights_accepted {
@@ -1014,7 +1014,7 @@ pub struct SourceAction {
 }
 pub async fn update(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Path(id): Path<String>,
     Json(input): Json<SourceAction>,
 ) -> ApiResult<Json<Value>> {

@@ -1,6 +1,5 @@
 //! ZIP64 manifests and bounded Drive-to-Drive delivery. No archive is written to disk.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     remote_audio::RemoteAudio,
     AppState,
@@ -91,7 +90,7 @@ pub async fn origin(s: &AppState, id: &str) -> Result<Option<Value>> {
         json!({"rootId":root,"zipFileId":zip,"version":version,"entryPath":path,"normalizedEntryPath":normalized_path,"packFolder":group,"logicalKey":format!("zip:{root}:{zip}:{path}"),"verified":true}),
     ))
 }
-pub async fn list(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn list(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let mut modes=std::collections::HashMap::new();let mut enabled=std::collections::HashSet::new();
     for root in s.sources.catalog.roots()? {modes.insert(root.id.clone(),zip_mode(&s,&root).await?);if root.enabled{enabled.insert(root.id);}}
     let rows=sqlx::query("SELECT id,root_id,name,state,phase,total_entries,completed_entries,total_bytes,uploaded_bytes,error,updated_at FROM drive_archive_jobs ORDER BY created_at DESC LIMIT 200").fetch_all(&s.db).await?;
@@ -101,7 +100,7 @@ pub async fn list(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Va
 }
 pub async fn action(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::JobsManage>,
     Path((id, action)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     if !["pause", "resume", "retry"].contains(&action.as_str()) {
