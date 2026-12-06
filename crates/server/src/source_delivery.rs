@@ -1192,6 +1192,7 @@ impl Sources {
                     pack_id: pack_identity.clone(),
                     pack_series_id: if containing_pack.is_some() { pack_identity.clone() } else { family_identity.clone() },
                     pack_series_name: pack.clone(),
+                    pack_genre: String::new(),
                     pack_product: product.clone().unwrap_or_default(),
                     folder_path: String::new(),
                     cover_asset_id: None,

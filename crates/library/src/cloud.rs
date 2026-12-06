@@ -271,6 +271,7 @@ impl Catalog {
                     pack_id: pack_id.clone(),
                     pack_series_id: pack_id.clone(),
                     pack_series_name: pack.clone(),
+                    pack_genre: String::new(),
                     cover_asset_id: None,
                     category_ids: vec![],
                     instrument: crate::library::infer_instrument(&path.to_lowercase()).into(),

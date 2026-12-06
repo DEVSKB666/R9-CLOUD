@@ -1,0 +1,428 @@
+//! Genre lives on the pack: every sound in it inherits the pack's genre unless the
+//! owner set a genre on that one sound. A pack gets its genre from, in order:
+//! the owner; the genre words in its title; a store listing found on the web
+//! (Splice first, then anywhere); otherwise it waits for the owner.
+//!
+//! Stored without a schema change, as pack overrides in `metadata_overrides`:
+//! `pack:<id>` / `genre` holds the genres (a JSON string, comma separated, the
+//! same field the pack metadata editor already writes), and `updated_by` says who
+//! set it ("auto:title", "auto:web" or the owner's user id). `pack:<id>` /
+//! `genreLookup` records the last automatic lookup so it is not repeated.
+use crate::{
+    error::{ApiError, ApiResult},
+    AppState,
+};
+use anyhow::Result;
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use samplevault_library::sound_types::{genre_names, genres_in_text, real_genres};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::collections::HashMap;
+
+/// How many genres one pack may carry.
+const MAX_GENRES: usize = 3;
+/// A pack whose lookup found nothing is tried again after this long.
+const RETRY_AFTER_MS: i64 = 14 * 86_400_000;
+pub(crate) const AUTO_TITLE: &str = "auto:title";
+pub(crate) const AUTO_WEB: &str = "auto:web";
+
+/// The pack's genre string as sounds inherit it, if one has been set.
+pub(crate) async fn pack_genre(s: &AppState, pack: &str) -> Result<Option<String>> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM metadata_overrides WHERE logical_key=$1 AND field='genre'")
+        .bind(format!("pack:{pack}"))
+        .fetch_optional(&s.db)
+        .await?;
+    Ok(value
+        .and_then(|v| serde_json::from_str::<String>(&v).ok())
+        .map(|v| real_genres(&v).join(", "))
+        .filter(|v| !v.is_empty()))
+}
+
+/// Re-derive every asset of a pack so sounds pick up its genre (and the desktop
+/// catalog gets the change). Runs in the background: big packs have thousands.
+pub async fn resync_pack(s: &AppState, pack: &str) -> Result<u64> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM asset_registry WHERE pack_id=$1")
+        .bind(pack)
+        .fetch_all(&s.db)
+        .await?;
+    for id in &ids {
+        crate::metadata::sync_asset(s, id).await?;
+    }
+    Ok(ids.len() as u64)
+}
+
+fn spawn_resync(s: &AppState, pack: &str) {
+    let (s, pack) = (s.clone(), pack.to_owned());
+    tokio::spawn(async move {
+        if let Err(error) = resync_pack(&s, &pack).await {
+            tracing::warn!(%error, pack, "Pack genre resync deferred");
+        }
+    });
+}
+
+/// Store a pack's genres (and who decided them), mirror them on `packs.genre`,
+/// and remember the lookup state.
+async fn store(s: &AppState, pack: &str, genres: &[String], by: &str, lookup: Value) -> Result<()> {
+    let key = format!("pack:{pack}");
+    let now = crate::routes::now();
+    let mut tx = s.db.begin().await?;
+    if genres.is_empty() {
+        sqlx::query("DELETE FROM metadata_overrides WHERE logical_key=$1 AND field='genre'")
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE packs SET genre='Electronic' WHERE id=$1").bind(pack).execute(&mut *tx).await?;
+    } else {
+        let joined = genres.join(", ");
+        sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at) VALUES($1,'genre',$2,$3,$4) ON CONFLICT(logical_key,field) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+            .bind(&key)
+            .bind(json!(joined).to_string())
+            .bind(by)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE packs SET genre=$1 WHERE id=$2").bind(&joined).bind(pack).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at) VALUES($1,'genreLookup',$2,$3,$4) ON CONFLICT(logical_key,field) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind(&key)
+        .bind(lookup.to_string())
+        .bind(by)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The vocabulary the owner picks from.
+pub async fn options(_staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> Json<Value> {
+    Json(json!({ "genres": genre_names().collect::<Vec<_>>() }))
+}
+
+/// Every published pack with its genre and where it came from.
+pub async fn list(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
+    let rows = sqlx::query(
+        "SELECT p.id,p.title,g.value AS genre,g.updated_by AS genre_by,l.value AS lookup,
+         (SELECT COUNT(*) FROM samples x WHERE x.pack_id=p.id AND x.status='published') AS sounds
+         FROM packs p
+         LEFT JOIN metadata_overrides g ON g.logical_key='pack:'||p.id AND g.field='genre'
+         LEFT JOIN metadata_overrides l ON l.logical_key='pack:'||p.id AND l.field='genreLookup'
+         WHERE p.status='published' ORDER BY p.title",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let packs = rows
+        .iter()
+        .map(|r| {
+            let genres = r
+                .try_get::<Option<String>, _>("genre")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str::<String>(&v).ok())
+                .map(|v| real_genres(&v))
+                .unwrap_or_default();
+            let by = r.try_get::<Option<String>, _>("genre_by").ok().flatten().unwrap_or_default();
+            let lookup: Value = r
+                .try_get::<Option<String>, _>("lookup")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or(Value::Null);
+            let source = match by.as_str() {
+                _ if genres.is_empty() => "",
+                AUTO_TITLE => "title",
+                AUTO_WEB => "web",
+                _ => "admin",
+            };
+            json!({
+                "id": r.get::<String, _>("id"),
+                "title": r.get::<String, _>("title"),
+                "sounds": r.get::<i64, _>("sounds"),
+                "genres": genres,
+                "source": source,
+                "evidence": lookup["evidence"],
+                "lookup": lookup["state"],
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "packs": packs, "webLookup": crate::cover_search::key(&s).await?.is_some() })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Choice {
+    genres: Vec<String>,
+}
+
+/// Owner picks the pack's genres from the vocabulary; an empty list hands it back
+/// to the automatic lookup.
+pub async fn set(
+    State(s): State<AppState>,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
+    Path(pack): Path<String>,
+    Json(input): Json<Choice>,
+) -> ApiResult<Json<Value>> {
+    let mut genres: Vec<String> = Vec::new();
+    for g in &input.genres {
+        let known = genre_names().find(|n| *n == g.trim()).ok_or_else(|| ApiError::bad(format!("Unknown genre: {g}")))?;
+        if !genres.iter().any(|x| x == known) {
+            genres.push(known.to_owned());
+        }
+    }
+    if genres.len() > MAX_GENRES {
+        return Err(ApiError::bad("Choose at most 3 genres"));
+    }
+    let before = sqlx::query_scalar::<_, String>("SELECT genre FROM packs WHERE id=$1 AND status='published'")
+        .bind(&pack)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let lookup = if genres.is_empty() { json!({"state": "pending"}) } else { json!({"state": "admin"}) };
+    store(&s, &pack, &genres, &owner.sub, lookup).await?;
+    let mut tx = s.db.begin().await?;
+    crate::metadata::audit_tx(
+        &mut tx,
+        &owner.sub,
+        "pack.genre",
+        &pack,
+        json!({ "genre": before }),
+        json!({ "genres": genres }),
+        "Pack genre set for all its sounds",
+    )
+    .await?;
+    tx.commit().await?;
+    spawn_resync(&s, &pack);
+    Ok(Json(json!({ "genres": genres })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Lookup {
+    pack_id: String,
+}
+
+/// Run the automatic lookup for one pack now (it never replaces an owner's choice).
+pub async fn lookup_now(
+    State(s): State<AppState>,
+    _staff: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
+    Json(input): Json<Lookup>,
+) -> ApiResult<Json<Value>> {
+    let title = sqlx::query_scalar::<_, String>("SELECT title FROM packs WHERE id=$1 AND status='published'")
+        .bind(&input.pack_id)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let result = run_lookup(&s, &input.pack_id, &title).await?;
+    Ok(Json(result))
+}
+
+/// One web result: what a search engine shows for a page.
+#[derive(Debug, Clone)]
+pub(crate) struct Hit {
+    pub title: String,
+    pub snippet: String,
+    pub link: String,
+}
+
+fn host(link: &str) -> String {
+    url::Url::parse(link).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// Whether a result is about this pack: most of the title's distinctive words appear in it.
+fn about_pack(title: &str, hit: &Hit) -> bool {
+    let words: Vec<String> = samplevault_library::sound_types::tokens(title)
+        .into_iter()
+        .filter(|w| w.len() > 1 && !matches!(w.as_str(), "sample" | "samples" | "pack" | "vol" | "the" | "and" | "sounds" | "splice"))
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let text: std::collections::HashSet<String> =
+        samplevault_library::sound_types::tokens(&format!("{} {}", hit.title, hit.link)).into_iter().collect();
+    words.iter().filter(|w| text.contains(*w)).count() * 4 >= words.len() * 3
+}
+
+/// Genres the web agrees on for a pack. A store page that is clearly about the
+/// pack (Splice counts double) is evidence; a genre needs two votes.
+pub(crate) fn decide(title: &str, hits: &[Hit]) -> Option<(Vec<String>, String)> {
+    let mut votes: HashMap<&'static str, u32> = HashMap::new();
+    let mut evidence: HashMap<&'static str, String> = HashMap::new();
+    for hit in hits.iter().filter(|h| about_pack(title, h)) {
+        let weight = if host(&hit.link).ends_with("splice.com") { 2 } else { 1 };
+        let mut seen = Vec::new();
+        for g in genres_in_text(&format!("{} {}", hit.title, hit.snippet)) {
+            if !seen.contains(&g) {
+                seen.push(g);
+                *votes.entry(g).or_default() += weight;
+                evidence.entry(g).or_insert_with(|| hit.link.clone());
+            }
+        }
+    }
+    let mut ranked: Vec<(&'static str, u32)> = votes.into_iter().filter(|(_, v)| *v >= 2).collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let top = ranked.first()?.1;
+    // Keep the clear winners only: a genre needs at least half the top score.
+    let genres: Vec<String> = ranked.iter().filter(|(_, v)| v * 2 >= top).take(2).map(|(g, _)| (*g).to_owned()).collect();
+    let link = evidence.get(ranked[0].0).cloned().unwrap_or_default();
+    Some((genres, link))
+}
+
+async fn web_search(s: &AppState, api_key: &str, query: &str) -> Result<Vec<Hit>> {
+    let url = std::env::var("SERPER_SEARCH_URL").unwrap_or_else(|_| "https://google.serper.dev/search".into());
+    let response = s
+        .http
+        .post(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .header("X-API-KEY", api_key)
+        .json(&json!({ "q": query, "num": 10 }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
+    let data: Value = serde_json::from_slice(&bytes)?;
+    Ok(data["organic"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|r| Hit {
+            title: r["title"].as_str().unwrap_or("").to_owned(),
+            snippet: r["snippet"].as_str().unwrap_or("").to_owned(),
+            link: r["link"].as_str().unwrap_or("").to_owned(),
+        })
+        .collect())
+}
+
+/// Title words first (free), then Splice, then the wider web. Never overrides the owner.
+async fn run_lookup(s: &AppState, pack: &str, title: &str) -> Result<Value> {
+    let by: Option<String> = sqlx::query_scalar("SELECT updated_by FROM metadata_overrides WHERE logical_key=$1 AND field='genre'")
+        .bind(format!("pack:{pack}"))
+        .fetch_optional(&s.db)
+        .await?;
+    if by.as_deref().is_some_and(|b| !b.starts_with("auto:")) {
+        return Ok(json!({ "state": "admin" }));
+    }
+    let from_title: Vec<String> = genres_in_text(title).into_iter().take(MAX_GENRES).map(String::from).collect();
+    if !from_title.is_empty() {
+        let lookup = json!({ "state": "found", "source": "title", "at": crate::routes::now() });
+        store(s, pack, &from_title, AUTO_TITLE, lookup.clone()).await?;
+        spawn_resync(s, pack);
+        return Ok(json!({ "state": "found", "source": "title", "genres": from_title }));
+    }
+    let Some(api_key) = crate::cover_search::key(s).await? else {
+        let lookup = json!({ "state": "none", "reason": "no-web-search", "at": crate::routes::now() });
+        store(s, pack, &[], AUTO_WEB, lookup).await?;
+        return Ok(json!({ "state": "none", "reason": "no-web-search" }));
+    };
+    let mut hits = web_search(s, &api_key, &format!("site:splice.com \"{title}\"")).await?;
+    let mut decided = decide(title, &hits);
+    if decided.is_none() {
+        hits.extend(web_search(s, &api_key, &format!("\"{title}\" sample pack genre")).await?);
+        decided = decide(title, &hits);
+    }
+    match decided {
+        Some((genres, evidence)) => {
+            let lookup = json!({ "state": "found", "source": "web", "evidence": evidence, "at": crate::routes::now() });
+            store(s, pack, &genres, AUTO_WEB, lookup).await?;
+            spawn_resync(s, pack);
+            Ok(json!({ "state": "found", "source": "web", "genres": genres, "evidence": evidence }))
+        }
+        None => {
+            let lookup = json!({ "state": "none", "reason": "not-found", "at": crate::routes::now() });
+            store(s, pack, &[], AUTO_WEB, lookup).await?;
+            Ok(json!({ "state": "none", "reason": "not-found" }))
+        }
+    }
+}
+
+/// The next published pack that has no genre and no recent lookup.
+async fn next_pack(s: &AppState) -> Result<Option<(String, String)>> {
+    let rows = sqlx::query(
+        "SELECT p.id,p.title,l.value AS lookup FROM packs p
+         LEFT JOIN metadata_overrides g ON g.logical_key='pack:'||p.id AND g.field='genre'
+         LEFT JOIN metadata_overrides l ON l.logical_key='pack:'||p.id AND l.field='genreLookup'
+         WHERE p.status='published' AND g.logical_key IS NULL ORDER BY p.created_at DESC",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let now = crate::routes::now();
+    Ok(rows.iter().find_map(|r| {
+        let lookup: Value = r
+            .try_get::<Option<String>, _>("lookup")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or(Value::Null);
+        let due = match lookup["state"].as_str() {
+            None | Some("pending") => true,
+            Some("none") => lookup["at"].as_i64().is_none_or(|at| now - at > RETRY_AFTER_MS),
+            _ => false,
+        };
+        due.then(|| (r.get::<String, _>("id"), r.get::<String, _>("title")))
+    }))
+}
+
+/// Background: give every new pack a genre without the owner having to.
+pub fn start(s: AppState) {
+    tokio::spawn(async move {
+        loop {
+            match next_pack(&s).await {
+                Ok(Some((pack, title))) => {
+                    if let Err(error) = run_lookup(&s, &pack, &title).await {
+                        tracing::warn!(%error, pack, "Pack genre lookup deferred");
+                        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                }
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_secs(120)).await,
+                Err(error) => {
+                    tracing::warn!(%error, "Pack genre lookup deferred");
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(title: &str, snippet: &str, link: &str) -> Hit {
+        Hit { title: title.into(), snippet: snippet.into(), link: link.into() }
+    }
+
+    #[test]
+    fn a_splice_page_about_the_pack_decides() {
+        let hits = [
+            hit("Indie Chill - Sample Magic | Splice", "Laid-back lo-fi and dream pop guitars, keys and beats", "https://splice.com/sounds/packs/sample-magic/indie-chill"),
+            hit("Top 10 trap packs", "trap trap trap", "https://blog.example.com/trap"),
+        ];
+        let (genres, evidence) = decide("Sample Magic - Indie Chill", &hits).unwrap();
+        assert_eq!(genres, ["Dream Pop", "Lo-fi"]);
+        assert!(evidence.contains("splice.com"));
+    }
+
+    #[test]
+    fn unrelated_pages_and_single_mentions_do_not_decide() {
+        let hits = [
+            hit("Best house samples", "house", "https://example.com/house"),
+            hit("Lenno Sample Pack | Loopmasters", "Melodic loops", "https://loopmasters.com/lenno"),
+            hit("Lenno - remix", "a disco edit", "https://music.example.com/lenno"),
+        ];
+        assert_eq!(decide("Splice Sounds Lenno Sample Pack", &hits), None, "one non-Splice mention is not enough");
+    }
+
+    #[test]
+    fn two_sources_agreeing_decide() {
+        let hits = [
+            hit("ROY KNOX Forged Harmonies", "Melodic dubstep and future bass sounds", "https://shop.example.com/roy-knox-forged-harmonies"),
+            hit("Forged Harmonies by ROY KNOX", "future bass sample pack", "https://other.example.com/forged-harmonies"),
+        ];
+        assert_eq!(decide("ROY KNOX Forged Harmonies Sample Pack", &hits).unwrap().0, ["Future Bass"]);
+    }
+}
