@@ -137,11 +137,11 @@ function CreatePack({ onClose, onCreated }: { onClose: () => void; onCreated: (i
   const [description, setDescription] = useState("");
   const create = useAction(() => api<{ id: string }>("v1/admin/packs", {
     method: "POST",
-    body: { title: title.trim(), description: description.trim(), priceMinor: 0, reason: "Created draft from Admin Web" },
+    body: { title: title.trim(), description: description.trim(), priceMinor: 0, importByName: true, reason: "Created draft from Admin Web" },
   }), { success: "สร้างฉบับร่างแล้ว", invalidate: [keys.packs] });
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent title="สร้าง Sample Pack" description="สร้างฉบับร่างเพื่อเตรียมรายละเอียด แนวเพลง และปก">
+      <DialogContent title="สร้าง Sample Pack" description="ใช้ชื่อเดียวกับโฟลเดอร์แพ็กใน Google Drive เพื่อให้ไฟล์ที่นำเข้ามาอยู่ในฉบับร่างนี้">
         <form className="grid gap-4" onSubmit={(e) => {
           e.preventDefault();
           if (title.trim()) create.mutate(undefined, { onSuccess: (result) => onCreated(result.id) });

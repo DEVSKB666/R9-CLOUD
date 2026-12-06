@@ -527,6 +527,8 @@ pub struct PackInput {
     #[serde(default)]
     pub stripe_price_id: String,
     pub reason: String,
+    #[serde(default)]
+    pub import_by_name: bool,
 }
 fn electronic() -> String {
     "Electronic".into()
@@ -555,7 +557,19 @@ pub async fn save_pack(
     {
         return Err(ApiError::bad("Invalid pack details"));
     }
-    let key = p.id.unwrap_or_else(id);
+    let reserve_import = p.import_by_name;
+    let key = if reserve_import {
+        if p.id.is_some() || p.status != "draft" {
+            return Err(ApiError::bad("Only a new draft can reserve a Drive import name"));
+        }
+        let key = crate::pack_registry::identity(&p.title).0;
+        if crate::pack_registry::resolve(&s, &key).await? != key {
+            return Err(ApiError::conflict("This import name already belongs to another pack"));
+        }
+        key
+    } else {
+        p.id.unwrap_or_else(id)
+    };
     valid_id(&key)?;
     if p.status == "published" {
         let count: i64 = sqlx::query(
@@ -580,7 +594,30 @@ pub async fn save_pack(
         .map(pack_json)
         .transpose()?
         .unwrap_or(Value::Null);
-    sqlx::query("INSERT INTO packs VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO UPDATE SET title=excluded.title,description=excluded.description,genre=excluded.genre,color=excluded.color,status=excluded.status,currency=excluded.currency,price_minor=excluded.price_minor,stripe_price_id=excluded.stripe_price_id").bind(&key).bind(&p.title).bind(&p.description).bind(&p.genre).bind(&p.color).bind(&p.status).bind(&p.currency).bind(p.price_minor).bind(&p.stripe_price_id).bind(now()).execute(&mut *tx).await?;
+    if reserve_import {
+        let reserved = sqlx::query("INSERT INTO pack_lifecycle(pack_id,state,updated_at) VALUES($1,'draft',$2) ON CONFLICT(pack_id) DO NOTHING")
+            .bind(&key).bind(now()).execute(&mut *tx).await?.rows_affected();
+        if reserved != 1 || !before.is_null() {
+            return Err(ApiError::conflict("A pack already uses this import name"));
+        }
+    }
+    let on_conflict = if reserve_import {
+        "DO NOTHING"
+    } else {
+        "DO UPDATE SET title=excluded.title,description=excluded.description,genre=excluded.genre,color=excluded.color,status=excluded.status,currency=excluded.currency,price_minor=excluded.price_minor,stripe_price_id=excluded.stripe_price_id"
+    };
+    let changed = sqlx::query(&format!("INSERT INTO packs VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) {on_conflict}"))
+        .bind(&key).bind(&p.title).bind(&p.description).bind(&p.genre).bind(&p.color).bind(&p.status)
+        .bind(&p.currency).bind(p.price_minor).bind(&p.stripe_price_id).bind(now()).execute(&mut *tx).await?.rows_affected();
+    if changed != 1 {
+        return Err(ApiError::conflict("A pack already uses this import name"));
+    }
+    if reserve_import {
+        sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at)
+            VALUES($1,'importName',$2,$3,$4)")
+            .bind(format!("pack:{key}")).bind(json!(p.title).to_string()).bind(&owner.sub)
+            .bind(now()).execute(&mut *tx).await?;
+    }
     audit_tx(
         &mut tx,
         &owner.sub,
