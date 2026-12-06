@@ -11,10 +11,10 @@ import { useUrlState } from "@/components/range";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/field";
-import { Drawer, Tabs, TabsList } from "@/components/ui/overlay";
+import { Dialog, DialogContent, Drawer, Tabs, TabsList } from "@/components/ui/overlay";
 import { Panel, PanelHeader } from "@/components/ui/panel";
 import type { LibraryIssueSummary } from "@/features/types";
-import { useGenreOptions } from "@/features/genres/genre-picker";
+import { GenrePicker, useGenreOptions } from "@/features/genres/genre-picker";
 import { api } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
@@ -42,6 +42,9 @@ interface Asset {
 }
 type Preview = { url: string };
 const PAGE = 100;
+/** Genre values that mean "not known yet": the pack still needs one. */
+const NO_GENRE = ["", "uncategorized", "unknown", "other", "electronic"];
+const missingGenre = (a: Asset) => !a.packGenre && NO_GENRE.includes(a.genre.trim().toLowerCase());
 
 /* ---------- Preview player: one <audio> for the page, progressive from the preview CDN ---------- */
 
@@ -200,6 +203,7 @@ function Assets() {
     staleTime: 10 * 60_000,
   });
   const ids = Object.keys(selection).filter((k) => selection[k]);
+  const [genrePack, setGenrePack] = useState<{ id: string; title: string } | null>(null);
   const genreOptions = useGenreOptions(can(me, "catalog.write") && ids.length > 0);
   const bulk = useAction((genre: string) => api<{ updated: number }>("v1/admin/assets/metadata", { method: "PATCH", body: { ids, patch: { genre } } }), {
     success: (r) => `แก้ไข ${r.updated} รายการ`,
@@ -242,7 +246,27 @@ function Assets() {
       ),
     },
     { id: "pack", header: "แพ็ก", size: 200, cell: ({ row }) => <span className="block truncate text-muted">{row.original.pack}</span> },
-    { id: "genre", header: "แนว", size: 130, cell: ({ row }) => <span className="block truncate">{row.original.genre || "–"}</span> },
+    {
+      id: "genre",
+      header: "แนว",
+      size: 150,
+      cell: ({ row }) =>
+        missingGenre(row.original) && row.original.packId && can(me, "catalog.write") ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-warning"
+            onClick={(e) => {
+              e.stopPropagation();
+              setGenrePack({ id: row.original.packId, title: row.original.pack });
+            }}
+          >
+            ตั้งแนวแพ็ก
+          </Button>
+        ) : (
+          <span className="block truncate">{row.original.genre || "–"}</span>
+        ),
+    },
     { id: "instrument", header: "เครื่องดนตรี", size: 130, cell: ({ row }) => <span className="block truncate">{row.original.instrument || "–"}</span> },
     { id: "bpm", header: "BPM", size: 70, cell: ({ row }) => <span className="num">{row.original.bpm ?? "–"}</span> },
     { id: "key", header: "คีย์", size: 70, cell: ({ row }) => row.original.key ?? "–" },
@@ -297,7 +321,16 @@ function Assets() {
       {q.error ? (
         <QueryError error={q.error} retry={() => void q.refetch()} />
       ) : (
+        <>
+        <Dialog open={!!genrePack} onOpenChange={(open) => !open && setGenrePack(null)}>
+          {genrePack ? (
+            <DialogContent title={`แนวเพลงของ ${genrePack.title}`} wide>
+              <GenrePicker key={genrePack.id} packId={genrePack.id} current={[]} onSaved={() => setGenrePack(null)} />
+            </DialogContent>
+          ) : null}
+        </Dialog>
         <DataTable label="เสียงในคลัง" columns={columns} data={assets} getRowId={(r) => r.id} loading={q.isPending} selectable={can(me, "catalog.write")} selection={selection} onSelectionChange={setSelection} onRowClick={setOpen} empty={<Empty title="ไม่พบเสียง">ลองเปลี่ยนคำค้นหรือตัวกรอง</Empty>} />
+        </>
       )}
       <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[13px] text-muted">
         <span className="num">{total ? `${formatNumber(offset + 1)}–${formatNumber(Math.min(offset + PAGE, total))} จาก ${formatNumber(total)}` : "0 รายการ"}</span>
