@@ -1,7 +1,7 @@
 // Starts a throwaway Core API for the end-to-end run: SQLite in a temp dir, VPS sign-in
 // mode with a test signing key, seeded staff and customers. Used as a Playwright webServer.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -45,6 +45,8 @@ rows.forEach(([id, email, role], i) => {
 sql.push("INSERT INTO source_jobs(id,kind,payload,state,attempts,next_attempt,error) VALUES('derive-v1:e2e:v1','derive-v1','e2e','failed',3,0,'decoder error (e2e fixture)');");
 sql.push("COMMIT;");
 execFileSync("sqlite3", [db], { input: sql.join("\n") });
+// The sign-in test plays Google's part by issuing a Core ticket straight into this database.
+writeFileSync(join(tmpdir(), "r9-admin-e2e-db-path"), db);
 
 const server = spawn(binary, [], { env, cwd: dir, stdio: "inherit" });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => server.kill(signal));
