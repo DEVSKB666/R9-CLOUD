@@ -1,5 +1,10 @@
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Print the production PostgreSQL schema for Admin Web (no config or database needed).
+    if std::env::args().nth(1).as_deref() == Some("--admin-postgres-sql") {
+        print!("{}", samplevault_server::admin_postgres_sql());
+        return Ok(());
+    }
     // Docker healthcheck: `samplevault-server --healthcheck [url]` (the slim image has no curl).
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         let url = std::env::args().nth(2).unwrap_or_else(|| "http://127.0.0.1:8787/health".into());
@@ -34,6 +39,21 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     if std::env::args().nth(1).as_deref()==Some("--migrate"){return Ok(());}
+    // Long-running modes report a heartbeat for Admin Web monitoring; one-off tools do not.
+    let service = match std::env::args().nth(1).as_deref() {
+        None => Some("api"),
+        Some("--media") => Some("media"),
+        Some("--worker") => Some("media-worker"),
+        Some("--import-worker") => Some("import-worker"),
+        Some("--catalog-preview-worker") => Some("catalog-preview-worker"),
+        Some("--cover-worker") => Some("cover-worker"),
+        Some("--derive-worker") => Some("derive-worker"),
+        Some("--waveform-worker") => Some("waveform-worker"),
+        _ => None,
+    };
+    if let Some(service) = service {
+        samplevault_server::monitor::heartbeat(state.clone(), service);
+    }
     if std::env::args().nth(1).as_deref()==Some("--migrate-production-catalog") {
         return samplevault_server::production::migrate(&state).await;
     }
@@ -133,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
     samplevault_server::sampledrive::start(state.clone());
     samplevault_server::pack_registry::start(state.clone());
     samplevault_server::similar::start(state.clone());
+    samplevault_server::monitor::start(state.clone());
     let app = samplevault_server::router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind,"SampleVault API running");

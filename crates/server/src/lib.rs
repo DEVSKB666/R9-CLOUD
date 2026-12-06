@@ -1,3 +1,8 @@
+pub mod admin;
+pub mod admin_events;
+pub mod admin_modules;
+pub mod monitor;
+pub mod rbac;
 mod stream_cache;
 mod zip_stream;
 pub mod full_stream;
@@ -116,7 +121,33 @@ const PROTECTED_TABLES:&[&str]=&[
                 "sample_waveforms",
                 "waveform_details",
                 "pilot_audio_cache",
+                "admin_members",
+                "admin_mfa",
+                "auth_events",
+                "admin_event_clock",
+                "admin_events",
+                "service_heartbeats",
+                "app_settings",
+                "metrics_minutely",
+                "usage_events",
+                "admin_notifications",
+                "admin_notification_reads",
+                "backup_runs",
+                "plugins",
+                "plugin_versions",
             ];
+
+/// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
+const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
+    ("login_flows", "client_kind", "TEXT NOT NULL DEFAULT 'desktop'"),
+    ("login_tickets", "client_kind", "TEXT NOT NULL DEFAULT 'desktop'"),
+    ("login_sessions", "client_kind", "TEXT"),
+    ("login_sessions", "user_agent", "TEXT"),
+    ("login_sessions", "ip_hash", "TEXT"),
+    ("login_sessions", "created_at", "BIGINT"),
+    ("login_sessions", "last_seen_at", "BIGINT"),
+    ("login_sessions", "mfa_at", "BIGINT"),
+];
 
 #[derive(Clone)]
 pub struct AppState {
@@ -126,6 +157,10 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub verifier: Arc<auth::Verifier>,
     pub http: reqwest::Client,
+    /// Admin realtime fan-out (one poller per process).
+    pub events: Arc<admin_events::Hub>,
+    pub host: Arc<monitor::HostSampler>,
+    pub request_stats: Arc<monitor::RequestStats>,
 }
 impl AppState {
     /// The dedicated media process consumes an existing catalog. Schema/policy migrations
@@ -139,6 +174,16 @@ impl AppState {
         if state.config.vps_auth.is_some() {
             sqlx::query("SELECT l.token_hash, g.google_sub FROM login_sessions l, google_identities g LIMIT 0")
                 .execute(&state.db).await?;
+            // Sign-in writes these columns; refuse to start (and let r9-deploy roll back)
+            // rather than break desktop sign-in when migration 017 was not applied.
+            sqlx::query("SELECT l.client_kind,l.user_agent,l.ip_hash,l.created_at,l.last_seen_at,l.mfa_at,f.client_kind,t.client_kind,m.role,a.mfa,e.kind FROM login_sessions l,login_flows f,login_tickets t,admin_members m,(SELECT user_id AS mfa FROM admin_mfa) a,auth_events e LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 017) is missing: {e}"))?;
+            // Every audit insert fires the event trigger; without migration 018 those writes would fail.
+            sqlx::query("SELECT c.value,e.id,h.service,a.key,m.minute FROM admin_event_clock c,admin_events e,service_heartbeats h,app_settings a,metrics_minutely m LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 018) is missing: {e}"))?;
+            // Playback and sign-in record usage; without migration 019 those inserts only log, but the admin pages would fail.
+            sqlx::query("SELECT u.id,n.id,r.user_id,b.id,p.id,v.id FROM usage_events u,admin_notifications n,admin_notification_reads r,backup_runs b,plugins p,plugin_versions v LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 019) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -163,7 +208,8 @@ impl AppState {
             else {for sql in ["SET statement_timeout='15s'","SET lock_timeout='5s'","SET idle_in_transaction_session_timeout='30s'"] {sqlx::query(sql).execute(&mut *connection).await?;}}Ok(())
         })).connect(&config.database_url).await?;
         sqlx::query("SELECT a.id FROM asset_registry a JOIN samples s ON s.id=a.id JOIN packs p ON p.id=s.pack_id JOIN users u ON 1=0 LIMIT 0").execute(&db).await?;
-        Ok(Self{sources:Arc::new(sources::Sources::new(&config)?),verifier:auth::verifier(&config),status_db:status_pool(&config,&db)?,db,config:Arc::new(config),http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(300)).build()?})
+        Ok(Self{sources:Arc::new(sources::Sources::new(&config)?),verifier:auth::verifier(&config),status_db:status_pool(&config,&db)?,db,config:Arc::new(config),http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15)).timeout(std::time::Duration::from_secs(300)).build()?,
+            events:Default::default(),host:Default::default(),request_stats:Default::default()})
     }
     /// Prime bounded metadata/credential prerequisites only; never fetch audio.
     pub async fn warm_media(&self){
@@ -230,8 +276,27 @@ impl AppState {
             include_str!("../migrations/013_media_previews.sql"),
             include_str!("../migrations/014_sound_features.sql"),
             include_str!("../migrations/015_artists.sql"),
+            include_str!("../migrations/017_admin_rbac.sql"),
+            include_str!("../migrations/018_admin_events.sql"),
+            include_str!("../migrations/019_admin_modules.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
+        }
+        for (table, column, definition) in ADMIN_AUTH_COLUMNS {
+            if missing_column(sqlx::query(&format!("SELECT {column} FROM {table} LIMIT 0")).execute(&db).await)? {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&db).await?;
+            }
+        }
+        if sqlite {
+            sqlx::raw_sql(&admin_events::audit_trigger_sqlite()).execute(&db).await?;
+        } else {
+            sqlx::raw_sql(&admin_events::audit_trigger_postgres()).execute(&db).await?;
+        }
+        if sqlite {
+            sqlx::raw_sql("CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END; CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END;")
+                .execute(&db).await?;
+        } else {
+            sqlx::raw_sql(AUDIT_APPEND_ONLY_PG).execute(&db).await?;
         }
         for (column, definition) in [
             ("cover_asset_id", "TEXT"),
@@ -302,6 +367,9 @@ impl AppState {
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .timeout(std::time::Duration::from_secs(300))
                 .build()?,
+            events: Default::default(),
+            host: Default::default(),
+            request_stats: Default::default(),
         };
         state.sources.migrate_on_demand(&state).await?;
         if state
@@ -342,6 +410,42 @@ impl AppState {
         Ok(state)
     }
 }
+/// PostgreSQL guard: audit rows can be added, never changed or removed (TRUNCATE
+/// stays possible for the database owner only, outside the app role's grants).
+pub const AUDIT_APPEND_ONLY_PG: &str = "CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();";
+
+/// The Admin Web schema for a production PostgreSQL that runs with
+/// `SAMPLEVAULT_EXISTING_SCHEMA=1` (no automatic migrations): migrations 017–019,
+/// the added auth columns and both audit triggers, in one transaction. Additive and
+/// idempotent. Printed by `samplevault-server --admin-postgres-sql` and kept in
+/// `deploy/admin-postgres.sql`; a test fails if the two drift apart.
+pub fn admin_postgres_sql() -> String {
+    let mut sql = String::from(
+        "-- Generated by `samplevault-server --admin-postgres-sql`. Do not edit by hand.\n\
+         -- Run as samplevault_app (owner of the public schema), e.g.\n\
+         --   docker exec -i <postgres> psql -v ON_ERROR_STOP=1 -U samplevault_app -d samplevault < admin-postgres.sql\n\
+         -- Additive only: CREATE ... IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, CREATE OR REPLACE triggers.\n\
+         BEGIN;\n\n",
+    );
+    sql.push_str(include_str!("../migrations/017_admin_rbac.sql"));
+    sql.push_str("\n-- Auth columns used by Admin Web sessions (desktop sessions keep working with NULLs).\n");
+    for (table, column, definition) in ADMIN_AUTH_COLUMNS {
+        sql.push_str(&format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition};\n"));
+    }
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/018_admin_events.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/019_admin_modules.sql"));
+    sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
+    sql.push_str(&admin_events::audit_trigger_postgres());
+    sql.push_str("\n\n-- The audit log is append-only.\n");
+    sql.push_str(AUDIT_APPEND_ONLY_PG);
+    sql.push_str("\n\nCOMMIT;\n");
+    sql
+}
+
 pub fn router(state: AppState) -> Router {
     let origins: Vec<HeaderValue> = state
         .config
@@ -497,7 +601,50 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/users/{id}/status", put(routes::user_status))
         .route("/v1/admin/orders", get(routes::orders))
         .route("/v1/admin/credits/adjust", post(routes::adjust_credits))
-        .route("/v1/admin/audit", get(routes::audit))
+        .route("/v1/admin/audit", get(admin::audit_log))
+        .route("/v1/admin/audit/export.csv", get(admin::audit_export))
+        .route("/v1/admin/me", get(admin::me))
+        .route("/v1/admin/members", get(admin::members))
+        .route("/v1/admin/members/{user}", put(admin::set_member))
+        .route("/v1/admin/members/{user}/remove", post(admin::remove_member))
+        .route("/v1/admin/members/{user}/mfa-reset", post(admin::mfa_reset))
+        .route("/v1/admin/sessions", get(admin::sessions))
+        .route("/v1/admin/sessions/{id}/revoke", post(admin::revoke_session))
+        .route("/v1/admin/users/{id}/logout-all", post(admin::logout_all))
+        .route("/v1/admin/auth-events", get(admin::auth_events))
+        .route("/v1/admin/mfa/setup", post(admin::mfa_setup))
+        .route("/v1/admin/mfa/verify", post(admin::mfa_verify).layer(DefaultBodyLimit::max(4096)))
+        .route("/v1/admin/mfa/disable", post(admin::mfa_disable))
+        .route("/v1/admin/stream", get(admin_events::stream))
+        .route("/v1/admin/events", get(admin_events::poll_events))
+        .route("/v1/admin/system", get(monitor::system))
+        .route("/v1/admin/metrics/history", get(monitor::history))
+        .route("/v1/admin/overview", get(admin_modules::overview))
+        .route("/v1/admin/accounts", get(admin_modules::accounts))
+        .route("/v1/admin/accounts/bulk", post(admin_modules::accounts_bulk))
+        .route("/v1/admin/accounts/{id}", get(admin_modules::account))
+        .route("/v1/admin/jobs", get(admin_modules::jobs))
+        .route("/v1/admin/jobs/stats", get(admin_modules::job_stats))
+        .route("/v1/admin/jobs/bulk", post(admin_modules::jobs_bulk))
+        .route("/v1/admin/jobs/{id}/{action}", post(admin_modules::job_action))
+        .route("/v1/admin/library/issues", get(admin_modules::library_issues))
+        .route("/v1/admin/library/reindex", post(admin_modules::library_reindex))
+        .route("/v1/admin/library/reanalyze", post(admin_modules::library_reanalyze))
+        .route("/v1/admin/storage", get(admin_modules::storage))
+        .route("/v1/admin/analytics", get(admin_modules::analytics))
+        .route("/v1/admin/analytics/export.csv", get(admin_modules::analytics_export))
+        .route("/v1/admin/settings", get(admin_modules::settings))
+        .route("/v1/admin/settings/{key}", put(admin_modules::set_setting))
+        .route("/v1/admin/notifications", get(admin_modules::notifications).post(admin_modules::announce))
+        .route("/v1/admin/notifications/read", post(admin_modules::notifications_read))
+        .route("/v1/admin/backups", get(admin_modules::backups))
+        .route("/v1/admin/backups/restore-request", post(admin_modules::restore_request))
+        .route("/v1/admin/releases", get(admin_modules::releases))
+        .route("/v1/admin/releases/{id}", post(admin_modules::release_action))
+        .route("/v1/admin/plugins", get(admin_modules::plugins))
+        .route("/v1/admin/plugins/{id}", put(admin_modules::save_plugin))
+        .route("/v1/admin/plugins/{id}/versions", post(admin_modules::add_plugin_version))
+        .route("/v1/admin/subscriptions", get(admin_modules::subscriptions))
         .route("/v1/admin/uploads", post(routes::create_upload))
         .route(
             "/v1/admin/uploads/{id}/complete",
@@ -507,10 +654,12 @@ pub fn router(state: AppState) -> Router {
         .layer(
             CorsLayer::new()
                 .allow_origin(origins)
-                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH])
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE])
                 .allow_headers([
                     axum::http::header::CONTENT_TYPE,
                     axum::http::header::AUTHORIZATION,
+                    axum::http::HeaderName::from_static("idempotency-key"),
+                    axum::http::HeaderName::from_static("last-event-id"),
                 ]),
         )
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
@@ -525,12 +674,19 @@ pub fn router(state: AppState) -> Router {
     } else {
         api
     };
-    let api = api.with_state(state);
+    let stats = state.request_stats.clone();
+    let api = api
+        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(stats, monitor::track));
     hardening::harden(api, hardening::Limits::from_env(), true)
 }
 
 #[cfg(test)]
 mod security_tests;
+#[cfg(test)]
+mod admin_tests;
+#[cfg(test)]
+mod admin_module_tests;
 
 fn missing_column<T>(result:Result<T,sqlx::Error>)->Result<bool,sqlx::Error>{
     match result {

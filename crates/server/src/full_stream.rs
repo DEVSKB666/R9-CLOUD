@@ -1,6 +1,6 @@
 //! Authenticated original-byte playback; no desktop derivative and no original staging.
 use crate::{
-    auth::{Claims, Owner},
+    auth::Claims,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -94,7 +94,7 @@ pub async fn internal_metrics(
     }
     Ok(Json(value))
 }
-pub async fn admin_status(State(s): State<AppState>, _: Owner) -> ApiResult<Json<Value>> {
+pub async fn admin_status(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let mut value = metrics(&s).await;
     if enabled(&s) {
         let base = std::env::var("MEDIA_INTERNAL_URL").unwrap_or("http://media:8788".into());
@@ -257,10 +257,13 @@ fn throttle(user: &str) -> ApiResult<()> {
 }
 pub async fn grant(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Listener(user): Listener,
     Json(input): Json<Input>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
+    let listener = user.sub.clone();
     let (mut g, access_ms, source_ms) = authorize_playback(&s, user, input).await?;
+    crate::admin_modules::record_usage(&s, &listener, "stream", &g.sample, &headers);
     let verified = g.verified.as_ref().ok_or_else(|| ApiError::config("Media source"))?;
     let (bytes, codec_start) = (verified.source.size, verified.codec_start);
     let url = grant_url(&s, &mut g)?;

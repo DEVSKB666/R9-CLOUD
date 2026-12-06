@@ -32,6 +32,42 @@ jobs:
       - run: npm ci && npm run build
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious
+  # Admin Web schema and SQL on real PostgreSQL (no Docker needed on developer machines).
+  admin-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: samplevault
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPASSWORD: ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client libflac-dev pkg-config
+      - name: Production-shaped schema, then the Admin Web SQL twice (must be additive and idempotent)
+        run: |
+          psql -U postgres -d samplevault -v ON_ERROR_STOP=1 -c "CREATE ROLE samplevault_app LOGIN PASSWORD 'ci-only'; ALTER SCHEMA public OWNER TO samplevault_app;"
+          for f in crates/server/migrations/0{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15}_*.sql; do
+            psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f "$f" >/dev/null
+          done
+          psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f deploy/admin-postgres.sql
+          psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f deploy/admin-postgres.sql
+          # Audit rows are append-only and fan out into ordered admin events.
+          psql -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -c "INSERT INTO audit_log(id,actor_id,action,target_id,before_json,after_json,reason,created_at) VALUES ('ci-1','owner','account.status','u','{}','{}','ci check',1);"
+          test "$(psql -tA -U samplevault_app -d samplevault -c 'SELECT count(*) FROM admin_events')" = 2
+          ! psql -U samplevault_app -d samplevault -c "DELETE FROM audit_log" 2>/dev/null
+      - name: Admin API suites on PostgreSQL
+        env:
+          SAMPLEVAULT_TEST_PG_ADMIN_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+        run: cargo test -p samplevault-server --lib --locked admin_
   # Windows: build the desktop app and run its tests on a real Windows runner
   # (MSVC toolchain, WebView2, Windows keyring backend).
   windows:
@@ -58,6 +94,10 @@ jobs:
           retention-days: 7
   secrets:
     runs-on: ubuntu-latest
+    # gitleaks-action lists the pull request's commits through the API.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }

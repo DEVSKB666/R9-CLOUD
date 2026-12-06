@@ -1,5 +1,5 @@
 //! Durable, metadata-only waveform analysis for Owner Pilot.
-use crate::{auth::{Owner, User}, error::{ApiError, ApiResult}, AppState};
+use crate::{auth::User, error::{ApiError, ApiResult}, AppState};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use axum::{extract::{Path, State}, Json};
@@ -194,7 +194,7 @@ pub async fn prioritize(State(s): State<AppState>, User(user): User, Json(input)
     Ok(Json(json!({"ok":true})))
 }
 
-pub async fn status(State(s): State<AppState>, _: Owner) -> ApiResult<Json<Value>> {
+pub async fn status(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT j.state,count(*) AS n FROM source_jobs j JOIN samples s ON s.id=j.payload
         JOIN asset_registry a ON a.id=s.id JOIN packs p ON p.id=s.pack_id
         WHERE j.kind='waveform-v3' AND j.id='waveform-v3:' || s.id || ':' || a.version

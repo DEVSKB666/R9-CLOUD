@@ -28,8 +28,16 @@ impl FromRequestParts<AppState> for ProgressOwner {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::unauthenticated)?;
         let Claims { sub, .. } = s.verifier.verify(token).await?;
-        if s.config.owner_user_id.is_empty() || sub != s.config.owner_user_id {
-            return Err(ApiError::forbidden());
+        let owner = !s.config.owner_user_id.is_empty() && sub == s.config.owner_user_id;
+        if !owner {
+            // Other staff roles all hold admin.read; resolved on the read-only pool.
+            let staff: Option<String> = sqlx::query_scalar("SELECT role FROM admin_members WHERE user_id=$1")
+                .bind(&sub)
+                .fetch_optional(&s.status_db)
+                .await?;
+            if staff.as_deref().and_then(crate::rbac::Role::assignable).is_none() {
+                return Err(ApiError::forbidden());
+            }
         }
         let status: Option<String> = sqlx::query_scalar("SELECT status FROM users WHERE id=$1")
             .bind(sub)

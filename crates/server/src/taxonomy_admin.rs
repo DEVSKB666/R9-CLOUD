@@ -1,12 +1,14 @@
 //! Stable, evidence-based facets; manual metadata remains authoritative.
-use crate::{AppState,auth::Owner,error::ApiResult};
+use crate::{AppState,error::ApiResult};
 use axum::{extract::State,Json};use serde_json::{json,Value};use sqlx::Row;use sha2::{Digest,Sha256};
 fn category_id(kind:&str,label:&str)->String{hex::encode(Sha256::digest(format!("taxonomy-v1:{kind}:{}",samplevault_library::taxonomy::words(label)).as_bytes()))}
-pub async fn status(State(s):State<AppState>,_:Owner)->ApiResult<Json<Value>>{
+pub async fn status(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::Read>)->ApiResult<Json<Value>>{
  let n:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_metadata_base WHERE payload NOT LIKE '%\"taxonomyVersion\":1%'").fetch_one(&s.db).await?;Ok(Json(json!({"pending":n,"version":1})))
 }
-pub async fn reconcile(State(s):State<AppState>,_:Owner)->ApiResult<Json<Value>>{
- let n=work(&s).await?;let removed=cleanup(&s).await?;Ok(Json(json!({"updated":n,"removed":removed})))
+pub async fn reconcile(State(s):State<AppState>,crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>)->ApiResult<Json<Value>>{
+ let n=work(&s).await?;let removed=cleanup(&s).await?;
+ crate::admin::audit_now(&s,&actor.sub,"taxonomy.reconcile","categories",json!({"updated":n,"removed":removed}),"Reconciled catalog taxonomy").await?;
+ Ok(Json(json!({"updated":n,"removed":removed})))
 }
 pub async fn enrich(s:&AppState,id:&str,mut value:Value)->anyhow::Result<()> {
  let source=format!("{}/{}/{}",value["pack"].as_str().unwrap_or(""),value["folderPath"].as_str().unwrap_or(""),value["filename"].as_str().unwrap_or(""));

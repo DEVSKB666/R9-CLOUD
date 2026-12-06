@@ -1,6 +1,5 @@
 //! Owner-only SampleDrive discovery. Source links never enter the customer catalog.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -141,7 +140,7 @@ pub struct ListQuery {
 }
 pub async fn list(
     State(s): State<AppState>,
-    _owner: Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     if q.text.len() > 200 {
@@ -179,7 +178,7 @@ fn one() -> u32 {
 }
 pub async fn sync(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Json(input): Json<SyncInput>,
 ) -> ApiResult<Json<Value>> {
     if input.page == 0 || input.page > 10000 {
@@ -231,7 +230,7 @@ pub struct JsonInput {
 }
 pub async fn import_json(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Json(input): Json<JsonInput>,
 ) -> ApiResult<Json<Value>> {
     if input.packs.is_empty() || input.packs.len() > 1000 {
@@ -253,7 +252,7 @@ pub struct ImportInput {
 }
 pub async fn enqueue(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Json(input): Json<ImportInput>,
 ) -> ApiResult<Json<Value>> {
     if !crate::sources::Sources::configured(&s) {
@@ -323,7 +322,7 @@ pub struct ActionInput {
 }
 pub async fn action(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SourcesManage>,
     Path((id, action)): Path<(String, String)>,
     Json(input): Json<ActionInput>,
 ) -> ApiResult<Json<Value>> {

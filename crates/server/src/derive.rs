@@ -504,7 +504,7 @@ pub async fn waveform_v4(
 }
 
 /// `GET /v1/admin/derive`: instant-preview progress for the Owner console.
-pub async fn status(State(s): State<AppState>, _owner: crate::auth::Owner) -> ApiResult<Json<Value>> {
+pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let now = crate::routes::now();
     let jobs = sqlx::query("SELECT state,count(*) AS n FROM source_jobs WHERE kind=$1 GROUP BY state")
         .bind(JOB)
@@ -547,13 +547,14 @@ pub async fn status(State(s): State<AppState>, _owner: crate::auth::Owner) -> Ap
 }
 
 /// `POST /v1/admin/derive/retry`: requeue failed derive jobs.
-pub async fn retry(State(s): State<AppState>, _owner: crate::auth::Owner) -> ApiResult<Json<Value>> {
+pub async fn retry(State(s): State<AppState>, crate::rbac::Staff(actor, ..): crate::rbac::Staff<crate::rbac::perm::JobsManage>) -> ApiResult<Json<Value>> {
     let n = sqlx::query("UPDATE source_jobs SET state='queued',attempts=0,next_attempt=$1,error='' WHERE kind=$2 AND state='failed'")
         .bind(crate::routes::now())
         .bind(JOB)
         .execute(&s.db)
         .await?
         .rows_affected();
+    crate::admin::audit_now(&s, &actor.sub, "job.retry", JOB, json!({"requeued": n}), "Retried failed instant previews").await?;
     Ok(Json(json!({"requeued": n})))
 }
 
@@ -644,10 +645,10 @@ mod tests {
     async fn status_reports_progress_for_the_owner() {
         let (_dir, s) = crate::security_tests::setup().await;
         enqueue(&s.db, "x", "v1", false).await.unwrap();
-        let Json(body) = status(State(s.clone()), crate::auth::Owner(crate::auth::Claims {
+        let Json(body) = status(State(s.clone()), crate::rbac::Staff::internal(crate::auth::Claims {
             sub: "owner".into(), exp: u64::MAX, iss: String::new(), email: String::new(),
-            aal: "aal1".into(), role: String::new(),
-        })).await.unwrap();
+            aal: "aal1".into(), role: String::new(), amr: String::new(),
+        }, crate::rbac::Role::Owner)).await.unwrap();
         assert_eq!(body["queued"], 1);
         assert_eq!(body["ready"], 0);
         assert!(body["total"].as_i64().unwrap() >= 0);

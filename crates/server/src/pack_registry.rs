@@ -461,7 +461,7 @@ pub async fn resolve(s: &AppState, id: &str) -> Result<String> {
 }
 pub async fn list(
     axum::extract::State(s): axum::extract::State<AppState>,
-    _owner: crate::auth::Owner,
+    _owner: crate::rbac::Staff<crate::rbac::perm::Read>,
 ) -> crate::error::ApiResult<axum::Json<Value>> {
     let rows=sqlx::query("SELECT id,title FROM packs WHERE status='published' AND EXISTS(SELECT 1 FROM samples WHERE pack_id=packs.id AND status='published') ORDER BY title").fetch_all(&s.db).await?;
     let pending: i64 =
@@ -487,7 +487,7 @@ pub struct Merge {
 }
 pub async fn merge(
     axum::extract::State(s): axum::extract::State<AppState>,
-    crate::auth::Owner(owner): crate::auth::Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,
     axum::Json(input): axum::Json<Merge>,
 ) -> crate::error::ApiResult<axum::Json<Value>> {
     use crate::error::ApiError;

@@ -1,6 +1,5 @@
 //! Optional Google Images via Serper. Local Drive artwork always wins.
 use crate::{
-    auth::Owner,
     error::{ApiError, ApiResult},
     AppState,
 };
@@ -25,7 +24,7 @@ async fn key(s: &AppState) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
-pub async fn status(State(s): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
+pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT state,COUNT(*) AS n FROM pack_web_covers GROUP BY state")
         .fetch_all(&s.db)
         .await?;
@@ -46,7 +45,7 @@ pub struct Settings {
 }
 pub async fn configure(
     State(s): State<AppState>,
-    Owner(owner): Owner,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
     Json(input): Json<Settings>,
 ) -> ApiResult<Json<Value>> {
     if input.api_key.len() < 16
@@ -298,7 +297,7 @@ mod tests {
 }
 
 #[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)] pub struct Control{action:String,pack_id:Option<String>,image_url:Option<String>}
-pub async fn control(State(s):State<AppState>,Owner(owner):Owner,Json(input):Json<Control>)->ApiResult<Json<Value>>{
+pub async fn control(State(s):State<AppState>,crate::rbac::Staff(owner, role, ..): crate::rbac::Staff<crate::rbac::perm::CatalogWrite>,Json(input):Json<Control>)->ApiResult<Json<Value>>{
  match input.action.as_str(){
  "retry"=>{sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state IN ('failed','local') AND ($1='' OR pack_id=$1)").bind(input.pack_id.as_deref().unwrap_or("")).execute(&s.db).await?;},
  "search"=>{if key(&s).await?.is_none(){return Err(ApiError::bad("Connect Serper before searching"));}work_one(&s).await?;},
@@ -306,6 +305,6 @@ pub async fn control(State(s):State<AppState>,Owner(owner):Owner,Json(input):Jso
  "select"|"preview"=>{let pack=input.pack_id.as_deref().ok_or_else(||ApiError::bad("Choose pack"))?;let url=input.image_url.as_deref().ok_or_else(||ApiError::bad("Choose candidate"))?;
  if sqlx::query("SELECT 1 FROM pack_cover_candidates WHERE pack_id=$1 AND image_url=$2").bind(pack).bind(url).fetch_optional(&s.db).await?.is_none(){return Err(ApiError::bad("Unknown cover candidate"));}
  let response=crate::sampledrive::public_get(&crate::sampledrive::safe_url(url)?,Arc::new(reqwest::cookie::Jar::default())).await?.error_for_status().map_err(anyhow::Error::from)?;let bytes=crate::sampledrive::bounded_body(response,10*1024*1024).await?;if input.action=="preview" {use base64::Engine;let (small,_)=tokio::task::spawn_blocking(move||crate::covers::normalize(bytes)).await.map_err(anyhow::Error::from)??;return Ok(Json(json!({"url":format!("data:image/webp;base64,{}",base64::engine::general_purpose::STANDARD.encode(small))})));}let cover=crate::covers::store(&s,bytes).await?;
- let _=crate::covers::select_pack(State(s.clone()),Owner(owner),axum::extract::Path(pack.to_owned()),Json(crate::covers::Selection{cover_asset_id:Some(cover)})).await?;
+ let _=crate::covers::select_pack(State(s.clone()),crate::rbac::Staff::internal(owner, role),axum::extract::Path(pack.to_owned()),Json(crate::covers::Selection{cover_asset_id:Some(cover)})).await?;
  },_=>return Err(ApiError::bad("Unknown cover action"))};Ok(Json(json!({"ok":true})))
 }
