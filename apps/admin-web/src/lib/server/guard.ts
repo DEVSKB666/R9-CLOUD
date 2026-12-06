@@ -39,5 +39,5 @@ export function allowedCorePath(path: string): boolean {
   if (!/^v1\/[A-Za-z0-9._~\-/:%]+$/.test(path) || path.includes("..") || path.includes("//")) return false;
   if (path === "v1/admin/mfa/verify" || path === "v1/admin/stream") return false;
   if (path.startsWith("v1/admin/")) return true;
-  return ["v1/categories", "v1/previews/lookup"].includes(path) || /^v1\/waveforms\/[A-Za-z0-9-]{1,64}\/v4$/.test(path);
+  return ["v1/categories", "v1/previews/lookup"].includes(path) || /^v1\/waveforms\/[A-Za-z0-9-]{1,64}\/v4$/.test(path) || /^v1\/covers\/[A-Za-z0-9-]{1,64}\/image$/.test(path);
 }

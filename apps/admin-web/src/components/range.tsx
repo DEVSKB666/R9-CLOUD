@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
 import { Select } from "./ui/field";
 
 const DAY = 86_400_000;
@@ -16,7 +17,8 @@ export function useRange(defaultDays = 7) {
   const params = useSearchParams();
   const raw = Number(params.get("days") ?? defaultDays);
   const days = [1, 7, 30, 90].includes(raw) ? raw : defaultDays;
-  const now = Date.now();
+  // Pinned at mount so the query key (and the range) stay stable across renders.
+  const [now] = useState(() => Date.now());
   const to = days >= 7 ? (Math.floor(now / DAY) + 1) * DAY : Math.ceil(now / 60_000) * 60_000;
   return { days, from: to - days * DAY, to };
 }
