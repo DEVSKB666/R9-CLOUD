@@ -29,6 +29,14 @@ const CRITICAL: &[&str] = &["api", "media", "postgres", "tunnel", "admin", "9rou
 const NO_STOP: &[&str] = &["api", "tunnel", "agent"];
 /// Five minutes of 5-second samples.
 const HOT_SAMPLES: u32 = 60;
+/// Background workers: their CPU limit is there to hold them back, so a full
+/// limit while a batch runs is normal. Only an hour of it is worth a look.
+const BATCH: &[&str] = &["covers", "worker", "waveforms", "derive", "import", "catalog-previews"];
+const BATCH_HOT_SAMPLES: u32 = 720;
+
+fn is_batch(name: &str) -> bool {
+    BATCH.contains(&name)
+}
 
 #[derive(Default)]
 struct Seen {
@@ -133,7 +141,11 @@ fn alerts(ops: &mut Ops, containers: &[Value], services: &[Value], now: i64) -> 
         }
         seen.cpu_hot = if state == "running" && hot(c["cpu"].as_f64().unwrap_or(0.0), cpu_limit) { seen.cpu_hot + 1 } else { 0 };
         seen.mem_hot = if state == "running" && hot(c["mem"].as_f64().unwrap_or(0.0), mem_limit) { seen.mem_hot + 1 } else { 0 };
-        if seen.cpu_hot == HOT_SAMPLES {
+        if is_batch(&name) {
+            if seen.cpu_hot == BATCH_HOT_SAMPLES {
+                out.push((format!("container-cpu:{id}"), "info", format!("{name} ทำงานเต็ม CPU limit มา 1 ชั่วโมง"), format!("{name} เป็นงานเบื้องหลังที่ถูกจำกัด CPU ไว้ การใช้เต็ม limit ระหว่างทำงานชุดใหญ่เป็นเรื่องปกติ แต่ต่อเนื่อง 1 ชั่วโมงแล้ว ลองดูว่ามีงานค้างหรือวนซ้ำหรือไม่")));
+            }
+        } else if seen.cpu_hot == HOT_SAMPLES {
             out.push((format!("container-cpu:{id}"), "warning", format!("{name} ใช้ CPU เกิน 90%"), format!("{name} ใช้ CPU เกิน 90% ของ limit ต่อเนื่อง 5 นาที")));
         }
         if seen.mem_hot == HOT_SAMPLES {
@@ -426,6 +438,27 @@ async fn refresh_cloudflare(s: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_background_worker_is_not_an_alarm() {
+        let busy = |service: &str| {
+            let mut c = json!({"id": format!("id-{service}"), "short": service, "state": "running", "health": "", "restarts": 0, "oomKilled": false, "cpu": 50.0, "cpuLimit": 0.5, "mem": 1, "memLimit": 1000.0});
+            c["name"] = json!(service);
+            c
+        };
+        let mut ops = Ops::default();
+        let mut fired = Vec::new();
+        for tick in 0..BATCH_HOT_SAMPLES {
+            for (key, severity, ..) in alerts(&mut ops, &[busy("covers"), busy("api")], &[], i64::from(tick) * 5000) {
+                fired.push((key, severity, tick));
+            }
+        }
+        assert_eq!(fired.iter().filter(|f| f.0 == "container-cpu:id-api").count(), 1, "the API warns after five minutes");
+        assert!(fired.iter().any(|f| f.0 == "container-cpu:id-api" && f.1 == "warning" && f.2 == HOT_SAMPLES - 1));
+        let covers: Vec<_> = fired.iter().filter(|f| f.0 == "container-cpu:id-covers").collect();
+        assert_eq!(covers.len(), 1, "a worker only after an hour: {fired:?}");
+        assert_eq!((covers[0].1, covers[0].2), ("info", BATCH_HOT_SAMPLES - 1));
+    }
 
     fn container(id: &str, service: &str, state: &str, restarts: i64) -> Value {
         json!({"id": id, "name": format!("samplevault-owner-{service}-1"), "project": "samplevault-owner", "service": service, "state": state, "health": "", "restarts": restarts, "oomKilled": false, "cpu": 10.0, "mem": 100, "netRx": 1000, "netTx": 2000, "at": 0})
