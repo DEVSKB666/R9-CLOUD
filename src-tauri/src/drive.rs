@@ -616,21 +616,23 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
     }
     let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone())?;
     let mut packs = Vec::new();
+    let mut notified = false;
     if initial {
         if added > 0 {
             catalog.notify("Library connected", &format!("{added} sounds added to your library"), "", "")?;
+            notified = true;
         }
+        catalog.remember_packs()?;
     } else {
         for (pack, arrival) in &arrived {
-            // A pack whose every sound just arrived is a new pack.
+            // A pack whose every sound just arrived is a new pack. A pack
+            // published in batches is announced by its first batch only.
             let total = state.library.pack_sample_count(pack)?;
             let new_pack = total <= arrival.count;
-            catalog.notify(
-                if new_pack { "New pack arrived" } else { "New sounds" },
-                &format!("{} sounds", arrival.count),
-                "",
-                pack,
-            )?;
+            if !catalog.notify_pack(&arrival.pack_id, pack, total, new_pack)? {
+                continue;
+            }
+            notified = true;
             packs.push(json!({
                 "pack": pack,
                 "packId": arrival.pack_id,
@@ -643,7 +645,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
     if changed > 0 {
         refresh_facets(&state.library).await;
     }
-    Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs}))
+    Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs,"notified":notified}))
 }
 
 #[derive(Default)]
@@ -691,6 +693,9 @@ pub fn catalog_failure_status(error: &anyhow::Error) -> &'static str {
 pub fn announce(app: &tauri::AppHandle, result: &Value) {
     if result["changed"].as_u64().unwrap_or(0) > 0 {
         let _ = app.emit("library-changed", ());
+    }
+    // The bell only lights up for something new to read.
+    if result["notified"] == true {
         let _ = app.emit("cloud-notification", ());
     }
     if result["packs"].as_array().is_some_and(|p| !p.is_empty()) {
@@ -710,18 +715,18 @@ pub async fn after_sync(app: &tauri::AppHandle, library: &r9_cloud_library::Libr
 }
 
 async fn refresh_facets(library: &r9_cloud_library::Library) -> bool {
-    let library = library.clone();
-    match tauri::async_runtime::spawn_blocking(move || library.classify_pending()).await {
-        Ok(Ok(count)) => count > 0,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "Catalog classification deferred");
-            false
+    // The library can be busy (covers, waveforms, another sync): retry a few
+    // times instead of leaving the sound types empty until the next change.
+    for attempt in 0..3u64 {
+        let task = library.clone();
+        match tauri::async_runtime::spawn_blocking(move || task.classify_pending()).await {
+            Ok(Ok(count)) => return count > 0,
+            Ok(Err(error)) => tracing::warn!(%error, attempt, "Catalog classification deferred"),
+            Err(error) => tracing::warn!(%error, attempt, "Catalog classification task failed"),
         }
-        Err(error) => {
-            tracing::warn!(%error, "Catalog classification task failed");
-            false
-        }
+        tokio::time::sleep(std::time::Duration::from_secs(3 * (attempt + 1))).await;
     }
+    false
 }
 
 pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
@@ -769,6 +774,10 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
         let _ = app.emit("catalog-status", json!({ "status": status }));
         if let Err(error) = result {
             tracing::debug!(%error,"Live catalog reconnecting");
+            // Pages saved before the failure still get their sound types now.
+            if refresh_facets(&state.library).await {
+                let _ = app.emit("library-changed", ());
+            }
         }
         if connected_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(30)) {
             failures = 0;
@@ -1199,31 +1208,38 @@ mod transfer_tests {
     }
 
     #[tokio::test]
-    async fn new_sounds_are_told_pack_by_pack() {
+    async fn each_new_pack_is_told_once() {
         let sample = |id: char, pack: &str| json!({"action":"upsert","sample":{"id":id.to_string().repeat(64),"name":"S","filename":"s.wav","packName":pack,"packId":format!("id-{pack}"),"coverAssetId":"c".repeat(64)}});
         let first = json!({"cursor":"00000000000000000001","hasMore":false,"events":[sample('a',"Old Pack")]}).to_string();
         let second = json!({"cursor":"00000000000000000004","hasMore":false,"events":[sample('b',"Fresh Pack"),sample('c',"Fresh Pack"),sample('d',"Old Pack")]}).to_string();
+        // The rest of the same upload arrives in a later batch.
+        let third = json!({"cursor":"00000000000000000006","hasMore":false,"events":[sample('e',"Fresh Pack"),sample('f',"Fresh Pack")]}).to_string();
         let t = tempfile::tempdir().unwrap();
-        let (port, server) = catalog_pages(vec![first, second]).await;
+        let (port, server) = catalog_pages(vec![first, second, third]).await;
         let state = state(&t, port);
         let connected = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
         assert_eq!(connected["packs"], json!([])); // the first sync is the library connecting, not news
         let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
-        server.await.unwrap();
+        // Only the new pack is news; a sound added to a pack the user has is not.
         assert_eq!(
             result["packs"],
-            json!([
-                {"pack":"Fresh Pack","packId":"id-Fresh Pack","count":2,"newPack":true,"coverAssetId":"c".repeat(64)},
-                {"pack":"Old Pack","packId":"id-Old Pack","count":1,"newPack":false,"coverAssetId":"c".repeat(64)},
-            ])
+            json!([{"pack":"Fresh Pack","packId":"id-Fresh Pack","count":2,"newPack":true,"coverAssetId":"c".repeat(64)}])
         );
-        let told = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap().notifications(false).unwrap();
-        let told: Vec<(String, String, String)> = told.as_array().unwrap().iter()
-            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into()))
+        assert_eq!(result["notified"], true);
+        let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap();
+        catalog.notifications(true).unwrap(); // the user opens the bell
+        let later = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(later["packs"], json!([]), "the same pack is not announced again");
+        assert_eq!(later["notified"], false, "the bell stays quiet");
+        let told = catalog.notifications(false).unwrap();
+        let told: Vec<(String, String, String, bool)> = told.as_array().unwrap().iter()
+            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into(), n["read"] == true))
             .collect();
-        assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "2 sounds".into())), "{told:?}");
-        assert!(told.contains(&("New sounds".into(), "Old Pack".into(), "1 sounds".into())), "{told:?}");
-        assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into())), "{told:?}");
+        assert_eq!(told.iter().filter(|n| n.1 == "Fresh Pack").count(), 1, "{told:?}");
+        assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "4 sounds".into(), true)), "{told:?}");
+        assert!(!told.iter().any(|n| n.1 == "Old Pack"), "{told:?}");
+        assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into(), true)), "{told:?}");
     }
 
     #[tokio::test]

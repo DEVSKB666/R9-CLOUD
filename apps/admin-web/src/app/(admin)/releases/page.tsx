@@ -84,7 +84,9 @@ export default function ReleasesPage() {
     invalidate: [keys.releases],
   });
   const d = q.data;
-  const channel = chosenChannel || d?.defaultChannel || "stable";
+  // Every version by default: Beta builds come out on each merge and would
+  // otherwise be hidden behind the Stable filter.
+  const channel = chosenChannel || "all";
   const visibleReleases = d?.releases.filter((release) => channel === "all" || release.draft || release.channel === channel) ?? [];
   const canPublish = !!d?.canPublish && canNow(me, "releases.publish");
 
@@ -169,7 +171,12 @@ export default function ReleasesPage() {
             <option value="beta">Beta</option>
             <option value="all">ทุกช่องทาง</option>
           </Select>
-          {!visibleReleases.length && <Empty title="ไม่มีรุ่นในช่องทางนี้" />}
+          {!visibleReleases.length &&
+            (d.releases.length ? (
+              <Empty title="ไม่มีเวอร์ชันในช่องทางนี้" />
+            ) : (
+              <Empty title="ยังไม่มีแอปเวอร์ชันที่เผยแพร่">ทุกครั้งที่ merge เข้า main ระบบจะ build เวอร์ชัน Beta ใหม่ให้ Mac และ Windows พร้อมรายละเอียดสิ่งที่แก้จาก pull request แล้วแสดงที่นี่</Empty>
+            ))}
           {visibleReleases.map((r) => (
             <Panel key={r.id}>
               <PanelHeader

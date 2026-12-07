@@ -11,4 +11,8 @@
       CopyFiles /SILENT "$LOCALAPPDATA\studio.samplevault.desktop\EBWebView" "$LOCALAPPDATA\com.r9clubradio.r9cloud"
     ${EndIf}
   ${EndIf}
+  ; Windows caches app icons: shortcuts and the taskbar keep showing the
+  ; previous icon after an update until the cache is told to refresh.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
 !macroend
