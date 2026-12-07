@@ -15,6 +15,10 @@ for (const query of [
   });
 }
 const dictionary: Record<string, string> = th;
+/** The language the app shows. */
+export function currentLanguage(): "th" | "en" {
+  return language;
+}
 export function t(value: string): string {
   if (language === "en" || !value) return value;
   const trimmed = value.trim();

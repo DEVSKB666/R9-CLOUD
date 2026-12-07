@@ -200,28 +200,32 @@ pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
         pack["featuredRank"] = json!(rank);
     }
     packs.sort_by_key(|p| p["featuredRank"].as_u64().unwrap_or(u64::MAX));
-    // What the AI found for each pack: tags with its description, and the artist.
-    let found = sqlx::query("SELECT logical_key,field,value FROM metadata_overrides WHERE field IN ('aiDescribe','aiArtist') AND logical_key LIKE 'pack:%'")
+    // What the AI found for each pack: tags with its description, the artist,
+    // and a Thai translation of the description.
+    let found = sqlx::query("SELECT logical_key,field,value FROM metadata_overrides WHERE field IN ('aiDescribe','aiArtist','aiThai') AND logical_key LIKE 'pack:%'")
         .fetch_all(&s.db)
         .await?;
-    let mut ai: std::collections::HashMap<String, (Value, Value)> = std::collections::HashMap::new();
+    let mut ai: std::collections::HashMap<String, (Value, Value, Value)> = std::collections::HashMap::new();
     for row in found {
         let value: Value = serde_json::from_str(&row.try_get::<String, _>("value")?).unwrap_or(Value::Null);
         if value["state"] != "found" {
             continue;
         }
-        let entry = ai.entry(row.try_get::<String, _>("logical_key")?.trim_start_matches("pack:").to_owned()).or_insert((Value::Null, Value::Null));
-        if row.try_get::<String, _>("field")? == "aiDescribe" {
-            entry.0 = value["tags"].clone();
-        } else {
-            entry.1 = json!({"name": value["artist"], "slug": value["slug"]});
+        let entry = ai.entry(row.try_get::<String, _>("logical_key")?.trim_start_matches("pack:").to_owned()).or_insert((Value::Null, Value::Null, Value::Null));
+        match row.try_get::<String, _>("field")?.as_str() {
+            "aiDescribe" => entry.0 = value["tags"].clone(),
+            "aiArtist" => entry.1 = json!({"name": value["artist"], "slug": value["slug"]}),
+            _ => entry.2 = value,
         }
     }
     for pack in &mut packs {
         let id = pack["id"].as_str().unwrap_or_default().to_owned();
-        let (tags, artist) = ai.get(&id).cloned().unwrap_or((Value::Null, Value::Null));
+        let (tags, artist, thai) = ai.get(&id).cloned().unwrap_or((Value::Null, Value::Null, Value::Null));
+        // Only a translation of the description as it reads now.
+        let th = if thai["source"] == pack["description"] { thai["th"].clone() } else { Value::Null };
         // Which parts the AI wrote, so the app can say so.
-        pack["ai"] = json!({ "description": tags.is_array(), "artist": !artist.is_null() });
+        pack["ai"] = json!({ "description": tags.is_array(), "artist": !artist.is_null(), "descriptionTh": !th.is_null() });
+        pack["descriptionTh"] = th;
         pack["tags"] = if tags.is_array() { tags } else { json!([]) };
         pack["artist"] = artist;
     }

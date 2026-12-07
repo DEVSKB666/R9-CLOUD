@@ -85,6 +85,6 @@ export function AiSearchChips({ w }: { w: Workspace }) {
 }
 
 /** A small mark for text the AI wrote. */
-export function AiBadge({ label = "AI" }: { label?: string }) {
-  return <span className="ai-badge" title={t("Made by AI")} aria-label={t("Made by AI")}><Sparkles size={11} />{label}</span>;
+export function AiBadge({ label = "AI", title = "Made by AI" }: { label?: string; title?: string }) {
+  return <span className="ai-badge" title={t(title)} aria-label={t(title)}><Sparkles size={11} />{label}</span>;
 }
