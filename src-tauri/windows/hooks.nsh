@@ -1,4 +1,4 @@
-﻿; R9 CLOUD installer hooks (Tauri NSIS).
+; R9 CLOUD installer hooks (Tauri NSIS).
 ; Before 0.2.0 the app's id was studio.samplevault.desktop. The product name and
 ; publisher did not change, so this install replaces the old one in place; the
 ; app moves its own data on first launch. Here the WebView data (settings kept
