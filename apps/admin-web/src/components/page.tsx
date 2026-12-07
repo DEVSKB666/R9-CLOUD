@@ -21,11 +21,14 @@ export function PageHeader({ title, description, actions }: { title: string; des
 }
 
 /** A headline number with the previous period. Missing data shows a dash, never zero. */
-export function Stat({ label, value, previous, hint, tone, loading }: { label: string; value: ReactNode; previous?: { current: number; previous: number }; hint?: ReactNode; tone?: "warning" | "destructive"; loading?: boolean }) {
+export function Stat({ label, value, previous, hint, tone, loading, icon, footer }: { label: string; value: ReactNode; previous?: { current: number; previous: number }; hint?: ReactNode; tone?: "warning" | "destructive"; loading?: boolean; icon?: ReactNode; footer?: ReactNode }) {
   const delta = previous ? change(previous.current, previous.previous) : undefined;
   return (
     <div className="min-w-0 px-4 py-3.5">
-      <p className="truncate text-[13px] text-muted">{label}</p>
+      <p className="flex items-center gap-1.5 truncate text-[13px] text-muted">
+        {icon ? <span className="grid size-5 shrink-0 place-items-center text-subtle [&_svg]:size-4" aria-hidden>{icon}</span> : null}
+        <span className="truncate">{label}</span>
+      </p>
       {loading ? (
         <Skeleton className="mt-2 h-7 w-20" />
       ) : (
@@ -34,6 +37,7 @@ export function Stat({ label, value, previous, hint, tone, loading }: { label: s
       <p className="num mt-1 min-h-5 text-[12px] text-muted">
         {delta === undefined ? hint : delta === null ? "ไม่มีข้อมูลช่วงก่อนหน้า" : `${delta >= 0 ? "+" : ""}${formatPercent(delta)} จากช่วงก่อน`}
       </p>
+      {footer ? <div className="mt-2">{footer}</div> : null}
     </div>
   );
 }

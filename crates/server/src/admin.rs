@@ -154,6 +154,7 @@ pub async fn me(State(s): State<AppState>, AnyStaff(claims, role): AnyStaff) -> 
         "billingEnabled": s.config.billing_enabled,
         "features": crate::admin_modules::setting(&s, "flags").await,
         "siteName": crate::admin_modules::setting(&s, "general").await["siteName"],
+        "branding": crate::admin_modules::setting(&s, "branding").await,
     })))
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { BrandTheme } from "./brand-theme";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
 
@@ -25,6 +26,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       <a href="#main" className="sr-only z-50 rounded bg-primary px-3 py-2 text-primary-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2">
         ข้ามไปยังเนื้อหา
       </a>
+      <BrandTheme />
       <Sidebar collapsed={collapsed} onToggle={() => collapsedStore.set(!collapsed)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />

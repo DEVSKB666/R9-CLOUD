@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandIcon, osBrand } from "@/components/brand-icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
@@ -138,6 +139,7 @@ export default function ReleasesPage() {
                         <tr key={a.name} className="border-t border-border">
                           <td className="max-w-0 truncate py-1.5 pr-2">{a.name}</td>
                           <td className="py-1.5">
+                            {osBrand(a.os) ? <BrandIcon brand={osBrand(a.os)!} className="mr-1.5 inline align-[-2px]" size={14} /> : null}
                             {OS[a.os] ?? a.os}
                             {a.arch ? ` ${a.arch}` : ""}
                           </td>

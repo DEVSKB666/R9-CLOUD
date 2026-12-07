@@ -1,7 +1,9 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { BrandIcon, serviceBrand } from "@/components/brand-icon";
 import { Meter, TimeChart } from "@/components/charts";
+import { LiveCharts } from "@/features/monitoring/live-charts";
 import { Mono, PageHeader, QueryError, Stat, StatRow, WidgetBoundary } from "@/components/page";
 import { ServiceStatus } from "@/components/ui/badge";
 import { Select } from "@/components/ui/field";
@@ -45,6 +47,10 @@ export default function MonitoringPage() {
             <Stat label="อัตรา error (5xx)" value={formatPercent(apiStats?.errorRate)} loading={!apiStats} tone={apiStats?.errorRate && apiStats.errorRate > 0.02 ? "destructive" : undefined} />
           </StatRow>
 
+          <WidgetBoundary name="ข้อมูลสด">
+            <LiveCharts />
+          </WidgetBoundary>
+
           <div className="grid gap-6 xl:grid-cols-[1fr_380px]">
             <WidgetBoundary name="บริการ">
               <Panel>
@@ -68,7 +74,7 @@ export default function MonitoringPage() {
                       <tbody>
                         {s.checks.map((c) => (
                           <tr key={c.name} className="border-t border-border">
-                            <td className="px-4 py-2.5">{c.name === "database" ? "Database (PostgreSQL)" : c.name === "media" ? "Media server" : c.name}</td>
+                            <td className="px-4 py-2.5"><span className="flex items-center gap-2">{serviceBrand(c.name) ? <BrandIcon brand={serviceBrand(c.name)!} /> : null}{c.name === "database" ? "Database (PostgreSQL)" : c.name === "media" ? "Media server" : c.name}</span></td>
                             <td className="px-3 py-2.5">
                               <ServiceStatus status={c.status} />
                             </td>
@@ -79,7 +85,7 @@ export default function MonitoringPage() {
                         ))}
                         {s.services.map((svc) => (
                           <tr key={svc.name} className="border-t border-border">
-                            <td className="px-4 py-2.5">{svc.name}</td>
+                            <td className="px-4 py-2.5"><span className="flex items-center gap-2">{serviceBrand(svc.name) ? <BrandIcon brand={serviceBrand(svc.name)!} /> : null}{svc.name}</span></td>
                             <td className="px-3 py-2.5">
                               <ServiceStatus status={svc.status} />
                             </td>

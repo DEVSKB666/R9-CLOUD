@@ -1,8 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, Download, Headphones, Library, Radio, UserCheck, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
+import { BrandIcon, serviceBrand } from "@/components/brand-icon";
 import { Meter } from "@/components/charts";
 import { Empty, PageHeader, QueryError, Stat, StatRow, WidgetBoundary } from "@/components/page";
 import { RangeSelect, useRange } from "@/components/range";
@@ -11,29 +13,31 @@ import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import type { Notification, Overview, SystemSnapshot } from "@/features/types";
 import { api } from "@/lib/api";
 import { formatBytes, formatDate, formatDuration, formatNumber, formatPercent, formatRelative } from "@/lib/format";
+import { LiveCharts, Sparkline } from "@/features/monitoring/live-charts";
 import { keys } from "@/lib/realtime/handlers";
 import { useRealtime } from "@/providers/app-providers";
 
 function Headline() {
   const { from, to, days } = useRange();
-  const q = useQuery({ queryKey: [...keys.overview, from, to], queryFn: () => api<Overview>(`v1/admin/overview?from=${from}&to=${to}`), refetchInterval: 60_000 });
+  const q = useQuery({ queryKey: [...keys.overview, from, to], queryFn: () => api<Overview>(`v1/admin/overview?from=${from}&to=${to}`), refetchInterval: 120_000 });
   const d = q.data;
   const p = (v?: { value: number; previous: number }) => (v ? { current: v.value, previous: v.previous } : undefined);
   if (q.error) return <Panel><QueryError error={q.error} retry={() => void q.refetch()} /></Panel>;
   return (
     <div className="grid gap-3">
       <StatRow>
-        <Stat label="ผู้ใช้ทั้งหมด" value={formatNumber(d?.users.total)} hint={d ? `ใช้งานอยู่ ${formatNumber(d.users.active)} · ระงับ ${formatNumber(d.users.suspended)}` : undefined} loading={q.isPending} />
-        <Stat label="ออนไลน์ตอนนี้" value={formatNumber(d?.users.online)} hint={d ? `กำลังฟัง ${formatNumber(d.sessions.streaming)} คน` : undefined} loading={q.isPending} />
-        <Stat label={`ผู้ใช้ใหม่ ${days} วัน`} value={formatNumber(d?.users.new.value)} previous={p(d?.users.new)} loading={q.isPending} />
-        <Stat label={`ผู้ใช้ที่ใช้งาน ${days} วัน`} value={formatNumber(d?.users.activeInRange.value)} previous={p(d?.users.activeInRange)} loading={q.isPending} />
+        <Stat label="ผู้ใช้ทั้งหมด" icon={<Users />} value={formatNumber(d?.users.total)} hint={d ? `ใช้งานอยู่ ${formatNumber(d.users.active)} · ระงับ ${formatNumber(d.users.suspended)}` : undefined} loading={q.isPending} />
+        <Stat label="ออนไลน์ตอนนี้" icon={<Radio />} value={formatNumber(d?.users.online)} hint={d ? `กำลังฟัง ${formatNumber(d.sessions.streaming)} คน` : undefined} loading={q.isPending} />
+        <Stat label={`ผู้ใช้ใหม่ ${days} วัน`} icon={<UserPlus />} value={formatNumber(d?.users.new.value)} previous={p(d?.users.new)} loading={q.isPending} />
+        <Stat label={`ผู้ใช้ที่ใช้งาน ${days} วัน`} icon={<UserCheck />} value={formatNumber(d?.users.activeInRange.value)} previous={p(d?.users.activeInRange)} loading={q.isPending} />
       </StatRow>
       <StatRow>
-        <Stat label="การฟัง (stream)" value={formatNumber(d?.usage.streams.value)} previous={p(d?.usage.streams)} loading={q.isPending} />
-        <Stat label="ดาวน์โหลด" value={formatNumber(d?.usage.downloads.value)} previous={p(d?.usage.downloads)} loading={q.isPending} />
-        <Stat label="เสียงที่เผยแพร่" value={formatNumber(d?.catalog.publishedSamples)} hint={d ? `${formatNumber(d.catalog.publishedPacks)} แพ็ก · ${formatBytes(d.catalog.storedBytes)}` : undefined} loading={q.isPending} />
+        <Stat label="การฟัง (stream)" icon={<Headphones />} value={formatNumber(d?.usage.streams.value)} previous={p(d?.usage.streams)} loading={q.isPending} />
+        <Stat label="ดาวน์โหลด" icon={<Download />} value={formatNumber(d?.usage.downloads.value)} previous={p(d?.usage.downloads)} loading={q.isPending} />
+        <Stat label="เสียงที่เผยแพร่" icon={<Library />} value={formatNumber(d?.catalog.publishedSamples)} hint={d ? `${formatNumber(d.catalog.publishedPacks)} แพ็ก · ${formatBytes(d.catalog.storedBytes)}` : undefined} loading={q.isPending} />
         <Stat
           label="งานล้มเหลว"
+          icon={<AlertTriangle />}
           value={formatNumber(d?.jobs.failed)}
           tone={d && d.jobs.failed > 0 ? "destructive" : undefined}
           hint={d ? <Link href="/jobs?state=failed" className="hover:text-fg">ในคิว {formatNumber(d.jobs.queued)} งาน</Link> : undefined}
@@ -69,16 +73,25 @@ function SystemPanel() {
           <ul className="grid gap-2">
             {[...q.data.checks.map((c) => ({ name: c.name, status: c.status, note: c.latencyMs !== null ? `${c.latencyMs} ms` : (c.note ?? "") })), ...q.data.services.map((s) => ({ name: s.name, status: s.status, note: s.ageMs !== null ? `heartbeat ${formatDuration(s.ageMs)} ที่แล้ว` : (s.note ?? "") }))].map((row) => (
               <li key={row.name} className="flex items-center justify-between gap-3 text-[13px]">
-                <span className="min-w-0 truncate">
-                  {row.name} <span className="text-subtle">{row.note}</span>
+                <span className="flex min-w-0 items-center gap-2 truncate">
+                  {serviceBrand(row.name) ? <BrandIcon brand={serviceBrand(row.name)!} /> : <span className="size-4 shrink-0" aria-hidden />}
+                  <span className="truncate">
+                    {row.name} <span className="text-subtle">{row.note}</span>
+                  </span>
                 </span>
                 <ServiceStatus status={row.status} />
               </li>
             ))}
           </ul>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Meter label="CPU" used={host?.cpuPercent ?? null} total={host?.cpuPercent === null || !host ? null : 100} format={(v) => `${Math.round(v)}%`} />
-            <Meter label="หน่วยความจำ" used={host?.memory?.usedBytes} total={host?.memory?.totalBytes} format={formatBytes} />
+            <div className="grid gap-2">
+              <Meter label="CPU" used={host?.cpuPercent ?? null} total={host?.cpuPercent === null || !host ? null : 100} format={(v) => `${Math.round(v)}%`} />
+              <Sparkline field="cpu" />
+            </div>
+            <div className="grid gap-2">
+              <Meter label="หน่วยความจำ" used={host?.memory?.usedBytes} total={host?.memory?.totalBytes} format={formatBytes} />
+              <Sparkline field="memory" />
+            </div>
           </div>
           <dl className="grid grid-cols-3 gap-3 border-t border-border pt-4 text-[13px]">
             <div>
@@ -146,6 +159,9 @@ function OverviewPage() {
             <RecentAlerts />
           </WidgetBoundary>
         </div>
+        <WidgetBoundary name="ข้อมูลสด">
+          <LiveCharts />
+        </WidgetBoundary>
       </div>
     </>
   );

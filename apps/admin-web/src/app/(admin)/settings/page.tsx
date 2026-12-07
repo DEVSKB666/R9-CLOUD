@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ConfirmDialog } from "@/components/confirm";
 import { PageHeader, QueryError } from "@/components/page";
+import { BrandIcon } from "@/components/brand-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
@@ -79,6 +80,55 @@ function Fact({ label, value }: { label: string; value: React.ReactNode }) {
 
 const onOff = (v: boolean) => (v ? <Badge tone="success">เปิด</Badge> : <Badge>ปิด</Badge>);
 
+function DiscordPanel({ configured, source, editable }: { configured: boolean; source: "admin" | "env" | null; editable: boolean }) {
+  const [url, setUrl] = useState("");
+  const save = useAction((value: string) => api("v1/admin/notifications/discord", { method: "PUT", body: { url: value } }), {
+    success: "บันทึก Discord แล้ว (ส่งข้อความทดสอบไปให้แล้ว)",
+    invalidate: [keys.settings],
+  });
+  const remove = useAction(() => api("v1/admin/notifications/discord", { method: "PUT", body: { url: "" } }), { success: "ลบ webhook แล้ว", invalidate: [keys.settings] });
+  const test = useAction(() => api("v1/admin/notifications/discord/test", { method: "POST" }), { success: "ส่งข้อความทดสอบไป Discord แล้ว" });
+  return (
+    <Panel>
+      <PanelHeader
+        title={
+          <span className="flex items-center gap-2">
+            <BrandIcon brand="discord" />
+            Discord
+          </span>
+        }
+        description={configured ? (source === "env" ? "ใช้ webhook จาก env บนเซิร์ฟเวอร์ (ตั้งค่าใหม่จากที่นี่เพื่อแทนที่ได้)" : "เชื่อมแล้ว webhook ถูกเข้ารหัสเก็บบนเซิร์ฟเวอร์ และไม่แสดงกลับมา") : "ยังไม่ได้เชื่อม"}
+      />
+      {editable ? (
+        <form
+        className="grid gap-3 p-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(url.trim(), { onSuccess: () => setUrl("") });
+        }}
+      >
+        <Field label="Webhook URL" htmlFor="discord-url" hint="Discord: ตั้งค่าช่อง → Integrations → Webhooks → Copy Webhook URL">
+          <Input id="discord-url" type="password" autoComplete="off" placeholder={configured ? "ตั้งไว้แล้ว วางใหม่เพื่อเปลี่ยน" : "https://discord.com/api/webhooks/..."} value={url} onChange={(e) => setUrl(e.target.value)} disabled={!editable} />
+        </Field>
+        <div className="flex flex-wrap justify-end gap-2">
+          {configured && source === "admin" ? (
+            <Button type="button" variant="ghost" disabled={!editable} loading={remove.isPending} onClick={() => remove.mutate()}>
+              ลบ webhook
+            </Button>
+          ) : null}
+          <Button type="button" disabled={!editable || !configured} loading={test.isPending} onClick={() => test.mutate()}>
+            ส่งข้อความทดสอบ
+          </Button>
+          <Button type="submit" variant="primary" disabled={!editable || !url.trim()} loading={save.isPending}>
+            บันทึก
+          </Button>
+        </div>
+        </form>
+      ) : null}
+    </Panel>
+  );
+}
+
 export default function SettingsPage() {
   const me = useMe();
   const q = useQuery({ queryKey: keys.settings, queryFn: () => api<SettingsResponse>("v1/admin/settings") });
@@ -136,7 +186,7 @@ export default function SettingsPage() {
               <Toggle id="n-jobs" label="งานล้มเหลว" checked={d.failedJobs} onChange={(failedJobs) => set({ failedJobs })} />
               <Toggle id="n-svc" label="บริการออฟไลน์" description="ไม่มี heartbeat เกิน 2 นาที" checked={d.serviceDown} onChange={(serviceDown) => set({ serviceDown })} />
               <Toggle id="n-bk" label="Backup ล้มเหลว" checked={d.backupFailures} onChange={(backupFailures) => set({ backupFailures })} />
-              <Toggle id="n-discord" label="ส่งไป Discord" description="ต้องตั้ง ADMIN_DISCORD_WEBHOOK_URL บนเซิร์ฟเวอร์" checked={d.discord} onChange={(discord) => set({ discord })} />
+              <Toggle id="n-discord" label="ส่งไป Discord" description={server.discord?.configured ? "ส่งการแจ้งเตือนทุกอันไปที่ webhook ที่ตั้งไว้ด้านล่าง" : "ตั้ง webhook ในส่วน Discord ก่อน"} checked={d.discord} onChange={(discord) => set({ discord })} />
               <Field label="เตือนเมื่อพื้นที่ใช้ไปถึง (%)" htmlFor="n-storage" hint="50–99 เทียบกับโควตาในส่วนพื้นที่จัดเก็บ">
                 <Input id="n-storage" type="number" min={50} max={99} value={d.storageWarningPercent} onChange={(e) => set({ storageWarningPercent: Number(e.target.value) })} className="w-28" />
               </Field>
@@ -162,6 +212,24 @@ export default function SettingsPage() {
             </Field>
           )}
         </Group>
+
+        <Group key={v("branding")} name="branding" title="แบรนด์" description="ชื่อและสีหลักที่ใช้ใน Admin Web และแอปเดสก์ท็อป" value={s.branding} editable={editable}>
+          {(d, set) => (
+            <>
+              <Field label="ชื่อผลิตภัณฑ์" htmlFor="b-name">
+                <Input id="b-name" maxLength={60} value={d.productName} onChange={(e) => set({ productName: e.target.value })} />
+              </Field>
+              <Field label="สีหลัก" htmlFor="b-accent" hint="รูปแบบ #RRGGBB">
+                <span className="flex items-center gap-2">
+                  <input id="b-accent-picker" type="color" aria-label="เลือกสี" value={/^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : "#635bff"} onChange={(e) => set({ accent: e.target.value.toUpperCase() })} disabled={!editable} className="h-9 w-12 cursor-pointer rounded-[var(--radius-control)] border border-border bg-surface" />
+                  <Input id="b-accent" maxLength={7} value={d.accent} onChange={(e) => set({ accent: e.target.value })} className="w-32 font-mono" />
+                </span>
+              </Field>
+            </>
+          )}
+        </Group>
+
+        <DiscordPanel configured={!!server.discord?.configured} source={server.discord?.source ?? null} editable={editable} />
 
         <Group key={v("general")} name="general" title="ทั่วไป" description="ชื่อและช่องทางติดต่อ" value={s.general} editable={editable}>
           {(d, set) => (
