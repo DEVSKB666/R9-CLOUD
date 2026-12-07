@@ -326,7 +326,7 @@ pub async fn upload(
 pub struct Selection {
     pub(crate) cover_asset_id: Option<String>,
 }
-async fn select(
+pub(crate) async fn select(
     s: &AppState,
     owner: &str,
     id: &str,
@@ -504,19 +504,41 @@ pub(crate) fn cover_rank(name: &str, title: &str, allow_generic: bool) -> Option
 }
 
 pub async fn drive_cover(s: &AppState, id: &str) -> Result<Option<String>> {
+    let ranked = drive_ranked(s, id).await?;
+    let Some((best, cover, _)) = ranked.first() else { return Ok(None) };
+    let ambiguous = ranked.iter().any(|(rank, other, _)| rank == best && other != cover);
+    Ok((!ambiguous && !cover.is_empty()).then(|| cover.clone()))
+}
+
+/// Drive images that tie for the best name match (two or more different
+/// images): name and cover asset of each, for the AI to choose from.
+pub(crate) async fn drive_ties(s: &AppState, id: &str) -> Result<Vec<(String, String)>> {
+    let ranked = drive_ranked(s, id).await?;
+    let Some((best, _, _)) = ranked.first() else { return Ok(vec![]) };
+    let mut ties: Vec<(String, String)> = Vec::new();
+    for (rank, cover, name) in &ranked {
+        if rank == best && !cover.is_empty() && !ties.iter().any(|(_, c)| c == cover) {
+            ties.push((name.clone(), cover.clone()));
+        }
+    }
+    Ok(if ties.len() > 1 { ties } else { vec![] })
+}
+
+/// Drive images in the sound's folder (or its pack folder) that are named like
+/// the pack's cover, best first: (rank, cover asset, file name).
+async fn drive_ranked(s: &AppState, id: &str) -> Result<Vec<(u8, String, String)>> {
     let Some(asset) = sqlx::query("SELECT a.root_id,a.file_id,p.title FROM asset_registry a
         JOIN packs p ON p.id=a.pack_id WHERE a.id=$1").bind(id).fetch_optional(&s.db).await?
-    else { return Ok(None); };
+    else { return Ok(vec![]); };
     let root_id: String = asset.try_get("root_id")?;
     let file_id: String = asset.try_get("file_id")?;
     let title: String = asset.try_get("title")?;
-    let Ok((root, file, _)) = s.sources.catalog.resource(&file_id) else { return Ok(None); };
-    if root.id != root_id { return Ok(None); }
-    let Some(parent) = file.parents.first() else { return Ok(None); };
-    let Some(context) = s.sources.catalog.context(&root, parent)? else { return Ok(None); };
+    let Ok((root, file, _)) = s.sources.catalog.resource(&file_id) else { return Ok(vec![]); };
+    if root.id != root_id { return Ok(vec![]); }
+    let Some(parent) = file.parents.first() else { return Ok(vec![]); };
+    let Some(context) = s.sources.catalog.context(&root, parent)? else { return Ok(vec![]); };
     let pack_folder = context.pack_id.rsplit(':').next().unwrap_or("");
-    let mut best: Option<(u8, String)> = None;
-    let mut ambiguous = false;
+    let mut ranked: Vec<(u8, String, String)> = Vec::new();
     for row in matching(s, id).await? {
         let folder: String = row.try_get("folder_id")?;
         let name: String = row.try_get("name")?;
@@ -529,15 +551,10 @@ pub async fn drive_cover(s: &AppState, id: &str) -> Result<Option<String>> {
         // The main pack artwork wins over an equally generic subfolder image.
         let rank = rank * 2 + u8::from(!in_pack);
         let cover: String = row.try_get::<Option<String>, _>("cover_asset_id")?.unwrap_or_default();
-        match &best {
-            Some((current, _)) if *current < rank => {}
-            Some((current, other)) if *current == rank => {
-                ambiguous |= other != &cover;
-            }
-            _ => { best = Some((rank, cover)); ambiguous = false; }
-        }
+        ranked.push((rank, cover, name));
     }
-    Ok(best.map(|(_, cover)| cover).filter(|cover| !ambiguous && !cover.is_empty()))
+    ranked.sort_by_key(|(rank, _, _)| *rank);
+    Ok(ranked)
 }
 pub async fn auto_cover(s: &AppState, id: &str) -> Result<Option<String>> {
     if let Some(cover) = drive_cover(s, id).await? {

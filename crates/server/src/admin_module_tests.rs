@@ -468,7 +468,15 @@ async fn mock_ai_router() -> String {
                 return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
             }
             let asked = body["messages"].to_string();
-            let content = if asked.contains("Lenno") {
+            let content = if asked.contains("store descriptions") {
+                "{\"description\":\"Bouncy disco house loops with funky synths and chopped vocals.\",\"tags\":[\"disco\",\"funky\"],\"confidence\":0.9}"
+            } else if asked.contains("which artist") {
+                "{\"artist\":\"Lenno\",\"confidence\":0.95,\"tagline\":\"Sunny disco house\",\"style\":\"Bright filtered loops.\"}"
+            } else if asked.contains("sort music samples") {
+                "{\"items\":[{\"i\":0,\"type\":\"kick\",\"confidence\":0.9}]}"
+            } else if asked.contains("sample-library filters") {
+                "{\"genres\":[\"house\"],\"types\":[\"kick\"],\"bpmMin\":120,\"bpmMax\":126,\"key\":\"A minor\",\"text\":\"punchy\",\"apiKey\":\"leak\"}"
+            } else if asked.contains("Lenno") {
                 "```json\n{\"genres\":[\"House\",\"Not A Genre\"],\"confidence\":0.85,\"reason\":\"Lenno releases house music\"}\n```"
             } else if asked.contains("Reply with the single word") {
                 "ok"
@@ -552,6 +560,58 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     assert_eq!(kept["state"], "admin");
     assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("Deep House"));
     assert_eq!(audit_actions(&s, "ai.router").await, ["ai.router.key", "ai.router.model"]);
+
+    // The other AI jobs: a description with tags, a draft artist page, a sound type.
+    let (key, model) = crate::ai_router::task_ready(&s, "descriptions").await.unwrap().unwrap();
+    assert!(crate::ai_jobs::describe_next(&s, &key, &model).await.unwrap());
+    let description: String = sqlx::query_scalar("SELECT description FROM packs WHERE id='lenno'").fetch_one(&s.db).await.unwrap();
+    assert!(description.starts_with("Bouncy disco house"), "{description}");
+    assert!(crate::ai_jobs::artists_next(&s, &key, &model).await.unwrap());
+    let artist = sqlx::query("SELECT name,kind,published,pack_ids,hero_image FROM artists WHERE slug='lenno'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(
+        (artist.get::<String, _>("name"), artist.get::<String, _>("kind"), artist.get::<i64, _>("published"), artist.get::<String, _>("hero_image")),
+        ("Lenno".into(), "inspired".into(), 0, String::new()),
+        "a draft without artist imagery"
+    );
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap().clone();
+    assert_eq!((&listed["tags"], &listed["artist"]["name"]), (&json!(["disco", "funky"]), &json!("Lenno")));
+
+    let other = json!({"name": "LN Thump 01", "instrument": "Other", "genre": "House", "tags": []}).to_string();
+    sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES('ln1','sample','drive:r:ln1','lenno',5)").execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO asset_metadata_base(asset_id,payload) VALUES('ln1',$1)").bind(&other).execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO asset_metadata_effective(asset_id,payload) VALUES('ln1',$1)").bind(&other).execute(&s.db).await.unwrap();
+    assert!(crate::ai_jobs::sounds_next(&s, &key, &model).await.unwrap());
+    let instrument: String = sqlx::query_scalar("SELECT instrument FROM samples WHERE id='ln1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(instrument, "Drums");
+    assert!(!crate::ai_jobs::sounds_next(&s, &key, &model).await.unwrap(), "each sound is asked once");
+
+    // Settings → AI lists what it did; undo takes a result back.
+    let (_, activity) = call(&s, "GET", "/v1/admin/ai/activity", DAVE, Value::Null).await;
+    let fields: Vec<&str> = activity["items"].as_array().unwrap().iter().filter_map(|i| i["field"].as_str()).collect();
+    for field in ["aiDescribe", "aiArtist", "aiSound"] {
+        assert!(fields.contains(&field), "{activity}");
+    }
+    let undo = json!({"logicalKey": "drive:r:ln1", "field": "aiSound"});
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", DAVE, undo.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo.clone()).await.0, StatusCode::OK);
+    let instrument: String = sqlx::query_scalar("SELECT instrument FROM samples WHERE id='ln1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(instrument, "Other");
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo).await.0, StatusCode::NOT_FOUND);
+    let undo_artist = json!({"logicalKey": "pack:lenno", "field": "aiArtist"});
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo_artist).await.0, StatusCode::OK);
+    assert!(sqlx::query("SELECT 1 FROM artists WHERE slug='lenno'").fetch_optional(&s.db).await.unwrap().is_none(), "an unused draft goes away");
+
+    // Search in the app: filters checked, nothing else passes.
+    let (status, found) = call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "punchy house kick 120-126 bpm Am"})).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((&found["filters"]["genres"], &found["filters"]["types"], &found["filters"]["key"]), (&json!(["House"]), &json!(["kick"]), &json!("A minor")));
+    assert!(!found.to_string().contains("leak") && !found.to_string().contains("test-router-key"));
+    let (_, again) = call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "Punchy  house kick 120-126 bpm Am"})).await;
+    assert_eq!(again["cached"], true);
+    let off = json!({"value": {"search": false}, "reason": "Pause AI search in the app"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "dark techno"})).await.0, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

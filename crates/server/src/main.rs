@@ -125,7 +125,8 @@ async fn main() -> anyhow::Result<()> {
         samplevault_server::covers::start(state.clone());
         samplevault_server::cover_backfill::start(state.clone());
         samplevault_server::cover_search::start(state.clone());
-        samplevault_server::pack_genre::start(state);
+        samplevault_server::pack_genre::start(state.clone());
+        samplevault_server::ai_jobs::start(state);
         samplevault_server::hardening::shutdown_signal().await;
         return Ok(());
     }
@@ -149,7 +150,7 @@ async fn main() -> anyhow::Result<()> {
         samplevault_server::sources::start(state.clone());
     }
 
-    if std::env::var("MEDIA_WORKER_MODE").as_deref()!=Ok("external") {samplevault_server::covers::start(state.clone());samplevault_server::cover_search::start(state.clone());samplevault_server::pack_genre::start(state.clone());}
+    if std::env::var("MEDIA_WORKER_MODE").as_deref()!=Ok("external") {samplevault_server::covers::start(state.clone());samplevault_server::cover_search::start(state.clone());samplevault_server::pack_genre::start(state.clone());samplevault_server::ai_jobs::start(state.clone());}
     samplevault_server::presets::start(state.clone());
     samplevault_server::sampledrive::start(state.clone());
     samplevault_server::pack_registry::start(state.clone());

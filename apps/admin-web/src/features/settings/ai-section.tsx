@@ -1,20 +1,20 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Sparkles } from "lucide-react";
+import { Disc3, FileText, ImageIcon, MicVocal, RotateCcw, Sparkles, Tags, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { Meter } from "@/components/charts";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/field";
-import { Panel } from "@/components/ui/panel";
+import { Panel, PanelHeader } from "@/components/ui/panel";
 import { genreKeys } from "@/features/genres/genre-picker";
 import { api } from "@/lib/api";
-import { formatNumber } from "@/lib/format";
+import { formatNumber, formatRelative } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
 import { Group, type Groups, Toggle } from "./parts";
 
-export const aiKeys = { status: ["ai", "status"] as const, models: ["ai", "models"] as const };
+export const aiKeys = { status: ["ai", "status"] as const, models: ["ai", "models"] as const, activity: ["ai", "activity"] as const };
 
 export interface AiStatus {
   configured: boolean;
@@ -118,7 +118,119 @@ function Connection({ editable }: { editable: boolean }) {
   );
 }
 
-export function AiSection({ value, editable }: { value: Groups["ai"]; editable: boolean }) {
+type ActivityField = "genreLookup" | "aiDescribe" | "aiArtist" | "aiSound" | "aiCover";
+
+interface ActivityItem {
+  logicalKey: string;
+  field: ActivityField;
+  title: string;
+  detail: string;
+  reason?: string | null;
+  tags?: string[] | null;
+  at: number;
+}
+
+interface Activity {
+  items: ActivityItem[];
+  counts: Partial<Record<ActivityField, number>>;
+  callsToday: number;
+  dailyLimit: number;
+}
+
+/** What each kind of AI result is, for people reading the list. */
+const KINDS: Record<ActivityField, { label: string; icon: typeof Sparkles }> = {
+  genreLookup: { label: "แนวเพลง", icon: Disc3 },
+  aiCover: { label: "ปกแพ็ก", icon: ImageIcon },
+  aiSound: { label: "หมวดเสียง", icon: Tags },
+  aiDescribe: { label: "คำอธิบาย", icon: FileText },
+  aiArtist: { label: "ศิลปิน", icon: MicVocal },
+};
+
+function AiActivity({ editable }: { editable: boolean }) {
+  const [kind, setKind] = useState<ActivityField | "all">("all");
+  const activity = useQuery({ queryKey: aiKeys.activity, queryFn: () => api<Activity>("v1/admin/ai/activity") });
+  const body = (item: ActivityItem) => ({ logicalKey: item.logicalKey, field: item.field });
+  const undo = useAction((item: ActivityItem) => api("v1/admin/ai/activity/undo", { method: "POST", body: body(item) }), { success: "ยกเลิกผลนี้แล้ว", invalidate: [["ai"]] });
+  const redo = useAction((item: ActivityItem) => api("v1/admin/ai/activity/redo", { method: "POST", body: body(item) }), { success: "ส่งให้ AI ทำใหม่แล้ว", invalidate: [["ai"]] });
+  const d = activity.data;
+  const items = (d?.items ?? []).filter((i) => kind === "all" || i.field === kind);
+  const fields = Object.keys(KINDS) as ActivityField[];
+
+  return (
+    <Panel>
+      <PanelHeader title="สิ่งที่ AI ทำ" description="ผลล่าสุดของ AI อัปเดตเองเมื่อมีงานใหม่ ยกเลิกผลไหนได้ทันที ค่าเดิมกลับมาเหมือนก่อน AI แก้" />
+      <div className="grid grid-cols-2 gap-px border-b border-border bg-border sm:grid-cols-5">
+        {fields.map((f) => {
+          const Icon = KINDS[f].icon;
+          const active = kind === f;
+          return (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setKind(active ? "all" : f)}
+              aria-pressed={active}
+              className={`flex items-center gap-3 bg-surface px-4 py-3 text-left transition-colors hover:bg-primary-soft/50 focus-visible:outline-2 focus-visible:outline-ring ${active ? "bg-primary-soft/70" : ""}`}
+            >
+              <Icon className={`size-4 shrink-0 ${active ? "text-primary" : "text-muted"}`} />
+              <span className="min-w-0">
+                <span className="block text-[18px] font-semibold tabular-nums leading-tight">{formatNumber(d?.counts[f] ?? 0)}</span>
+                <span className="block truncate text-[12px] text-muted">{KINDS[f].label}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {activity.isPending ? (
+        <p className="p-4 text-[13px] text-muted">กำลังโหลด</p>
+      ) : items.length === 0 ? (
+        <p className="p-6 text-center text-[13px] text-muted">{kind === "all" ? "AI ยังไม่ได้ทำอะไร ใส่ key และเลือกโมเดลด้านบน แล้วงานที่เปิดไว้จะเริ่มเอง" : `ยังไม่มีผล${KINDS[kind].label}จาก AI`}</p>
+      ) : (
+        <ul className="max-h-[520px] divide-y divide-border overflow-y-auto">
+          {items.map((item) => {
+            const Icon = KINDS[item.field].icon;
+            return (
+              <li key={`${item.field}:${item.logicalKey}`} className="group flex items-start gap-3 px-4 py-3">
+                <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-[8px] bg-primary-soft text-primary">
+                  <Icon className="size-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="truncate text-[13px] font-medium">{item.title || item.logicalKey}</span>
+                    <span className="text-[12px] text-muted">{KINDS[item.field].label}</span>
+                    <span className="text-[12px] text-muted tabular-nums">{formatRelative(item.at)}</span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[13px]">{item.detail}</p>
+                  {item.tags?.length ? (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {item.tags.map((t) => (
+                        <Badge key={t}>{t}</Badge>
+                      ))}
+                    </div>
+                  ) : null}
+                  {item.reason ? <p className="mt-0.5 text-[12px] text-muted">{item.reason}</p> : null}
+                </div>
+                {editable ? (
+                  <div className="flex shrink-0 gap-1">
+                    <Button size="sm" variant="ghost" title="ให้ AI ทำรายการนี้ใหม่" loading={redo.isPending && redo.variables === item} onClick={() => redo.mutate(item)}>
+                      <RotateCcw className="size-3.5" />
+                      ทำใหม่
+                    </Button>
+                    <Button size="sm" variant="ghost" title="เอาผลของ AI ออก" loading={undo.isPending && undo.variables === item} onClick={() => undo.mutate(item)}>
+                      <Undo2 className="size-3.5" />
+                      ยกเลิก
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+export function AiSection({ value, editable, canEditCatalog }: { value: Groups["ai"]; editable: boolean; canEditCatalog: boolean }) {
   return (
     <div className="grid gap-6">
       <Connection editable={editable} />
@@ -134,6 +246,7 @@ export function AiSection({ value, editable }: { value: Groups["ai"]; editable: 
           </>
         )}
       </Group>
+      <AiActivity editable={canEditCatalog} />
     </div>
   );
 }

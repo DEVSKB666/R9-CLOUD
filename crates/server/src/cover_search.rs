@@ -230,22 +230,58 @@ pub async fn work_one(s: &AppState) -> Result<()> {
     if sqlx::query("INSERT INTO pack_web_covers(pack_id,title,state,searched_at) VALUES($1,$2,'searching',$3) ON CONFLICT(pack_id) DO UPDATE SET title=excluded.title,state='searching',searched_at=excluded.searched_at WHERE pack_web_covers.state NOT IN ('verified','archive','drive','searching')").bind(&pack).bind(&title).bind(now).execute(&s.db).await?.rows_affected() == 0 {
         return Ok(());
     }
+    // With the AI switched on: it writes the query and picks the real cover.
+    let ai = crate::ai_router::task_ready(s, "covers").await.ok().flatten();
+    let mut query = format!("\"{title}\" sample pack cover");
+    if let Some((ai_key, model)) = &ai {
+        if let Some(better) = crate::ai_jobs::cover_query(s, ai_key, model, &title).await {
+            query = better;
+        }
+    }
     let result=async{
-        let response=s.http.post("https://google.serper.dev/images").timeout(std::time::Duration::from_secs(30)).header("X-API-KEY",api_key).json(&json!({"q":format!("\"{title}\" sample pack cover"),"num":10})).send().await?.error_for_status()?;
+        let response=s.http.post("https://google.serper.dev/images").timeout(std::time::Duration::from_secs(30)).header("X-API-KEY",api_key).json(&json!({"q":query,"num":10})).send().await?.error_for_status()?;
         let bytes=crate::sampledrive::bounded_body(response,2*1024*1024).await?;let data:Value=serde_json::from_slice(&bytes)?;
         let mut count = 0;
-        for item in data["images"].as_array().context("No image results")?.iter().take(10) {
+        let items = data["images"].as_array().context("No image results")?.iter().take(10).collect::<Vec<_>>();
+        let picked = match &ai {
+            Some((ai_key, model)) => {
+                let listed = items.iter().map(|i| (i["title"].as_str().unwrap_or("").to_owned(), i["source"].as_str().or(i["domain"].as_str()).unwrap_or("").to_owned())).collect::<Vec<_>>();
+                crate::ai_jobs::pick_web_cover(s, ai_key, model, &title, &listed).await
+            }
+            None => None,
+        };
+        let mut chosen: Option<String> = None;
+        for (index, item) in items.iter().enumerate() {
             let result_title = item["title"].as_str().unwrap_or("");
-            if !relevant(&title, result_title) { continue; }
+            if picked != Some(index) && !relevant(&title, result_title) { continue; }
             let Some(image) = item["imageUrl"].as_str() else { continue; };
             let Some(source) = item["link"].as_str() else { continue; };
             let (Ok(image), Ok(source)) = (crate::sampledrive::safe_url(image), crate::sampledrive::safe_url(source)) else { continue; };
             if image.scheme() != "https" || source.scheme() != "https" { continue; }
             sqlx::query("INSERT INTO pack_cover_candidates(pack_id,image_url,title,source_url) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                 .bind(&pack).bind(image.as_str()).bind(result_title).bind(source.as_str()).execute(&s.db).await?;
+            if picked == Some(index) {
+                chosen = Some(image.to_string());
+            }
             count += 1;
         }
         ensure!(count > 0, "No matching image candidates found");
+        if let Some(url) = chosen {
+            // The AI is sure: use it now. The other results stay for review.
+            let adopted = async {
+                let bytes = fetch_image(&url).await?;
+                let cover = crate::covers::store(s, bytes).await?;
+                crate::covers::select(s, crate::ai_jobs::AUTO_AI, &pack, true, Some(cover.clone())).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                sqlx::query("UPDATE pack_web_covers SET state='verified',error='',cover_asset_id=$1 WHERE pack_id=$2").bind(&cover).bind(&pack).execute(&s.db).await?;
+                let note = json!({"state": "found", "source": "web", "image": url, "coverAssetId": cover, "at": crate::routes::now()});
+                sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at) VALUES($1,'aiCover',$2,$3,$4) ON CONFLICT(logical_key,field) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+                    .bind(format!("pack:{pack}")).bind(note.to_string()).bind(crate::ai_jobs::AUTO_AI).bind(crate::routes::now()).execute(&s.db).await?;
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            if adopted.is_ok() {
+                return Ok(());
+            }
+        }
         sqlx::query("UPDATE pack_web_covers SET state='review',error='' WHERE pack_id=$1 AND state='searching'")
             .bind(&pack).execute(&s.db).await?;
         Ok::<_, anyhow::Error>(())
