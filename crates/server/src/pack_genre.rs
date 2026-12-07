@@ -68,7 +68,7 @@ pub async fn resync_pack(s: &AppState, pack: &str) -> Result<u64> {
     Ok(ids.len() as u64)
 }
 
-fn spawn_resync(s: &AppState, pack: &str) {
+pub(crate) fn spawn_resync(s: &AppState, pack: &str) {
     let (s, pack) = (s.clone(), pack.to_owned());
     tokio::spawn(async move {
         if let Err(error) = resync_pack(&s, &pack).await {
@@ -79,7 +79,7 @@ fn spawn_resync(s: &AppState, pack: &str) {
 
 /// Store a pack's genres (and who decided them), mirror them on `packs.genre`,
 /// and remember the lookup state.
-async fn store(s: &AppState, pack: &str, genres: &[String], by: &str, lookup: Value) -> Result<bool> {
+pub(crate) async fn store(s: &AppState, pack: &str, genres: &[String], by: &str, lookup: Value) -> Result<bool> {
     let key = format!("pack:{pack}");
     let now = crate::routes::now();
     let mut tx = s.db.begin().await?;

@@ -43,6 +43,8 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType"> & { p
       return [keys.packs, keys.library, keys.overview];
     case "artist.updated":
       return [keys.artists, keys.packs];
+    case "ai.updated":
+      return [["ai"], keys.packs, keys.artists, keys.library];
     case "source.updated":
       return [keys.sources, keys.library];
     case "job.updated":

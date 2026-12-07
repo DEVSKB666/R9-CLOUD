@@ -200,6 +200,29 @@ pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
         pack["featuredRank"] = json!(rank);
     }
     packs.sort_by_key(|p| p["featuredRank"].as_u64().unwrap_or(u64::MAX));
+    // What the AI found for each pack: tags with its description, and the artist.
+    let found = sqlx::query("SELECT logical_key,field,value FROM metadata_overrides WHERE field IN ('aiDescribe','aiArtist') AND logical_key LIKE 'pack:%'")
+        .fetch_all(&s.db)
+        .await?;
+    let mut ai: std::collections::HashMap<String, (Value, Value)> = std::collections::HashMap::new();
+    for row in found {
+        let value: Value = serde_json::from_str(&row.try_get::<String, _>("value")?).unwrap_or(Value::Null);
+        if value["state"] != "found" {
+            continue;
+        }
+        let entry = ai.entry(row.try_get::<String, _>("logical_key")?.trim_start_matches("pack:").to_owned()).or_insert((Value::Null, Value::Null));
+        if row.try_get::<String, _>("field")? == "aiDescribe" {
+            entry.0 = value["tags"].clone();
+        } else {
+            entry.1 = json!({"name": value["artist"], "slug": value["slug"]});
+        }
+    }
+    for pack in &mut packs {
+        let id = pack["id"].as_str().unwrap_or_default().to_owned();
+        let (tags, artist) = ai.get(&id).cloned().unwrap_or((Value::Null, Value::Null));
+        pack["tags"] = if tags.is_array() { tags } else { json!([]) };
+        pack["artist"] = artist;
+    }
     for pack in &mut packs {
         if let Some(map) = pack.as_object_mut() {
             map.remove("featuredRank");

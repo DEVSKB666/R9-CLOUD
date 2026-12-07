@@ -165,7 +165,7 @@ function SettingsContent() {
           </>
         ) : null}
 
-        {active === "ai" ? <AiSection value={s.ai} editable={editable} /> : null}
+        {active === "ai" ? <AiSection value={s.ai} editable={editable} canEditCatalog={can(me, "catalog.write")} /> : null}
 
         {active === "connections" ? (
           <>

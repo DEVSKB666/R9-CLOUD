@@ -38,6 +38,7 @@ mod pilot_media_cache;
 pub mod taxonomy_admin;
 pub mod pack_registry;
 pub mod pack_genre;
+pub mod ai_jobs;
 pub mod ai_router;
 pub mod presets;
 mod remote_audio;
@@ -531,6 +532,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/ai/key", put(ai_router::set_key))
         .route("/v1/admin/ai/model", put(ai_router::set_model))
         .route("/v1/admin/ai/test", post(ai_router::test))
+        .route("/v1/admin/ai/activity", get(ai_jobs::activity))
+        .route("/v1/admin/ai/activity/undo", post(ai_jobs::undo))
+        .route("/v1/admin/ai/activity/redo", post(ai_jobs::redo))
         .route("/v1/admin/packs/{id}/cover", put(covers::select_pack))
         .route(
             "/v1/admin/assets/{id}/cover-candidates",
@@ -582,6 +586,7 @@ pub fn router(state: AppState) -> Router {
             post(archive_inspector::retry),
         )
         .route("/v1/packs", get(routes::packs))
+        .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))
         .route("/v1/me", get(routes::me))

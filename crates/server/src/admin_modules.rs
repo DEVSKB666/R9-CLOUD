@@ -902,6 +902,7 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         "supportEmail": general["supportEmail"],
         "productName": setting(&s, "branding").await["productName"],
         "featuredPackIds": setting(&s, "packs.featured").await["ids"],
+        "aiSearch": crate::ai_jobs::search_available(&s).await,
         "announcements": announcements,
     }))))
 }
