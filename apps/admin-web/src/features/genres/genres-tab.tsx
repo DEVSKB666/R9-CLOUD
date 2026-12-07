@@ -10,7 +10,9 @@ import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import { api } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import { can } from "@/lib/perms";
+import { useAction } from "@/lib/mutate";
 import { useMe } from "@/providers/app-providers";
+import { AiPanel } from "./ai-panel";
 import { GENRE_SOURCE, GenrePicker, genreKeys } from "./genre-picker";
 
 interface PackGenre {
@@ -18,8 +20,9 @@ interface PackGenre {
   title: string;
   sounds: number;
   genres: string[];
-  source: "admin" | "title" | "web" | "";
+  source: "admin" | "title" | "web" | "ai" | "";
   evidence: string | null;
+  reason: string | null;
   lookup: string | null;
 }
 
@@ -46,7 +49,11 @@ export function GenresTab() {
   const me = useMe();
   const write = can(me, "catalog.write");
   const [editing, setEditing] = useState<PackGenre | null>(null);
-  const q = useQuery({ queryKey: genreKeys.packs, queryFn: () => api<{ packs: PackGenre[]; webLookup: boolean }>("v1/admin/pack-genres"), refetchInterval: 30_000 });
+  const retry = useAction(() => api<{ queued: number }>("v1/admin/pack-genres/retry", { method: "POST" }), {
+    success: (r) => (r.queued ? `ระบบจะหาแนวใหม่ให้ ${r.queued} แพ็ก` : "ไม่มีแพ็กที่รอหาแนว"),
+    invalidate: [genreKeys.packs],
+  });
+  const q = useQuery({ queryKey: genreKeys.packs, queryFn: () => api<{ packs: PackGenre[]; webLookup: boolean; aiLookup: boolean }>("v1/admin/pack-genres"), refetchInterval: 30_000 });
   if (q.error) return <Panel><QueryError error={q.error} retry={() => void q.refetch()} /></Panel>;
   if (!q.data) return <Skeleton className="h-48" />;
   const packs = [...q.data.packs].sort((a, b) => Number(a.genres.length > 0) - Number(b.genres.length > 0) || a.title.localeCompare(b.title));
@@ -59,15 +66,24 @@ export function GenresTab() {
         <Stat label="ยังไม่มีแนว" value={formatNumber(missing.length)} />
         <Stat label="ตั้งเอง" value={formatNumber(count("admin"))} />
         <Stat label="จากชื่อแพ็ก" value={formatNumber(count("title"))} />
+        <Stat label="จาก AI" value={formatNumber(count("ai"))} />
         <Stat label="จากเว็บ" value={formatNumber(count("web"))} />
       </StatRow>
+      <AiPanel canConfigure={can(me, "settings.write")} />
       <Panel>
         <PanelHeader
           title="แนวเพลงของแต่ละแพ็ก"
           description={
-            q.data.webLookup
-              ? "ระบบหาแนวให้แพ็กใหม่อัตโนมัติ: ดูจากชื่อแพ็กก่อน แล้วค้นหน้า Splice และเว็บอื่น ถ้าไม่เจอจะรอให้เลือกเอง"
-              : "ระบบหาแนวจากชื่อแพ็กให้อัตโนมัติ การค้นจาก Splice และเว็บอื่นต้องตั้ง Serper API key ในแท็บ \"ปก\" ก่อน"
+            q.data.aiLookup
+              ? "ระบบหาแนวให้แพ็กอัตโนมัติ: ดูจากชื่อแพ็กก่อน แล้วถาม AI ถ้าไม่แน่ใจจะรอให้เลือกเอง"
+              : "ตอนนี้ระบบหาแนวจากชื่อแพ็กได้อย่างเดียว ใส่ key และเลือกโมเดลของ 9router ด้านบนเพื่อให้ AI หาแนวให้แพ็กที่เหลือ"
+          }
+          actions={
+            write && missing.length ? (
+              <Button size="sm" variant="ghost" loading={retry.isPending} onClick={() => retry.mutate()}>
+                หาแนวใหม่ให้แพ็กที่ยังไม่มีแนว
+              </Button>
+            ) : undefined
           }
         />
         {packs.length === 0 ? (
@@ -82,6 +98,7 @@ export function GenresTab() {
                     {formatNumber(p.sounds)} เสียง
                     {p.source ? ` · ${GENRE_SOURCE[p.source]}` : p.lookup === "none" ? " · ระบบหาไม่เจอ เลือกเอง" : ""}
                     {p.source === "web" && p.evidence ? ` (${hostOf(p.evidence)})` : ""}
+                    {p.source === "ai" && p.reason ? ` (${p.reason})` : ""}
                   </span>
                 </span>
                 <span className="flex flex-wrap gap-1">

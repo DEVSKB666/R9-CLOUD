@@ -451,3 +451,89 @@ async fn a_pack_never_appears_twice_after_a_merge_or_reimport() {
     assert_eq!(status, StatusCode::OK, "{genres}");
     assert_eq!(ids(genres), ["fresh", "full"]);
 }
+
+/// A stand-in for 9router: OpenAI-style /models and /chat/completions behind a bearer key.
+async fn mock_ai_router() -> String {
+    use axum::{http::HeaderMap, routing::{get, post}};
+    const KEY: &str = "Bearer test-router-key-123";
+    let router = axum::Router::new()
+        .route("/v1/models", get(|headers: HeaderMap| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(KEY) {
+                return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+            }
+            (StatusCode::OK, axum::Json(json!({"data": [{"id": "gpt-small"}, {"id": "cc/claude-sonnet"}]})))
+        }))
+        .route("/v1/chat/completions", post(|headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(KEY) {
+                return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+            }
+            let asked = body["messages"].to_string();
+            let content = if asked.contains("Lenno") {
+                "```json\n{\"genres\":[\"House\",\"Not A Genre\"],\"confidence\":0.85,\"reason\":\"Lenno releases house music\"}\n```"
+            } else if asked.contains("Reply with the single word") {
+                "ok"
+            } else {
+                "{\"genres\":[],\"confidence\":0,\"reason\":\"unknown\"}"
+            };
+            (StatusCode::OK, axum::Json(json!({"choices": [{"message": {"role": "assistant", "content": content}}]})))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+#[tokio::test]
+async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
+    let url = mock_ai_router().await;
+    std::env::set_var("AI_ROUTER_URL", &url);
+    let (_dir, s) = setup().await;
+    const PACK: &str = "lenno";
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES('lenno','Splice Sounds Lenno Sample Pack Vol 1','published',1),('mystery','Unknown Things','published',2)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('ln1','lenno','LENNO 118 synth loop funky','a.wav',10,'published','ln1',0)")
+        .execute(&s.db).await.unwrap();
+
+    // Only settings.write may set the key; a wrong key is refused and not kept.
+    let good = json!({"apiKey": "test-router-key-123"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/key", DAVE, good.clone()).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = call(&s, "PUT", "/v1/admin/ai/key", OWNER, json!({"apiKey": "wrong-key-000000"})).await;
+    assert_eq!((status, body["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("AI_ROUTER_REJECTED")), "{body}");
+    assert_eq!(call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await.1["configured"], false);
+
+    let (status, body) = call(&s, "PUT", "/v1/admin/ai/key", OWNER, good).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sealed = std::fs::read_to_string(s.config.cloud_data_dir.join("ai-router-key.sealed")).unwrap();
+    assert!(!sealed.contains("test-router-key-123"), "the key is sealed on disk");
+    let (_, info) = call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await;
+    assert_eq!((info["configured"].as_bool(), info["model"].as_str()), (Some(true), Some("")));
+    assert!(!info.to_string().contains("test-router-key"), "the key is never returned");
+
+    // The model is chosen from the router's list; until then the AI does not run.
+    let (_, listed) = call(&s, "GET", "/v1/admin/ai/models", OWNER, Value::Null).await;
+    assert_eq!(listed["models"], json!(["cc/claude-sonnet", "gpt-small"]));
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/model", OWNER, json!({"model": "made-up"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/model", OWNER, json!({"model": "cc/claude-sonnet"})).await.0, StatusCode::OK);
+    let (status, tested) = call(&s, "POST", "/v1/admin/ai/test", OWNER, Value::Null).await;
+    assert_eq!((status, tested["ok"].as_bool()), (StatusCode::OK, Some(true)), "{tested}");
+
+    // A title without genre words: the AI names it, only from the vocabulary.
+    let (status, found) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((found["source"].as_str(), &found["genres"]), (Some("ai"), &json!(["House"])));
+    assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("House"));
+    let (_, none) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": "mystery"})).await;
+    assert_eq!((none["state"].as_str(), none["reason"].as_str()), (Some("none"), Some("not-found")), "an unsure AI leaves it to the owner");
+
+    let (_, list) = call(&s, "GET", "/v1/admin/pack-genres", DAVE, Value::Null).await;
+    assert_eq!(list["aiLookup"], true);
+    let lenno = list["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap();
+    assert_eq!((lenno["source"].as_str(), lenno["reason"].as_str()), (Some("ai"), Some("Lenno releases house music")));
+
+    // The owner's choice always wins over a later AI lookup.
+    assert_eq!(call(&s, "PUT", "/v1/admin/packs/lenno/genre", CAROL, json!({"genres": ["Deep House"]})).await.0, StatusCode::OK);
+    let (_, kept) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(kept["state"], "admin");
+    assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("Deep House"));
+    assert_eq!(audit_actions(&s, "ai.router").await, ["ai.router.key", "ai.router.model"]);
+}

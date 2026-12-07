@@ -24,6 +24,25 @@ pub(crate) async fn key(s: &AppState) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
+/// Seal a credential and write it atomically with private permissions.
+pub(crate) async fn write_sealed(s: &AppState, path: &std::path::Path, secret: &str) -> Result<()> {
+    tokio::fs::create_dir_all(&s.config.cloud_data_dir).await?;
+    let sealed = crate::connections::seal(&s.config, secret)?;
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    use tokio::io::AsyncWriteExt;
+    let mut file = options.open(&temp).await?;
+    file.write_all(sealed.as_bytes()).await?;
+    file.flush().await?;
+    drop(file);
+    tokio::fs::rename(&temp, path).await?;
+    Ok(())
+}
 pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT state,COUNT(*) AS n FROM pack_web_covers GROUP BY state")
         .fetch_all(&s.db)
@@ -54,29 +73,7 @@ pub async fn configure(
     {
         return Err(ApiError::bad("Enter a valid Serper API key"));
     }
-    let path = key_path(&s);
-    tokio::fs::create_dir_all(&s.config.cloud_data_dir)
-        .await
-        .map_err(anyhow::Error::from)?;
-    let sealed = crate::connections::seal(&s.config, input.api_key.trim())?;
-    // Atomic replacement, private permissions before committing any encrypted credential.
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600);
-    }
-    use tokio::io::AsyncWriteExt;
-    let mut file = options.open(&temp).await.map_err(anyhow::Error::from)?;
-    file.write_all(sealed.as_bytes())
-        .await
-        .map_err(anyhow::Error::from)?;
-    file.flush().await.map_err(anyhow::Error::from)?;
-    drop(file);
-    tokio::fs::rename(&temp, &path)
-        .await
-        .map_err(anyhow::Error::from)?;
+    write_sealed(&s, &key_path(&s), input.api_key.trim()).await?;
     sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state='failed'")
         .execute(&s.db)
         .await?;

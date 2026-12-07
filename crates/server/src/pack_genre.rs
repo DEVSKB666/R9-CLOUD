@@ -29,6 +29,7 @@ const MAX_GENRES: usize = 3;
 const RETRY_AFTER_MS: i64 = 14 * 86_400_000;
 pub(crate) const AUTO_TITLE: &str = "auto:title";
 pub(crate) const AUTO_WEB: &str = "auto:web";
+pub(crate) const AUTO_AI: &str = "auto:ai";
 
 pub(crate) fn title_genres(title: &str) -> Vec<String> {
     genres_in_text(title).into_iter().take(MAX_GENRES).map(String::from).collect()
@@ -164,6 +165,7 @@ pub async fn list(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::r
                 _ if genres.is_empty() => "",
                 AUTO_TITLE => "title",
                 AUTO_WEB => "web",
+                AUTO_AI => "ai",
                 _ => "admin",
             };
             json!({
@@ -173,11 +175,16 @@ pub async fn list(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::r
                 "genres": genres,
                 "source": source,
                 "evidence": lookup["evidence"],
+                "reason": lookup["reason"],
                 "lookup": lookup["state"],
             })
         })
         .collect::<Vec<_>>();
-    Ok(Json(json!({ "packs": packs, "webLookup": crate::cover_search::key(&s).await?.is_some() })))
+    Ok(Json(json!({
+        "packs": packs,
+        "webLookup": crate::cover_search::key(&s).await?.is_some(),
+        "aiLookup": crate::ai_router::ready(&s).await?.is_some(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -246,13 +253,35 @@ pub async fn lookup_now(
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    let ai = crate::ai_router::ready(&s).await?.is_some();
     let result = run_lookup(&s, &input.pack_id, &title).await.map_err(|error| {
-        match error.downcast::<reqwest::Error>() {
-            Ok(error) => crate::cover_search::serper_error(error),
-            Err(error) => error.into(),
+        if error.downcast_ref::<reqwest::Error>().is_none() {
+            return error.into();
+        }
+        if ai {
+            crate::ai_router::router_error(error)
+        } else {
+            crate::cover_search::serper_error(error.downcast::<reqwest::Error>().expect("checked above"))
         }
     })?;
     Ok(Json(result))
+}
+
+/// Forget earlier "not found" lookups of packs that still have no genre, so the
+/// worker tries them again (after a new AI model or key, or on the owner's request).
+pub(crate) async fn retry_waiting(s: &AppState) -> Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM metadata_overrides WHERE field='genreLookup' AND logical_key LIKE 'pack:%'
+         AND NOT EXISTS(SELECT 1 FROM metadata_overrides g WHERE g.logical_key=metadata_overrides.logical_key AND g.field='genre')",
+    )
+    .execute(&s.db)
+    .await?
+    .rows_affected())
+}
+
+/// Owner: look again for every pack that still has no genre.
+pub async fn retry(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::CatalogWrite>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({ "queued": retry_waiting(&s).await? })))
 }
 
 /// One web result: what a search engine shows for a page.
@@ -357,10 +386,22 @@ async fn run_lookup(s: &AppState, pack: &str, title: &str) -> Result<Value> {
         spawn_resync(s, pack);
         return Ok(json!({ "state": "found", "source": "title", "genres": from_title }));
     }
+    let ai = crate::ai_router::ready(s).await?;
+    if let Some((api_key, model)) = &ai {
+        if let Some(verdict) = crate::ai_router::classify_pack(s, api_key, model, pack, title).await? {
+            let lookup = json!({ "state": "found", "source": "ai", "model": model, "reason": verdict.reason, "at": crate::routes::now() });
+            if !store(s, pack, &verdict.genres, AUTO_AI, lookup).await? {
+                return Ok(json!({ "state": "admin" }));
+            }
+            spawn_resync(s, pack);
+            return Ok(json!({ "state": "found", "source": "ai", "genres": verdict.genres, "reason": verdict.reason }));
+        }
+    }
     let Some(api_key) = crate::cover_search::key(s).await? else {
-        let lookup = json!({ "state": "none", "reason": "no-web-search", "at": crate::routes::now() });
+        let reason = if ai.is_some() { "not-found" } else { "no-lookup" };
+        let lookup = json!({ "state": "none", "reason": reason, "at": crate::routes::now() });
         let stored = store(s, pack, &[], AUTO_WEB, lookup).await?;
-        return Ok(if stored { json!({ "state": "none", "reason": "no-web-search" }) } else { json!({"state":"admin"}) });
+        return Ok(if stored { json!({ "state": "none", "reason": reason }) } else { json!({"state":"admin"}) });
     };
     let mut hits = web_search(s, &api_key, &format!("site:splice.com \"{title}\"")).await?;
     let mut decided = decide(title, &hits);
