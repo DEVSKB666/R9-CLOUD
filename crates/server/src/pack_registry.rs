@@ -604,12 +604,70 @@ async fn move_files_tx(tx: &mut sqlx::Transaction<'_, sqlx::Any>, source: &str, 
     Ok(())
 }
 
+/// Files of each top-level Drive folder (an upload), keyed by the folder's
+/// pack id as stored for sounds and presets: sha256 of `drive:<root>:<folder>`.
+/// Everything below one top-level folder is one pack, whatever its subfolders.
+fn drive_folders(s: &AppState) -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let db = s.sources.catalog.library.connect()?;
+    let mut statement = db.prepare(
+        "SELECT pack_id,file_id FROM drive_nodes WHERE removed=0 AND pack_id LIKE 'drive:%' AND json_extract(payload,'$.mimeType')!='application/vnd.google-apps.folder'",
+    )?;
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (folder, file) = row?;
+        out.entry(hex::encode(Sha256::digest(folder.as_bytes()))).or_default().push(file);
+    }
+    Ok(out)
+}
+
+/// The packs that hold the published sounds of these Drive files.
+async fn sound_packs_of(s: &AppState, files: &[String]) -> Result<std::collections::HashSet<String>> {
+    let mut packs = std::collections::HashSet::new();
+    for chunk in files.chunks(500) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new(
+            "SELECT DISTINCT s.pack_id FROM source_assets a JOIN samples s ON s.id=a.sample_id WHERE s.status='published' AND a.file_id IN (",
+        );
+        {
+            let mut sep = q.separated(",");
+            for file in chunk {
+                sep.push_bind(file.clone());
+            }
+        }
+        q.push(")");
+        for row in crate::catalog_ingest::fetch_batch(&mut q, &s.db).await? {
+            packs.insert(row.get::<String, _>("pack_id"));
+        }
+    }
+    Ok(packs)
+}
+
+/// Where an upload's presets and extra files belong: the one pack that holds
+/// the sounds of the same top-level Drive folder (`drive_pack` is the
+/// folder's `drive:<root>:<folder>` id). None until a sound has arrived, or
+/// when the folder's sounds sit in more than one pack.
+pub async fn folder_home(s: &AppState, drive_pack: &str) -> Result<Option<String>> {
+    let key = hex::encode(Sha256::digest(drive_pack.as_bytes()));
+    let files = {
+        let s = s.clone();
+        tokio::task::spawn_blocking(move || drive_folders(&s).map(|mut all| all.remove(&key).unwrap_or_default())).await??
+    };
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let packs = sound_packs_of(s, &files).await?;
+    Ok((packs.len() == 1).then(|| packs.into_iter().next()).flatten())
+}
+
 /// One upload made two packs when its presets (.fst) or extra files arrived
 /// under the folder's own pack id while its sounds went to the pack named
-/// after it (or the other way round, depending on which came first). A pack
-/// with no sounds whose name matches exactly one pack that has sounds is that
-/// same pack: its presets and files move there, and its id becomes an alias
-/// so later arrivals follow. Nothing is deleted.
+/// after it (or the other way round, depending on which came first).
+///
+/// The rule is the Drive layout: everything below one top-level folder is one
+/// pack. A pack with no sounds whose files come from a folder whose sounds
+/// all sit in one other pack joins that pack. Packs that did not come from a
+/// Drive folder fall back to the name: exactly one pack with sounds under the
+/// same name. Presets and files move, the id becomes an alias so later
+/// arrivals follow, and nothing is deleted.
 pub async fn join_stray_packs(s: &AppState) -> Result<usize> {
     let strays = sqlx::query(
         "SELECT p.id,p.title FROM packs p
@@ -632,13 +690,32 @@ pub async fn join_stray_packs(s: &AppState) -> Result<usize> {
             by_name.entry(key).or_default().push(row.get("id"));
         }
     }
+    let folders = {
+        let s = s.clone();
+        tokio::task::spawn_blocking(move || drive_folders(&s)).await?.unwrap_or_else(|error| {
+            tracing::warn!(%error, "Drive folders unavailable; joining packs by name only");
+            Default::default()
+        })
+    };
     let mut joined = 0;
     for row in strays {
         let stray: String = row.get("id");
         let title: String = row.get("title");
+        let by_folder = match folders.get(&stray) {
+            Some(files) => {
+                let packs = sound_packs_of(s, files).await?;
+                (packs.len() == 1).then(|| packs.into_iter().next()).flatten()
+            }
+            None => None,
+        };
         let key = Layout::canonical(&title).key;
-        // Two packs with sounds under one name: the team must choose.
-        let Some([home]) = by_name.get(&key).map(Vec::as_slice) else { continue };
+        let by_title = match by_name.get(&key).map(Vec::as_slice) {
+            Some([home]) => Some(home.clone()),
+            // Two packs with sounds under one name: the team must choose.
+            _ => None,
+        };
+        let Some(home) = by_folder.or(by_title) else { continue };
+        let home = &home;
         if *home == stray {
             continue;
         }
