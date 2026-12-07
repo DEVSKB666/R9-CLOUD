@@ -16,7 +16,7 @@ use crate::{
 };
 use anyhow::Result;
 use axum::{extract::State, http::StatusCode, Json};
-use samplevault_library::sound_types;
+use r9_cloud_library::sound_types;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -239,7 +239,7 @@ pub(crate) struct ArtistGuess {
 }
 
 fn words(text: &str) -> String {
-    samplevault_library::taxonomy::words(text).trim().to_owned()
+    r9_cloud_library::taxonomy::words(text).trim().to_owned()
 }
 
 pub(crate) fn parse_artist(content: &str, title: &str) -> Option<ArtistGuess> {
@@ -285,7 +285,7 @@ async fn link_artist(s: &AppState, pack: &str, genre: &str, guess: &ArtistGuess)
         }
         return Ok((slug, false));
     }
-    let genres = samplevault_library::sound_types::real_genres(genre);
+    let genres = r9_cloud_library::sound_types::real_genres(genre);
     sqlx::query("INSERT INTO artists(slug,name,kind,tagline,bio,genres,pack_ids,published,sort_order,updated_at) VALUES($1,$2,'inspired',$3,$4,$5,$6,0,0,$7)")
         .bind(&slug)
         .bind(&guess.name)

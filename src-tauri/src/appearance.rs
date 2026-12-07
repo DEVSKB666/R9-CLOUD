@@ -1,5 +1,5 @@
 //! One appearance policy for startup, settings changes, system theme, and Dock reopen.
-use samplevault_library::Settings;
+use r9_cloud_library::Settings;
 use tauri::{window::Color, WebviewWindow};
 pub fn apply(window: &WebviewWindow, settings: &Settings) -> tauri::Result<()> {
     window.set_theme(match settings.theme.as_str() {

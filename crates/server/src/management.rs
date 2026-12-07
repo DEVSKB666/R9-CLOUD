@@ -61,7 +61,7 @@ pub async fn action(
         .await?;
     let row = row.ok_or_else(ApiError::not_found)?;
     if input.action == "delete" {
-        // Remove the pack from SampleVault entirely. Google Drive files are never touched;
+        // Remove the pack from R9 CLOUD entirely. Google Drive files are never touched;
         // exclusion markers stay behind so the next Drive scan does not re-import the pack.
         let before = json!({"status":row.get::<String,_>("status"),"title":row.get::<String,_>("title")});
         let mut tx = s.db.begin().await?;
@@ -109,7 +109,7 @@ pub async fn action(
             &id,
             before,
             json!({"purged":true}),
-            "Owner removed the pack from SampleVault; Drive files untouched",
+            "Owner removed the pack from R9 CLOUD; Drive files untouched",
         )
         .await?;
         tx.commit().await?;
@@ -292,12 +292,12 @@ pub async fn browse(
             error = j.get("error");
         }
         if zip {
-            let file: samplevault_library::cloud::DriveFile =
+            let file: r9_cloud_library::cloud::DriveFile =
                 serde_json::from_value(f.clone()).map_err(anyhow::Error::from)?;
             let key = format!(
                 "zip:{}:{}",
                 id,
-                samplevault_library::cloud::content_version(&file)
+                r9_cloud_library::cloud::content_version(&file)
             );
             if let Some(j) = sqlx::query("SELECT state,error FROM source_jobs WHERE id=$1")
                 .bind(key)

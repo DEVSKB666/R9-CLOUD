@@ -66,8 +66,8 @@ jobs:
           ! psql -U samplevault_app -d samplevault -c "DELETE FROM audit_log" 2>/dev/null
       - name: Admin API suites on PostgreSQL
         env:
-          SAMPLEVAULT_TEST_PG_ADMIN_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
-        run: cargo test -p samplevault-server --lib --locked admin_
+          R9_TEST_PG_ADMIN_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+        run: cargo test -p r9-cloud-server --lib --locked admin_
   # Windows: build the desktop app and run its tests on a real Windows runner
   # (MSVC toolchain, WebView2, Windows keyring backend).
   windows:
@@ -81,7 +81,7 @@ jobs:
       - run: choco install flac --no-progress -y
       - run: npm ci
       - run: npm run build
-      - run: cargo test -p samplevault -p samplevault-library --locked
+      - run: cargo test -p r9-cloud -p r9-cloud-library --locked
       # No installer is built in CI while the system is being tested; release.yml
       # builds installers only when a v* tag is pushed.
   secrets:

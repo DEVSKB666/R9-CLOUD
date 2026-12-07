@@ -201,9 +201,9 @@ export function useWorkspace() {
   useEffect(() => {
     const change = (e: Event) =>
       setPreferences((e as CustomEvent<Settings>).detail);
-    window.addEventListener("samplevault-preferences", change);
+    window.addEventListener("r9-preferences", change);
     void call<Settings>("get_settings").then(applyPreferences).catch(fail);
-    return () => window.removeEventListener("samplevault-preferences", change);
+    return () => window.removeEventListener("r9-preferences", change);
   }, [fail]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), search ? 160 : 0);

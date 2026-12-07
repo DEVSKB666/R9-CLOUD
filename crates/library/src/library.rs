@@ -370,7 +370,7 @@ impl Library {
             !looks_cloud_managed(&path),
             "DAW files need a local folder outside Google Drive, Dropbox, OneDrive or iCloud"
         );
-        let root = path.join("SampleVault Library");
+        let root = path.join(crate::relocate::VAULT_FOLDER);
         fs::create_dir_all(&root)?;
         let canonical = root.canonicalize()?;
         self.connect()?.execute(

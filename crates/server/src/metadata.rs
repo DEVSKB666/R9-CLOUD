@@ -523,8 +523,8 @@ pub async fn patch_pack(
 
 pub async fn folder_category(
     s: &AppState,
-    root: &samplevault_library::cloud::WatchRoot,
-    file: &samplevault_library::cloud::DriveFile,
+    root: &r9_cloud_library::cloud::WatchRoot,
+    file: &r9_cloud_library::cloud::DriveFile,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     if !file.folder() {
@@ -553,7 +553,7 @@ pub async fn folder_category(
     sqlx::query("INSERT INTO categories(id,parent_id,name,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name").bind(id).bind(parent).bind(&file.name).bind(crate::routes::now()).execute(&s.db).await?;
     Ok(())
 }
-pub fn auto_categories(root: &str, file: &samplevault_library::cloud::DriveFile) -> Vec<String> {
+pub fn auto_categories(root: &str, file: &r9_cloud_library::cloud::DriveFile) -> Vec<String> {
     use sha2::{Digest, Sha256};
     file.parents
         .first()
@@ -562,7 +562,7 @@ pub fn auto_categories(root: &str, file: &samplevault_library::cloud::DriveFile)
         .unwrap_or_default()
 }
 pub fn infer_genre(path: &str) -> String {
-    samplevault_library::taxonomy::classify(path)
+    r9_cloud_library::taxonomy::classify(path)
         .genre
         .value
         .unwrap_or_else(|| "Uncategorized".into())

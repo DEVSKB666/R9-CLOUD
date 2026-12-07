@@ -15,7 +15,7 @@ fn filename(value:&str)->bool {
 }
 
 pub(crate) async fn prepare(state:&State,id:&str,version:&str)->Result<PathBuf> {
-    ensure!(samplevault_library::cloud::valid_sha(id) && !version.is_empty() && version.len()<=256,"Invalid catalog asset");
+    ensure!(r9_cloud_library::cloud::valid_sha(id) && !version.is_empty() && version.len()<=256,"Invalid catalog asset");
     let _gate=state.download_gate.lock().await;
     let index=format!("catalog-file:{id}");
     let root=state.library.vault_root()?.join("Catalog files");
@@ -24,11 +24,11 @@ pub(crate) async fn prepare(state:&State,id:&str,version:&str)->Result<PathBuf> 
     if let Some(record)=state.library.get_value(&index)?.and_then(|v|serde_json::from_str::<Value>(&v).ok()) {
         if record["version"]==version {
             if let (Some(name),Some(digest))=(record["filename"].as_str().filter(|name|filename(name)),
-                record["sha256"].as_str().filter(|hash|samplevault_library::cloud::valid_sha(hash))) {
+                record["sha256"].as_str().filter(|hash|r9_cloud_library::cloud::valid_sha(hash))) {
                 let path=asset.join(digest).join(name);
                 if !asset.join(digest).is_symlink() && !path.is_symlink() && path.is_file() && state.library.is_vault_path(&path)? {
                     let check=path.clone();
-                    let verified=tokio::task::spawn_blocking(move||samplevault_library::library::hash_file(&check)).await??;
+                    let verified=tokio::task::spawn_blocking(move||r9_cloud_library::library::hash_file(&check)).await??;
                     if verified==digest {return Ok(path)}
                 }
             }
@@ -44,14 +44,16 @@ pub(crate) async fn prepare(state:&State,id:&str,version:&str)->Result<PathBuf> 
         return remote::response(response).await.and_then(|_|anyhow::bail!("Original is unavailable"));
     }
     let expected=response.content_length().filter(|v|(1..=LIMIT).contains(v)).context("Invalid original size")?;
+    // Servers before the R9 CLOUD rename send only the x-samplevault-* names.
+    let header=|key:&str| response.headers().get(format!("x-r9-{key}")).or_else(|| response.headers().get(format!("x-samplevault-{key}")));
     let encoded=|key:&str| -> Result<String> {
-        let value=response.headers().get(key).context("Missing asset identity")?.to_str()?;
+        let value=header(key).context("Missing asset identity")?.to_str()?;
         Ok(String::from_utf8(hex::decode(value)?)?)
     };
-    let name=encoded("x-samplevault-filename")?;
-    ensure!(filename(&name) && encoded("x-samplevault-version")?==version,"Unexpected asset identity");
-    let digest=response.headers().get("x-samplevault-sha256").and_then(|v|v.to_str().ok())
-        .filter(|v|samplevault_library::cloud::valid_sha(v)).context("Missing original checksum")?.to_owned();
+    let name=encoded("filename")?;
+    ensure!(filename(&name) && encoded("version")?==version,"Unexpected asset identity");
+    let digest=header("sha256").and_then(|v|v.to_str().ok())
+        .filter(|v|r9_cloud_library::cloud::valid_sha(v)).context("Missing original checksum")?.to_owned();
     let folder=asset.join(&digest);
     ensure!(!folder.is_symlink(),"Unsafe catalog vault path");
     std::fs::create_dir_all(&folder)?;

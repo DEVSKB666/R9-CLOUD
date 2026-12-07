@@ -1,6 +1,6 @@
 # ตั้งค่า Google Drive และ Supabase
 
-สถานะเครื่องนี้ (11 พฤศจิกายน 2026): เชื่อมโปรเจกต์ Supabase จริง `SampleVault-Dev` ที่ Singapore บน Organization แผน Free แล้ว Backend ใช้ PostgreSQL session pooler พร้อม `sslmode=verify-full` และ CA จาก Supabase ตรวจตาราง 33 รายการ เปิด RLS ครบและไม่มี table grant ให้ `anon`/`authenticated` สร้าง private bucket `samplevault-covers` แล้ว บัญชี Owner ตั้งแล้ว รุ่นปัจจุบันใช้ Google Login และ role จาก backend โดยไม่มีขั้น MFA แยก Drive ของ Owner เชื่อม OAuth แล้ว และ primary root สแกนเสร็จ 16 source samples โดยไม่มี error ในการตรวจล่าสุด UI preview ยังคงใช้ข้อมูลจำลอง
+สถานะเครื่องนี้ (11 พฤศจิกายน 2026): เชื่อมโปรเจกต์ Supabase จริง `R9 CLOUD-Dev` ที่ Singapore บน Organization แผน Free แล้ว Backend ใช้ PostgreSQL session pooler พร้อม `sslmode=verify-full` และ CA จาก Supabase ตรวจตาราง 33 รายการ เปิด RLS ครบและไม่มี table grant ให้ `anon`/`authenticated` สร้าง private bucket `samplevault-covers` แล้ว บัญชี Owner ตั้งแล้ว รุ่นปัจจุบันใช้ Google Login และ role จาก backend โดยไม่มีขั้น MFA แยก Drive ของ Owner เชื่อม OAuth แล้ว และ primary root สแกนเสร็จ 16 source samples โดยไม่มี error ในการตรวจล่าสุด UI preview ยังคงใช้ข้อมูลจำลอง
 
 `.env` และข้อมูลตั้งค่าภายใน `data/cloud/setup/` เป็นไฟล์ส่วนตัว 0600 ไม่รวมใน Git หรือแอป ห้ามคัดลอก secret key/Database URL เข้า React
 
@@ -10,7 +10,7 @@
 
 เมื่อเปิดด้วย `npm run desktop` ตัวเปิด dev เก็บ session ใน RAM ทำให้ Rust rebuild และรีโหลดต่อได้โดยไม่ถาม Keychain พอปิดตัวเปิด dev หรือออกจากระบบ session จะถูกล้าง เปิดใหม่แล้วเข้าสู่ระบบด้วย Google ได้ตามปกติ
 
-Supabase Google provider ใช้ Web OAuth client เดิม เพิ่ม authorized redirect URI `https://<project-ref>.supabase.co/auth/v1/callback` และ Supabase Auth Redirect URLs อนุญาต `http://127.0.0.1:*/auth/callback/*` เปิดตรวจ nonce ตามเดิม ไม่ต้องตั้ง authenticator แยกใน SampleVault
+Supabase Google provider ใช้ Web OAuth client เดิม เพิ่ม authorized redirect URI `https://<project-ref>.supabase.co/auth/v1/callback` และ Supabase Auth Redirect URLs อนุญาต `http://127.0.0.1:*/auth/callback/*` เปิดตรวจ nonce ตามเดิม ไม่ต้องตั้ง authenticator แยกใน R9 CLOUD
 
 `OWNER_USER_ID` คือ Auth UUID ที่ backend กำหนดไว้ Session ส่ง `role: owner | customer` จาก UUID ที่ผ่าน JWT verification ไม่รับ Owner จาก user metadata, request header หรือ React บัญชี Google email เดียวกับบัญชีที่ยืนยันแล้วเชื่อม identity เดิมโดย Supabase; ต้องตรวจ UUID จริงหลัง login ครั้งแรก
 
@@ -48,7 +48,7 @@ Google consent สถานะ Testing อาจทำให้ refresh token �
 |---|---|
 | `off` | ข้าม ZIP |
 | `index` | โหมดเดิมสำหรับ ZIP ไม่เกิน 512 MB ตรวจ metadata/พรีวิวตามต้องใช้ ไม่เขียนกลับ Drive |
-| `extract-drive` | ZIP/ZIP64 ไม่เกิน 50 GiB แตกผ่าน RAM และ resumable upload ทีละ 8 MiB เขียนเฉพาะโฟลเดอร์ app-owned `SampleVault Extracted` |
+| `extract-drive` | ZIP/ZIP64 ไม่เกิน 50 GiB แตกผ่าน RAM และ resumable upload ทีละ 8 MiB เขียนเฉพาะโฟลเดอร์ app-owned `R9 CLOUD Extracted` |
 
 โหมดแตกกลับ Drive จำกัด expanded total 200 GiB, 100,000 entries และ central directory 128 MiB รองรับ Stored/Deflate แบบไม่เข้ารหัส รักษา ZIP ต้นฉบับและโครงสร้างโฟลเดอร์ เก็บเสียง .fst รูป เอกสารและ resources ที่อนุญาต ข้าม executable/script/ZIP ซ้อน ปฏิเสธ traversal, symlink, ชื่อปลายทางซ้ำและ multi-disk ZIP
 

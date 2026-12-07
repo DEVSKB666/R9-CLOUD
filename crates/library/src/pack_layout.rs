@@ -355,7 +355,7 @@ fn descend(node: &Node, prefix: &str, title: &str, folders: &mut Vec<PackFolder>
 }
 impl Layout {
     pub fn is_collection_folder(name: &str) -> bool {
-        category(name) || container(name) || name.eq_ignore_ascii_case("SampleVault Packs")
+        category(name) || container(name) || name.eq_ignore_ascii_case("R9 CLOUD Packs") || name.eq_ignore_ascii_case("SampleVault Packs")
     }
 
     pub fn detect<'a>(title: &str, paths: impl IntoIterator<Item = &'a str>) -> Self {

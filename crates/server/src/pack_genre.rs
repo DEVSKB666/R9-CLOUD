@@ -17,7 +17,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use samplevault_library::sound_types::{genre_names, genres_in_text, real_genres};
+use r9_cloud_library::sound_types::{genre_names, genres_in_text, real_genres};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -300,7 +300,7 @@ fn host(link: &str) -> String {
 
 /// Whether a result is about this pack: most of the title's distinctive words appear in it.
 fn about_pack(title: &str, hit: &Hit) -> bool {
-    let words: Vec<String> = samplevault_library::sound_types::tokens(title)
+    let words: Vec<String> = r9_cloud_library::sound_types::tokens(title)
         .into_iter()
         .filter(|w| w.len() > 1 && !matches!(w.as_str(), "sample" | "samples" | "pack" | "vol" | "the" | "and" | "sounds" | "splice"))
         .collect();
@@ -308,7 +308,7 @@ fn about_pack(title: &str, hit: &Hit) -> bool {
         return false;
     }
     let text: std::collections::HashSet<String> =
-        samplevault_library::sound_types::tokens(&format!("{} {}", hit.title, hit.link)).into_iter().collect();
+        r9_cloud_library::sound_types::tokens(&format!("{} {}", hit.title, hit.link)).into_iter().collect();
     words.iter().filter(|w| text.contains(*w)).count() * 4 >= words.len() * 3
 }
 

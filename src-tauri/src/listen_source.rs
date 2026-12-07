@@ -2,7 +2,7 @@
 use crate::{remote, State};
 use crate::playback_issue::PlaybackIssue;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::audio::MediaSource;
+use r9_cloud_library::audio::MediaSource;
 use std::{
     collections::VecDeque,
     io::{Read, Seek, SeekFrom},
@@ -252,7 +252,7 @@ async fn receive_page(
         };
         let Some(bytes) = chunk else { break };
         #[cfg(any(test, dev))]
-        if received == 0 && !bytes.is_empty() && std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+        if received == 0 && !bytes.is_empty() && r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
             println!("listen rangeStart={start} headersMs={headers_ms:.1} firstByteMs={:.1}", began.elapsed().as_secs_f64() * 1000.);
         }
         page.push(&bytes)?;
@@ -263,7 +263,7 @@ async fn receive_page(
         "Truncated streaming response"
     );
     #[cfg(any(test, dev))]
-    if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+    if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
         println!(
             "range={start}-{end}, headersMs={headers_ms:.1}, totalMs={:.1}",
             began.elapsed().as_secs_f64() * 1000.
@@ -301,7 +301,7 @@ pub(crate) async fn playback_grant(state: &State, id: &str) -> Result<serde_json
         .map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Auth))?
         .ok_or(PlaybackIssue::Auth)?;
     #[cfg(any(test, dev))]
-    if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+    if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
         println!("listen sessionMs={:.1}", auth_started.elapsed().as_secs_f64() * 1000.);
     }
     // Only the production workspace can send its session to this dedicated media origin.
@@ -357,7 +357,7 @@ async fn initial_request(state: &State, id: &str) -> Result<(serde_json::Value, 
         if response.status() != reqwest::StatusCode::NOT_FOUND {
             if !response.status().is_success() { return Ok((remote::response(response).await?, None)); }
             ensure!(response.status() == reqwest::StatusCode::PARTIAL_CONTENT, "Invalid playback response status");
-            let raw = response.headers().get("x-samplevault-playback").context("Playback metadata missing")?;
+            let raw = response.headers().get("x-r9-playback").or_else(|| response.headers().get("x-samplevault-playback")).context("Playback metadata missing")?;
             ensure!(raw.as_bytes().len() <= 12 * 1024, "Playback metadata too large");
             let grant = serde_json::from_slice(raw.as_bytes())?;
             return Ok((grant, Some(response)));
@@ -398,7 +398,7 @@ impl ListenSource {
             _ = cancelled(&cancel) => anyhow::bail!("Playback cancelled"),
         };
         #[cfg(any(test, dev))]
-        if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+        if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
             println!(
                 "grantMs={:.1} accessMs={:?} sourceMs={:?}",
                 began.elapsed().as_secs_f64() * 1000.,

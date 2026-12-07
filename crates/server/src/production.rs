@@ -2,14 +2,14 @@
 use crate::{error::{ApiError,ApiResult}, AppState};
 use anyhow::{ensure, Context, Result};
 use axum::{extract::State,http::{HeaderMap,StatusCode}, Json};
-use samplevault_library::cloud::{content_version, DriveFile, WatchRoot};
+use r9_cloud_library::cloud::{content_version, DriveFile, WatchRoot};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use sqlx::Row;
 use std::{path::Path, time::Duration};
 
 pub fn enabled(s:&AppState)->bool {
-    s.config.owner_pilot || std::env::var("SAMPLEVAULT_PRODUCTION_CATALOG").as_deref()==Ok("1")
+    s.config.owner_pilot || r9_cloud_library::env::var("PRODUCTION_CATALOG").as_deref()==Ok("1")
 }
 
 pub async fn migrate(s:&AppState)->Result<()> {
@@ -53,7 +53,7 @@ pub(crate) async fn prepare(s:&AppState)->Result<()> {
 }
 
 fn callback(s:&AppState)->Option<url::Url> {
-    let url=url::Url::parse(&std::env::var("SAMPLEVAULT_DRIVE_WEBHOOK_URL").ok()?).ok()?;
+    let url=url::Url::parse(&r9_cloud_library::env::var("DRIVE_WEBHOOK_URL").ok()?).ok()?;
     let api=url::Url::parse(&s.config.public_api_url).ok()?;
     if url.scheme()!="https" || url.origin()!=api.origin() || url.path()!="/v1/drive/notifications"
         || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || url.query().is_some() {return None}
@@ -198,7 +198,7 @@ pub(crate) async fn work_folder(s:&AppState)->Result<()> {
             let generation=s.sources.scan_generation(&root.id)?.unwrap_or_else(||"incremental".into());
             let fresh=s.sources.catalog.upsert(&root,&file,&generation)?;
             if file.folder() {enqueue_folder(s,&root,&file).await?;}
-            else if samplevault_library::audio::validate_audio_extension(Path::new(&file.name)).is_ok(){s.sources.enqueue_publication(&root,&file)?;}
+            else if r9_cloud_library::audio::validate_audio_extension(Path::new(&file.name)).is_ok(){s.sources.enqueue_publication(&root,&file)?;}
             else if file.name.to_ascii_lowercase().ends_with(".fst"){crate::presets::discover(s,&root,&file,fresh).await?;}
             else if crate::catalog_extras::direct(&file.name){crate::catalog_extras::discover(s,&root,&file).await?;}
             else if crate::covers::image_file(&file.name){crate::covers::discover(s,&root,&file).await?;}

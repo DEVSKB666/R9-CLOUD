@@ -68,7 +68,7 @@ export function Onboarding({
       body: "Previews stream instantly. When you drag a sound into your DAW, the original is saved here.",
       content: (
         <div className="onboard-field">
-          <code title={vault}>{vault || "~/Music/SampleVault"}</code>
+          <code title={vault}>{vault || "~/Music/R9 CLOUD"}</code>
           <button
             type="button"
             className="button secondary"

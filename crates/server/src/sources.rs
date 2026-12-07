@@ -13,7 +13,7 @@ use axum::{
     Json,
 };
 use hmac::{Hmac, Mac};
-use samplevault_library::{
+use r9_cloud_library::{
     audio,
     cloud::{content_version, parse_folder, Catalog, DriveFile, WatchRoot},
     library::hash_file,
@@ -413,7 +413,7 @@ impl Sources {
                     .unwrap_or("");
                 format!("{parent}/{}", sample.filename)
             });
-        let classification = samplevault_library::taxonomy::classify(&relative);
+        let classification = r9_cloud_library::taxonomy::classify(&relative);
         base["genre"] = json!(classification
             .genre
             .value
@@ -445,10 +445,10 @@ impl Sources {
         }
         tags.truncate(24);
         base["tags"] = json!(tags);
-        if let Some(bpm) = samplevault_library::library::bpm_from_name(&sample.filename) {
+        if let Some(bpm) = r9_cloud_library::library::bpm_from_name(&sample.filename) {
             base["bpm"] = json!(bpm);
         }
-        if let Some(key) = samplevault_library::library::key_from_name(&sample.filename) {
+        if let Some(key) = r9_cloud_library::library::key_from_name(&sample.filename) {
             base["key"] = json!(key);
         }
         // Source names/tags come from Drive; audio analysis remains from the selected-file pipeline.
@@ -803,7 +803,7 @@ impl Sources {
         );
         let copy = path.clone();
         let digest = tokio::task::spawn_blocking(move || hash_file(&copy)).await??;
-        if samplevault_library::cloud::valid_sha(&file.sha256_checksum)
+        if r9_cloud_library::cloud::valid_sha(&file.sha256_checksum)
             && digest != file.sha256_checksum
         {
             let _ = tokio::fs::remove_file(&path).await;

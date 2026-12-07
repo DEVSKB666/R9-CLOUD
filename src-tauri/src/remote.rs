@@ -1,10 +1,12 @@
 use crate::State;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::Settings;
+use r9_cloud_library::Settings;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const SERVICE: &str = "studio.samplevault.desktop";
+const SERVICE: &str = "com.r9clubradio.r9cloud";
+/// Where secrets were kept before the R9 CLOUD rename.
+const LEGACY_SERVICE: &str = "studio.samplevault.desktop";
 const AUTH_UNAVAILABLE: &str = "Cloud sign-in is temporarily unavailable. Try again later.";
 // Reuse a validated session in RAM; repeated playback must not query Keychain twice.
 // A generation prevents an outstanding lookup from repopulating after sign-out/login.
@@ -39,7 +41,17 @@ fn session_cache() -> &'static std::sync::Mutex<SessionCache> {
     CACHE.get_or_init(Default::default)
 }
 pub fn secret_get(name: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+    if let Some(value) = keyring::Entry::new(SERVICE, name).ok().and_then(|e| e.get_password().ok()) {
+        return Some(value);
+    }
+    // Signed in before the rename: move the secret to the new name so the
+    // update does not sign anyone out.
+    let legacy = keyring::Entry::new(LEGACY_SERVICE, name).ok()?;
+    let value = legacy.get_password().ok()?;
+    if keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(&value)).is_ok() {
+        let _ = legacy.delete_credential();
+    }
+    Some(value)
 }
 pub fn secret_set(name: &str, value: &str) -> Result<()> {
     session_cache().lock().unwrap().invalidate();
@@ -48,13 +60,15 @@ pub fn secret_set(name: &str, value: &str) -> Result<()> {
 }
 pub fn secret_delete(name: &str) {
     session_cache().lock().unwrap().invalidate();
-    if let Ok(entry) = keyring::Entry::new(SERVICE, name) {
-        let _ = entry.delete_credential();
+    for service in [SERVICE, LEGACY_SERVICE] {
+        if let Ok(entry) = keyring::Entry::new(service, name) {
+            let _ = entry.delete_credential();
+        }
     }
 }
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("SampleVault/",env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("R9-CLOUD/",env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
@@ -70,7 +84,7 @@ pub fn client() -> reqwest::Client {
 }
 pub(crate) fn owner_pilot() -> bool {
     cfg!(all(dev, debug_assertions))
-        && std::env::var_os("SAMPLEVAULT_OWNER_PILOT").is_some_and(|value| value == "1")
+        && r9_cloud_library::env::var_os("OWNER_PILOT").is_some_and(|value| value == "1")
 }
 
 pub(crate) fn valid_media_origin(url: &url::Url) -> bool {
@@ -88,7 +102,7 @@ fn is_loopback_http(url: &url::Url) -> bool {
 
 /// Release builds always talk to the HTTPS API they were built for. Older installs
 /// saved the development default (`http://127.0.0.1:8787`); move them over once.
-pub fn migrate_release_api_url(library: &samplevault_library::Library) -> Result<()> {
+pub fn migrate_release_api_url(library: &r9_cloud_library::Library) -> Result<()> {
     if cfg!(debug_assertions) {
         return Ok(());
     }
@@ -435,7 +449,7 @@ pub async fn access_token(settings: &Settings, http: &reqwest::Client) -> Result
     #[cfg(test)]
     anyhow::ensure!(!FORBID_AUTH_LOOKUP.try_with(|v|*v).unwrap_or(false),"Public metadata must not consult session credentials");
     #[cfg(test)]
-    if let Some(path)=std::env::var_os("SAMPLEVAULT_TEST_SESSION_FILE"){
+    if let Some(path)=r9_cloud_library::env::var_os("TEST_SESSION_FILE"){
         let path=std::path::PathBuf::from(path);
         ensure!(!path.is_symlink()&&path.is_file(),"Invalid private test session path");
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;ensure!(std::fs::metadata(&path)?.permissions().mode()&0o077==0,"Test session must be private");}

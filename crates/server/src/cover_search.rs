@@ -97,12 +97,12 @@ pub async fn fallback(s: &AppState, asset: &str) -> Result<Option<String>> {
     Ok(sqlx::query("SELECT w.cover_asset_id FROM pack_web_covers w JOIN asset_registry a ON a.pack_id=w.pack_id WHERE a.id=$1 AND w.state IN ('verified','archive','drive') AND w.cover_asset_id!=''").bind(asset).fetch_optional(&s.db).await?.map(|r|r.get("cover_asset_id")))
 }
 fn relevant(title: &str, candidate: &str) -> bool {
-    let words = samplevault_library::taxonomy::words(title);
+    let words = r9_cloud_library::taxonomy::words(title);
     let terms = words
         .split_whitespace()
         .filter(|w| !matches!(*w, "sample" | "samples" | "pack" | "wav" | "zip" | "rar"))
         .collect::<Vec<_>>();
-    let found = samplevault_library::taxonomy::words(candidate);
+    let found = r9_cloud_library::taxonomy::words(candidate);
     !terms.is_empty()
         && terms
             .iter()

@@ -1,4 +1,4 @@
-use samplevault_library::{audio, library::hash_file, *};
+use r9_cloud_library::{audio, library::hash_file, *};
 use std::fs;
 use tempfile::TempDir;
 

@@ -1,5 +1,5 @@
 //! Opt-in codec matrix using an installed ffmpeg to generate disposable original fixtures.
-use samplevault_library::stream_decode::PacketDecoder;
+use r9_cloud_library::stream_decode::PacketDecoder;
 use std::{fs::File,process::{Command,Stdio}};
 #[test]
 #[ignore="requires installed ffmpeg; generates disposable source fixtures"]

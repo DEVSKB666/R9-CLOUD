@@ -11,7 +11,7 @@ use axum::{
     Json,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use samplevault_library::cloud::{content_version, DriveFile, WatchRoot};
+use r9_cloud_library::cloud::{content_version, DriveFile, WatchRoot};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -70,7 +70,7 @@ pub async fn library(
 }
 
 fn local_image(dir: &std::path::Path, id: &str, edge: u16) -> Result<PathBuf> {
-    ensure!(samplevault_library::cloud::valid_sha(id), "Invalid cover identity");
+    ensure!(r9_cloud_library::cloud::valid_sha(id), "Invalid cover identity");
     let path = dir.join(format!("{id}-{edge}.webp"));
     ensure!(!dir.is_symlink() && !path.is_symlink(), "Unsafe cover path");
     Ok(path)
@@ -451,7 +451,7 @@ pub(crate) async fn matching(s: &AppState, id: &str) -> Result<Vec<sqlx::any::An
         let Ok((_, ancestor, _)) = s.sources.catalog.resource(above) else {
             break;
         };
-        if ancestor.name == "SampleVault Packs" {
+        if crate::pack_registry::is_packs_folder(&ancestor.name) {
             break;
         }
         if !folders.insert(above.clone()) {
@@ -490,8 +490,8 @@ fn stem(name: &str) -> &str {
 }
 
 pub(crate) fn cover_rank(name: &str, title: &str, allow_generic: bool) -> Option<u8> {
-    let name = samplevault_library::taxonomy::words(stem(name));
-    let title = samplevault_library::taxonomy::words(title);
+    let name = r9_cloud_library::taxonomy::words(stem(name));
+    let title = r9_cloud_library::taxonomy::words(title);
     let name = name.trim();
     let title = title.trim();
     let generic = ["cover", "folder", "front", "artwork", "cover art", "front cover"];
@@ -543,10 +543,10 @@ async fn drive_ranked(s: &AppState, id: &str) -> Result<Vec<(u8, String, String)
         let folder: String = row.try_get("folder_id")?;
         let name: String = row.try_get("name")?;
         let in_pack = !pack_folder.is_empty() && pack_folder != root.id && folder == pack_folder
-            && samplevault_library::taxonomy::words(&context.pack) == samplevault_library::taxonomy::words(&title);
+            && r9_cloud_library::taxonomy::words(&context.pack) == r9_cloud_library::taxonomy::words(&title);
         if &folder != parent && !in_pack { continue; }
         let in_source_folder = &folder == parent && folder != root.id && !file.zip()
-            && samplevault_library::taxonomy::words(&context.pack) == samplevault_library::taxonomy::words(&title);
+            && r9_cloud_library::taxonomy::words(&context.pack) == r9_cloud_library::taxonomy::words(&title);
         let Some(rank) = cover_rank(&name, &title, in_pack || in_source_folder) else { continue; };
         // The main pack artwork wins over an equally generic subfolder image.
         let rank = rank * 2 + u8::from(!in_pack);
@@ -588,7 +588,7 @@ pub async fn pilot_image(
     _: crate::auth::User,
     Path(id): Path<String>,
 ) -> ApiResult<Response<Body>> {
-    if !local_store(&s) || !samplevault_library::cloud::valid_sha(&id) {
+    if !local_store(&s) || !r9_cloud_library::cloud::valid_sha(&id) {
         return Err(ApiError::not_found());
     }
     let row = published_cover(&s, &id).await?;
@@ -670,7 +670,7 @@ pub async fn library_image(
     _: crate::rbac::Staff<crate::rbac::perm::Read>,
     Path(id): Path<String>,
 ) -> ApiResult<Response<Body>> {
-    if !samplevault_library::cloud::valid_sha(&id) {
+    if !r9_cloud_library::cloud::valid_sha(&id) {
         return Err(ApiError::not_found());
     }
     let row = sqlx::query("SELECT small_key,small_sha256 FROM cover_assets WHERE id=$1")
@@ -865,7 +865,7 @@ pub async fn import_vps_covers(s: &AppState, directory: &std::path::Path) -> Res
     let mut copies = Vec::new();
     for row in rows {
         let id: String = row.try_get("id")?;
-        anyhow::ensure!(samplevault_library::cloud::valid_sha(&id), "Invalid cover ID in restored catalog");
+        anyhow::ensure!(r9_cloud_library::cloud::valid_sha(&id), "Invalid cover ID in restored catalog");
         for (size, key_column, hash_column) in [
             ("256", "small_key", "small_sha256"),
             ("1024", "large_key", "large_sha256"),
@@ -876,7 +876,7 @@ pub async fn import_vps_covers(s: &AppState, directory: &std::path::Path) -> Res
             anyhow::ensure!(path.starts_with(&directory) && path.is_file()
                 && std::fs::metadata(&path)?.len() <= 2 * 1024 * 1024, "Invalid cover file");
             let sha: String = row.try_get(hash_column)?;
-            anyhow::ensure!(samplevault_library::library::hash_file(&path)? == sha, "Restored cover checksum mismatch");
+            anyhow::ensure!(r9_cloud_library::library::hash_file(&path)? == sha, "Restored cover checksum mismatch");
             copies.push((key, path, sha));
         }
     }

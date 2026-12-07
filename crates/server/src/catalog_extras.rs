@@ -2,7 +2,7 @@
 use crate::{auth::User, error::{ApiError, ApiResult}, AppState};
 use anyhow::{ensure, Context, Result};
 use axum::{body::Body, extract::{Path, Query, State}, http::{header, Response, StatusCode}, Json};
-use samplevault_library::{archive::ArchiveEntry, cloud::{content_version, DriveFile, WatchRoot}};
+use r9_cloud_library::{archive::ArchiveEntry, cloud::{content_version, DriveFile, WatchRoot}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ fn extension(name: &str) -> String {
 }
 
 fn classify(path: &str) -> Option<(&'static str, &'static str)> {
-    if samplevault_library::archive::ignored_member(path) { return None; }
+    if r9_cloud_library::archive::ignored_member(path) { return None; }
     match extension(path).as_str() {
         "mid" | "midi" => Some(("midi", "")),
         "fst" => Some(("preset", "fl-studio")),
@@ -62,9 +62,9 @@ pub(crate) async fn discover(s: &AppState, root: &WatchRoot, file: &DriveFile) -
 pub(crate) async fn discover_zip(s: &AppState, root: &WatchRoot, file: &DriveFile, entries: &[ArchiveEntry]) -> Result<()> {
     if !crate::production::enabled(s) || crate::management::excluded(s,&root.id,&file.id).await? { return Ok(()); }
     let title = FilePath::new(&file.name).file_stem().and_then(|v|v.to_str()).unwrap_or(&file.name);
-    let layout = samplevault_library::pack_layout::Layout::detect(title, entries.iter().map(|e| e.path.as_str()));
+    let layout = r9_cloud_library::pack_layout::Layout::detect(title, entries.iter().map(|e| e.path.as_str()));
     let logical_title = layout.pack_title(title, entries.first().map(|e|e.path.as_str()).unwrap_or(""));
-    let series = samplevault_library::pack_layout::Layout::canonical(&logical_title);
+    let series = r9_cloud_library::pack_layout::Layout::canonical(&logical_title);
     let archive_identity = format!("drive:{}:{}",root.id,crate::drive_extract::pack_node_id(&root.id,&file.id,""));
     let containing_pack = crate::pack_registry::archive_parent(&s.sources.catalog, root, file, &layout)?;
     for entry in entries {
@@ -183,7 +183,7 @@ pub async fn list(State(s):State<AppState>,User(user):User,Query(q):Query<Catalo
     }
     let (time,id)=if q.cursor.is_empty() {(i64::MAX,"~")} else {
         let (time,id)=q.cursor.split_once(':').ok_or_else(||ApiError::bad("Invalid catalog cursor"))?;
-        if !samplevault_library::cloud::valid_sha(id) && uuid::Uuid::parse_str(id).is_err() {
+        if !r9_cloud_library::cloud::valid_sha(id) && uuid::Uuid::parse_str(id).is_err() {
             return Err(ApiError::bad("Invalid catalog cursor"));
         }
         (time.parse::<i64>().map_err(|_|ApiError::bad("Invalid catalog cursor"))?,id)
@@ -254,7 +254,7 @@ async fn origin(s:&AppState,row:&AnyRow,limit:u64)->Result<Vec<u8>> {
         let mut source=source;
         let mut bytes=Vec::with_capacity(size as usize);
         if let Some(member)=member {
-            let start=samplevault_library::archive::data_start(&mut source,&member,file_size)?;
+            let start=r9_cloud_library::archive::data_start(&mut source,&member,file_size)?;
             source.seek(SeekFrom::Start(start))?;
             let compressed=source.take(member.compressed);
             match member.method {
@@ -278,7 +278,7 @@ async fn origin(s:&AppState,row:&AnyRow,limit:u64)->Result<Vec<u8>> {
 }
 
 async fn published(s:&AppState,id:&str)->ApiResult<AnyRow> {
-    if !crate::production::enabled(s) || !samplevault_library::cloud::valid_sha(id) { return Err(ApiError::not_found()); }
+    if !crate::production::enabled(s) || !r9_cloud_library::cloud::valid_sha(id) { return Err(ApiError::not_found()); }
     sqlx::query("SELECT e.* FROM catalog_extras e JOIN packs p ON p.id=e.pack_id WHERE e.id=$1 AND e.status='published' AND p.status='published'")
         .bind(id).fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)
 }
@@ -312,7 +312,7 @@ pub async fn override_plugin(State(s):State<AppState>,_: crate::rbac::Staff<crat
 }
 
 async fn legacy_preset(s:&AppState,id:&str)->ApiResult<AnyRow> {
-    if !samplevault_library::cloud::valid_sha(id) {return Err(ApiError::not_found())}
+    if !r9_cloud_library::cloud::valid_sha(id) {return Err(ApiError::not_found())}
     sqlx::query("SELECT a.*,p.title AS pack_name FROM presets a JOIN packs p ON p.id=a.pack_id
         WHERE a.id=$1 AND a.status='published' AND p.status='published'").bind(id)
         .fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)
@@ -354,9 +354,9 @@ pub async fn original(State(s):State<AppState>,User(user):User,Path(id):Path<Str
     let size=bytes.len();
     let stream=async_stream::stream! { let _permit=permit; yield Ok::<_,std::io::Error>(axum::body::Bytes::from(bytes)); };
     Response::builder().header(header::CONTENT_TYPE,"application/octet-stream").header(header::CONTENT_LENGTH,size)
-        .header(header::CACHE_CONTROL,"private, no-store").header("x-samplevault-sha256",hash)
-        .header("x-samplevault-filename",hex::encode(filename.as_bytes()))
-        .header("x-samplevault-version",hex::encode(version.as_bytes()))
+        .header(header::CACHE_CONTROL,"private, no-store").header("x-r9-sha256",hash.clone()).header("x-samplevault-sha256",hash)
+        .header("x-r9-filename",hex::encode(filename.as_bytes())).header("x-samplevault-filename",hex::encode(filename.as_bytes()))
+        .header("x-r9-version",hex::encode(version.as_bytes())).header("x-samplevault-version",hex::encode(version.as_bytes()))
         .body(Body::from_stream(stream)).map_err(|e|anyhow::Error::from(e).into())
 }
 
@@ -379,7 +379,7 @@ async fn preview(s:&AppState)->Result<bool> {
         } else {
             let filename:String=row.get("filename");
             let value=match extension(&filename).as_str(){
-                "fst"=>serde_json::to_value(samplevault_library::preset::inspect(&mut std::io::Cursor::new(&bytes),bytes.len() as u64)?)?,
+                "fst"=>serde_json::to_value(r9_cloud_library::preset::inspect(&mut std::io::Cursor::new(&bytes),bytes.len() as u64)?)?,
                 "fxp"|"fxb" if bytes.starts_with(b"CcnK") && bytes.len()>=20=>{
                     let id=String::from_utf8_lossy(&bytes[16..20]);
                     json!({"format":extension(&filename),"pluginId":id,"formatVersion":u32::from_be_bytes(bytes[12..16].try_into()?)})
@@ -430,7 +430,7 @@ pub async fn run(s: AppState)->Result<()> {
                         let result=async {
                             let size=file.size.parse::<u64>()?;
                             let archive=crate::remote_audio::RemoteAudio::archive(&s,&file)?.for_index(&s,&file);
-                            let entries=tokio::task::spawn_blocking(move||samplevault_library::archive::directory(archive,size,200*1024*1024*1024)).await??;
+                            let entries=tokio::task::spawn_blocking(move||r9_cloud_library::archive::directory(archive,size,200*1024*1024*1024)).await??;
                             discover_zip(&s,root,&file,&entries).await?;
                             s.sources.catalog.library.set_value(&key,"complete")
                         }.await;

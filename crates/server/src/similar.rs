@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use samplevault_library::fingerprint::{similarity, Fingerprint};
+use r9_cloud_library::fingerprint::{similarity, Fingerprint};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;

@@ -1,4 +1,4 @@
-use samplevault_library::{
+use r9_cloud_library::{
     audio::{self, Audio},
     library::{bpm_from_name, key_from_name},
     *,
@@ -72,7 +72,7 @@ fn filters_compose_key_quality_tag_tempo_and_downloaded_without_changing_pack() 
     let path = input.join("loop_128_Dbminor.wav");
     audio::write_wav(
         &path,
-        &samplevault_library::demo::synthesize("Keys", 128., 3),
+        &r9_cloud_library::demo::synthesize("Keys", 128., 3),
     )
     .unwrap();
     let s = lib

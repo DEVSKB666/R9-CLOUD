@@ -1,13 +1,13 @@
 //! Memory-only auth state owned by `npm run desktop`, across native rebuilds.
 use anyhow::{ensure, Context, Result};
 use reqwest::{Client, Method, StatusCode};
-use samplevault_library::Settings;
+use r9_cloud_library::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::OnceLock, time::Duration};
 
-const URL: &str = "SAMPLEVAULT_DEV_SESSION_URL";
-const SECRET: &str = "SAMPLEVAULT_DEV_SESSION_SECRET";
+const URL: &str = "DEV_SESSION_URL";
+const SECRET: &str = "DEV_SESSION_SECRET";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,13 +52,13 @@ pub struct Snapshot {
 }
 
 pub fn enabled() -> bool {
-    std::env::var_os(URL).is_some() || std::env::var_os(SECRET).is_some()
+    r9_cloud_library::env::var_os(URL).is_some() || r9_cloud_library::env::var_os(SECRET).is_some()
 }
 
 fn request(method: Method) -> Result<reqwest::RequestBuilder> {
     static CLIENT: OnceLock<Client> = OnceLock::new();
-    let start_hint = "Open SampleVault with npm run desktop to restore the dev session";
-    let url = url::Url::parse(&std::env::var(URL).context(start_hint)?).context(start_hint)?;
+    let start_hint = "Open R9 CLOUD with npm run desktop to restore the dev session";
+    let url = url::Url::parse(&r9_cloud_library::env::var(URL).context(start_hint)?).context(start_hint)?;
     ensure!(
         url.scheme() == "http"
             && url.host_str() == Some("127.0.0.1")
@@ -70,7 +70,7 @@ fn request(method: Method) -> Result<reqwest::RequestBuilder> {
             && url.fragment().is_none(),
         "Invalid development session endpoint"
     );
-    let secret = std::env::var(SECRET).context(start_hint)?;
+    let secret = r9_cloud_library::env::var(SECRET).context(start_hint)?;
     ensure!(
         secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "Invalid development session credential"

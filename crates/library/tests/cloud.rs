@@ -1,4 +1,4 @@
-use samplevault_library::{cloud::*, *};
+use r9_cloud_library::{cloud::*, *};
 use std::{fs, io::Write};
 fn catalog() -> (tempfile::TempDir, Catalog) {
     let t = tempfile::tempdir().unwrap();
@@ -245,7 +245,7 @@ fn pack_list_groups_by_pack_identity_not_each_sample_primary_key() {
     }
     let db = c.library.connect().unwrap();
     let mut stmt = db
-        .prepare(samplevault_library::library::PACK_LIST_SQL)
+        .prepare(r9_cloud_library::library::PACK_LIST_SQL)
         .unwrap();
     let rows = stmt
         .query_map([true], |r| {

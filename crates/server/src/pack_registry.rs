@@ -1,7 +1,7 @@
 //! Shared identities and resumable relocation of application-owned outputs only.
 use crate::AppState;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::pack_layout::Layout;
+use r9_cloud_library::pack_layout::Layout;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -30,9 +30,9 @@ impl ArchiveParent {
 pub(crate) const LEFTOVER_PACK: &str = "(NOT EXISTS(SELECT 1 FROM samples lx WHERE lx.pack_id=p.id) AND NOT EXISTS(SELECT 1 FROM presets lp WHERE lp.pack_id=p.id) AND (EXISTS(SELECT 1 FROM canonical_pack_aliases la WHERE la.alias_id=p.id) OR EXISTS(SELECT 1 FROM packs lo WHERE lo.id<>p.id AND lower(trim(lo.title))=lower(trim(p.title)) AND EXISTS(SELECT 1 FROM samples ly WHERE ly.pack_id=lo.id))))";
 
 pub(crate) fn archive_parent(
-    catalog: &samplevault_library::cloud::Catalog,
-    root: &samplevault_library::cloud::WatchRoot,
-    file: &samplevault_library::cloud::DriveFile,
+    catalog: &r9_cloud_library::cloud::Catalog,
+    root: &r9_cloud_library::cloud::WatchRoot,
+    file: &r9_cloud_library::cloud::DriveFile,
     layout: &Layout,
 ) -> Result<Option<ArchiveParent>> {
     // A bundle with independently identified packs has its own boundaries.
@@ -58,6 +58,13 @@ pub(crate) fn archive_parent(
     Ok(None)
 }
 
+/// The Drive folder that holds organized packs. Trees made before the rename
+/// keep the folder they have: it is found by its logical key, not its name.
+pub const PACKS_FOLDER: &str = "R9 CLOUD Packs";
+pub const LEGACY_PACKS_FOLDER: &str = "SampleVault Packs";
+pub fn is_packs_folder(name: &str) -> bool {
+    name == PACKS_FOLDER || name == LEGACY_PACKS_FOLDER
+}
 pub fn identity(title: &str) -> (String, String, String) {
     let pack = Layout::canonical(title);
     (
@@ -141,7 +148,7 @@ pub async fn destination(
         .find(|r| r.primary && r.enabled)
         .context("Enable a primary Drive source before organizing packs")?;
     let container =
-        crate::drive_extract::folder(s, "pack-root-v4", &primary.id, "SampleVault Packs").await?;
+        crate::drive_extract::folder(s, "pack-root-v4", &primary.id, PACKS_FOLDER).await?;
     let folder =
         crate::drive_extract::folder(s, &format!("pack-v4:{id}"), &container, &name).await?;
     sqlx::query("INSERT INTO canonical_packs(id,title,folder_id) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,folder_id=excluded.folder_id").bind(&id).bind(name).bind(&folder).execute(&s.db).await?;
@@ -212,7 +219,7 @@ async fn relocate(s: &AppState, file: &str, title: &str, path: &str) -> Result<(
     ensure!(
         value["trashed"] != true
             && matches!(
-                value["appProperties"]["samplevault"].as_str(),
+                crate::drive_extract::app_mark(&value),
                 Some("extract" | "sampledrive")
             ),
         "Only application-owned outputs may be moved"
@@ -233,7 +240,7 @@ async fn relocate(s: &AppState, file: &str, title: &str, path: &str) -> Result<(
                 .await?;
             ensure!(
                 matches!(
-                    container["appProperties"]["samplevault"].as_str(),
+                    crate::drive_extract::app_mark(&container),
                     Some("extract" | "sampledrive")
                 ),
                 "File was moved to a user-managed folder; organization paused for this file"
@@ -397,7 +404,7 @@ async fn cleanup_empty(s: &AppState) -> Result<()> {
         if v["trashed"] == true
             || v["mimeType"] != "application/vnd.google-apps.folder"
             || !matches!(
-                v["appProperties"]["samplevault"].as_str(),
+                crate::drive_extract::app_mark(&v),
                 Some("extract" | "sampledrive")
             )
         {

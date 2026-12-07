@@ -3,7 +3,7 @@ use crate::{auth::User, error::{ApiError, ApiResult}, AppState};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use axum::{extract::{Path, State}, Json};
-use samplevault_library::{audio::Audio, stream_decode::PacketDecoder};
+use r9_cloud_library::{audio::Audio, stream_decode::PacketDecoder};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -163,7 +163,7 @@ pub struct Demand {
 
 pub async fn prioritize(State(s): State<AppState>, User(user): User, Json(input): Json<Demand>) -> ApiResult<Json<Value>> {
     if !crate::production::enabled(&s) { return Err(ApiError::not_found()); }
-    if input.ids.len() > 16 || input.selected && input.ids.len() != 1 || input.ids.iter().any(|id| !samplevault_library::cloud::valid_sha(id)) {
+    if input.ids.len() > 16 || input.selected && input.ids.len() != 1 || input.ids.iter().any(|id| !r9_cloud_library::cloud::valid_sha(id)) {
         return Err(ApiError::bad("Invalid waveform batch"));
     }
     crate::catalog_extras::active(&s, &user.sub).await?;
@@ -209,7 +209,7 @@ pub async fn status(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac
 }
 
 pub async fn detail(State(s): State<AppState>, User(user): User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    if !crate::production::enabled(&s) || !samplevault_library::cloud::valid_sha(&id) { return Err(ApiError::not_found()); }
+    if !crate::production::enabled(&s) || !r9_cloud_library::cloud::valid_sha(&id) { return Err(ApiError::not_found()); }
     crate::catalog_extras::active(&s, &user.sub).await?;
     let row = sqlx::query("SELECT d.detail,d.frames,d.bins,d.lanes,w.rate,d.content_key,COALESCE(j.state,'queued') AS job_state
         FROM samples s JOIN packs p ON p.id=s.pack_id JOIN asset_registry a ON a.id=s.id
@@ -269,7 +269,7 @@ async fn persist(s: &AppState, id: &str, version: &str, key: &str, waveform: &Wa
 
 pub(crate) async fn busy_playback(s: &AppState) -> bool {
     let Ok(cap) = crate::connections::seal(&s.config, &format!("media-metrics:{}", chrono::Utc::now().timestamp() + 10)) else { return false; };
-    let Ok(response) = s.http.get("http://media:8788/internal/metrics").header("x-samplevault-internal", cap)
+    let Ok(response) = s.http.get("http://media:8788/internal/metrics").header("x-r9-internal", cap)
         .timeout(Duration::from_millis(350)).send().await else { return false; };
     response.json::<Value>().await.is_ok_and(|v| v["queuedRanges"].as_u64().unwrap_or(0) > 0 || v["activeRanges"].as_u64().unwrap_or(0) >= 4)
 }
@@ -292,7 +292,7 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     let mut fetched = 0;
     let outcome = async {
         let digest:String=row.get("sha256");
-        let key=if samplevault_library::cloud::valid_sha(&digest) {
+        let key=if r9_cloud_library::cloud::valid_sha(&digest) {
             format!("pcm-minmax-v3:{bytes}:{digest}")
         } else {
             format!("source-pcm-minmax-v3:{id}:{version}")
@@ -400,7 +400,7 @@ mod tests {
         }
         samples[26_121] = 0.93;
         samples[46_200] = -0.65;
-        samplevault_library::audio::write_wav(&path, &Audio { samples, channels: 2, sample_rate: 48_000 }).unwrap();
+        r9_cloud_library::audio::write_wav(&path, &Audio { samples, channels: 2, sample_rate: 48_000 }).unwrap();
         let output = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"])
             .arg(&path).args(["-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]).output().unwrap();
         assert!(output.status.success(), "FFmpeg fixture decode failed");

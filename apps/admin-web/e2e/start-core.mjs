@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../../..");
-const binary = process.env.CORE_BINARY ?? join(root, "target/debug/samplevault-server");
+const binary = process.env.CORE_BINARY ?? join(root, "target/debug/r9-cloud-server");
 const dir = mkdtempSync(join(tmpdir(), "r9-admin-e2e-"));
 const db = join(dir, "e2e.sqlite");
 
@@ -26,7 +26,7 @@ const env = {
   RUST_LOG: process.env.RUST_LOG ?? "warn",
 };
 // Empty, not unset: the server loads a .env from parent directories, which must not leak in.
-for (const key of ["SUPABASE_URL", "SUPABASE_PUBLIC_KEY", "SUPABASE_SECRET_KEY", "SAMPLEVAULT_EXISTING_SCHEMA", "SAMPLEVAULT_OWNER_PILOT", "STRIPE_SECRET_KEY", "ENABLE_BILLING"]) env[key] = "";
+for (const key of ["SUPABASE_URL", "SUPABASE_PUBLIC_KEY", "SUPABASE_SECRET_KEY", "SAMPLEVAULT_EXISTING_SCHEMA", "SAMPLEVAULT_OWNER_PILOT", "R9_EXISTING_SCHEMA", "R9_OWNER_PILOT", "STRIPE_SECRET_KEY", "ENABLE_BILLING"]) env[key] = "";
 
 execFileSync(binary, ["--migrate"], { env, cwd: dir, stdio: "inherit" });
 

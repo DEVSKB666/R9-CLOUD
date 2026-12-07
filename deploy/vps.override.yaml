@@ -1,11 +1,11 @@
 services:
   api:
-    image: samplevault-server:current
+    image: r9-cloud-server:current
     pull_policy: never
     environment:
       SAMPLEVAULT_EXISTING_SCHEMA: "1"
   worker:
-    image: samplevault-server:current
+    image: r9-cloud-server:current
     pull_policy: never
     environment:
       SAMPLEVAULT_EXISTING_SCHEMA: "1"

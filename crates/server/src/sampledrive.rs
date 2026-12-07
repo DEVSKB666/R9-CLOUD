@@ -21,7 +21,7 @@ use std::{
 use url::Url;
 
 pub(crate) const API: &str = "https://www.sampledrive.org/wp-json/wp/v2/posts";
-const UA: &str = "Mozilla/5.0 (compatible; SampleVault/0.1)";
+const UA: &str = "Mozilla/5.0 (compatible; R9-CLOUD/0.1)";
 pub(crate) const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

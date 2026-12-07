@@ -1,6 +1,6 @@
 //! The host agent: the only R9 CLOUD process that can reach the Docker socket.
 //!
-//! It runs as its own container (`samplevault-server --host-agent`) with no
+//! It runs as its own container (`r9-cloud-server --host-agent`) with no
 //! network, no capabilities and a read-only filesystem. The Core API reaches it
 //! through a unix socket in a volume that only the two of them mount, and signs
 //! every request with a key the agent writes into that volume.

@@ -18,8 +18,8 @@ export function GlassPreferences() {
           matchMedia("(prefers-reduced-transparency: reduce)").matches,
       });
     };
-    window.addEventListener("samplevault-preferences", changed);
-    return () => window.removeEventListener("samplevault-preferences", changed);
+    window.addEventListener("r9-preferences", changed);
+    return () => window.removeEventListener("r9-preferences", changed);
   }, [setPreferences]);
   return null;
 }

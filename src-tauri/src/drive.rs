@@ -1,9 +1,9 @@
 //! Desktop delivery: metadata, bounded previews, and one verified original at a time.
 use crate::{remote, State};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{audio, daw::DawLayout, PreparedSample, RenderSpec, Sample};
+use r9_cloud_library::{audio, daw::DawLayout, PreparedSample, RenderSpec, Sample};
 #[cfg(test)]
-use samplevault_library::library::hash_file;
+use r9_cloud_library::library::hash_file;
 use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +17,7 @@ fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
         || (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-pub fn retire_legacy_previews(library:&samplevault_library::Library)->Result<u64>{
+pub fn retire_legacy_previews(library:&r9_cloud_library::Library)->Result<u64>{
     if library.get_value("ram_only_listen_v1")?.as_deref()==Some("1"){return Ok(0);}
     let root=library.cache_dir();ensure!(!root.is_symlink(),"Preview cache cannot be a symlink");
     let mut removed=0;
@@ -81,7 +81,7 @@ pub(crate) async fn transfer(
     progress: impl Fn(u64),
     verifying: impl FnOnce(),
 ) -> Result<()> {
-    ensure!(samplevault_library::cloud::valid_sha(hash), "Original download checksum is invalid");
+    ensure!(r9_cloud_library::cloud::valid_sha(hash), "Original download checksum is invalid");
     transfer_verified(state, media_url(state,url)?, partial, total, Some(hash), None, false, progress, verifying)
         .await.map(|_| ())
 }
@@ -195,7 +195,7 @@ async fn transfer_verified(
         }
         let manifest = remote::response(response).await?;
         ensure!(manifest["version"] == checksum.version, "Original changed during download");
-        manifest["sha256"].as_str().filter(|sha| samplevault_library::cloud::valid_sha(sha))
+        manifest["sha256"].as_str().filter(|sha| r9_cloud_library::cloud::valid_sha(sha))
             .context("Original checksum is invalid")?.to_ascii_lowercase()
     };
     let actual = hex::encode(digest.finalize());
@@ -258,7 +258,7 @@ async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State
             tracing::debug!(elapsed_ms=started.elapsed().as_millis(), bytes=prepared.bytes, "DAW download ready");
         }
         Err(error) => {
-            let status = if error.is::<samplevault_library::daw::DawConflict>() { "failed" } else { "retry" };
+            let status = if error.is::<r9_cloud_library::daw::DawConflict>() { "failed" } else { "retry" };
             state.library.connect()?.execute(
                 "UPDATE jobs SET state=?1,attempts=attempts+1,error=?2 WHERE id=?3",
                 rusqlite::params![status, error.to_string(), job],
@@ -309,7 +309,7 @@ async fn receive_original(
     for attempt in 0..3 {
         emit_transfer(app, id, "requesting", 0, 0);
         let manifest = original_manifest(state, id).await?;
-        let hash = manifest["sha256"].as_str().filter(|hash| samplevault_library::cloud::valid_sha(hash));
+        let hash = manifest["sha256"].as_str().filter(|hash| r9_cloud_library::cloud::valid_sha(hash));
         let size = manifest["bytes"].as_u64().context("Original size is missing")?;
         let version = manifest["version"].as_str().filter(|value| value.len() <= 256);
         // Old ZIP grants sent an empty version. Their sample ID is versioned and
@@ -324,7 +324,7 @@ async fn receive_original(
         ensure!(hash.is_some() || checksum.is_some(), "Original checksum is missing");
         let layout = delivery_layout(&manifest, &sample)?;
         state.library.daw_destination(root, &layout)?;
-        let incoming = samplevault_library::cloud::incoming_at(&state.library, root)?;
+        let incoming = r9_cloud_library::cloud::incoming_at(&state.library, root)?;
         if let Some(expected) = hash {
             let library = state.library.clone();
             let (root, layout, id, expected) = (root.to_path_buf(), layout.clone(), id.to_owned(), expected.to_ascii_lowercase());
@@ -526,7 +526,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
                     source: "cloud".into(),
                     local_available: false,
                     ready: false,
-                    color: samplevault_library::library::color_for(id),
+                    color: r9_cloud_library::library::color_for(id),
                     cloud_state: "online".into(),
                     analysis_state: "pending".into(),
                     created_at: chrono::Utc::now().timestamp_millis(),
@@ -614,7 +614,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             break;
         }
     }
-    let catalog = samplevault_library::cloud::Catalog::new(state.library.clone())?;
+    let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone())?;
     let mut packs = Vec::new();
     if initial {
         if added > 0 {
@@ -698,7 +698,7 @@ pub fn announce(app: &tauri::AppHandle, result: &Value) {
     }
 }
 
-async fn refresh_facets(library: &samplevault_library::Library) -> bool {
+async fn refresh_facets(library: &r9_cloud_library::Library) -> bool {
     let library = library.clone();
     match tauri::async_runtime::spawn_blocking(move || library.classify_pending()).await {
         Ok(Ok(count)) => count > 0,
@@ -772,7 +772,7 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_cleanup_only_removes_generated_previews_and_keeps_vault(){
-        let temp=tempfile::tempdir().unwrap();let library=samplevault_library::Library::open(samplevault_library::LibraryConfig{data_dir:temp.path().join("data"),music_dir:temp.path().join("music"),min_free_bytes:0}).unwrap();
+        let temp=tempfile::tempdir().unwrap();let library=r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig{data_dir:temp.path().join("data"),music_dir:temp.path().join("music"),min_free_bytes:0}).unwrap();
         let generated=library.cache_dir().join(format!("preview_{}.wav","a".repeat(64)));std::fs::write(&generated,b"cached").unwrap();
         let unrelated=library.cache_dir().join("keep.wav");std::fs::write(&unrelated,b"keep").unwrap();
         let original=library.config.music_dir.join("Original.WAV");std::fs::write(&original,b"original").unwrap();
@@ -856,7 +856,7 @@ mod transfer_tests {
     }
 
     fn state(temp: &tempfile::TempDir, port: u16) -> State {
-        let library = samplevault_library::Library::open(samplevault_library::LibraryConfig {
+        let library = r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
             data_dir: temp.path().join("data"),
             music_dir: temp.path().join("music"),
             min_free_bytes: 0,
@@ -878,7 +878,7 @@ mod transfer_tests {
     #[tokio::test]
     #[ignore = "requires an active Dev owner session and user-selected live test samples"]
     async fn live_selected_originals_verify_paths_and_report_timings() {
-        let config = std::env::var_os("SAMPLEVAULT_DAW_TEST_SAMPLES").expect("Provide test sample metadata");
+        let config = r9_cloud_library::env::var_os("DAW_TEST_SAMPLES").expect("Provide test sample metadata");
         let samples: Vec<(String, Sample)> = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
         assert!(!samples.is_empty() && samples.len() <= 12);
         let scratch = tempfile::tempdir().unwrap();
@@ -953,7 +953,7 @@ mod transfer_tests {
             }
         });
         let state = state(&t, port);
-        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let dir = r9_cloud_library::cloud::incoming(&state.library).unwrap();
         let part = dir.join("selected.part");
         let url = url::Url::parse(&format!(
             "http://127.0.0.1:{port}/v1/media/selected/original"
@@ -998,7 +998,7 @@ mod transfer_tests {
     async fn checksum_failure_discards_corrupt_partial() {
         let t = tempfile::tempdir().unwrap();
         let state = state(&t, 8787);
-        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let dir = r9_cloud_library::cloud::incoming(&state.library).unwrap();
         let part = dir.join("bad.part");
         std::fs::write(&part, b"bad").unwrap();
         assert!(transfer(
@@ -1076,13 +1076,13 @@ mod transfer_tests {
         let bytes = std::fs::read(source).unwrap();
         let (port, server) = preview_fixture(bytes).await;
         let state = state(&t, port);
-        let catalog = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap();
+        let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap();
         catalog.add_root("root_main", "Cloud", true, false).unwrap();
         let root = catalog.roots().unwrap().remove(0);
         catalog
             .upsert(
                 &root,
-                &samplevault_library::cloud::DriveFile {
+                &r9_cloud_library::cloud::DriveFile {
                     id: "file_audio".into(),
                     name: "kick_136.wav".into(),
                     parents: vec![root.id.clone()],
@@ -1096,7 +1096,7 @@ mod transfer_tests {
             .unwrap();
         let id = state
             .library
-            .search(&samplevault_library::SearchQuery::default())
+            .search(&r9_cloud_library::SearchQuery::default())
             .unwrap()
             .samples[0]
             .id
@@ -1122,7 +1122,7 @@ mod transfer_tests {
         assert!(
             !state
                 .library
-                .search(&samplevault_library::SearchQuery::default())
+                .search(&r9_cloud_library::SearchQuery::default())
                 .unwrap()
                 .samples[0]
                 .ready
@@ -1206,7 +1206,7 @@ mod transfer_tests {
                 {"pack":"Old Pack","packId":"id-Old Pack","count":1,"newPack":false,"coverAssetId":"c".repeat(64)},
             ])
         );
-        let told = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap().notifications(false).unwrap();
+        let told = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap().notifications(false).unwrap();
         let told: Vec<(String, String, String)> = told.as_array().unwrap().iter()
             .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into()))
             .collect();
@@ -1227,7 +1227,7 @@ mod transfer_tests {
         sync_catalog(&state).await.unwrap();
         server.await.unwrap();
         assert_eq!(state.library.record(&id).unwrap().sample.pack_genre, "Melodic Bass");
-        let filter = samplevault_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
+        let filter = r9_cloud_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
         assert_eq!(state.library.search(&filter).unwrap().total, 1);
     }
 

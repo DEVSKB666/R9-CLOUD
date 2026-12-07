@@ -11,13 +11,14 @@ mod playback;
 mod preview_cache;
 mod playback_issue;
 mod presets;
+mod legacy;
 mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
 mod stems;
 mod chord_ai;
-use samplevault_library::{
+use r9_cloud_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
     SearchResult, Settings,
 };
@@ -75,7 +76,7 @@ async fn library_search(
 }
 /// Look up catalog sounds by id (e.g. "find similar" results), in the given order.
 #[tauri::command]
-async fn samples_by_ids(state: tauri::State<'_, State>, ids: Vec<String>) -> Response<Vec<samplevault_library::Sample>> {
+async fn samples_by_ids(state: tauri::State<'_, State>, ids: Vec<String>) -> Response<Vec<r9_cloud_library::Sample>> {
     let lib = state.library.clone();
     blocking(move || {
         Ok(ids.iter().take(100).filter_map(|id| lib.record(id).ok().map(|r| r.sample)).collect())
@@ -92,7 +93,7 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
     blocking(move || {
     let db = library.connect()?;
     let demo = library.settings()?.show_demo_sounds;
-    let mut st = db.prepare(samplevault_library::library::PACK_LIST_SQL)?;
+    let mut st = db.prepare(r9_cloud_library::library::PACK_LIST_SQL)?;
     let packs = st.query_map([demo], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -120,7 +121,7 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
     let mut values = Vec::with_capacity(packs.len());
     for (id, name, color, count, genre, cover) in packs {
         let placeholder = ["", "uncategorized", "electronic", "unknown", "other"].contains(&genre.trim().to_lowercase().as_str());
-        let genre = if placeholder { samplevault_library::library::pack_label(&id, &name, &profiles, &names) } else { genre };
+        let genre = if placeholder { r9_cloud_library::library::pack_label(&id, &name, &profiles, &names) } else { genre };
         let folders = folders_by_pack.remove(&id).unwrap_or_default();
         values.push(json!({"id":id,"name":name,"color":color,"count":count,"genre":genre,"coverAssetId":cover,"folders":folders.into_iter().collect::<Vec<_>>() }));
     }
@@ -175,7 +176,7 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
 }
 #[tauri::command]
 fn notifications(state: tauri::State<'_, State>, mark_read: bool) -> Response<Value> {
-    samplevault_library::cloud::Catalog::new(state.library.clone())
+    r9_cloud_library::cloud::Catalog::new(state.library.clone())
         .map_err(err)?
         .notifications(mark_read)
         .map_err(err)
@@ -342,7 +343,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
         started: AtomicBool,
     }
     impl preview_cache::Sink for PlayerSink {
-        fn start(&self, audio: samplevault_library::audio::Audio, total: f64) -> Option<u64> {
+        fn start(&self, audio: r9_cloud_library::audio::Audio, total: f64) -> Option<u64> {
             let _guard = PLAY_COMMIT.lock().unwrap();
             if !self.wanted() {
                 return None;
@@ -351,7 +352,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
             self.started.store(true, Ordering::Release);
             Some(generation)
         }
-        fn extend(&self, generation: u64, audio: samplevault_library::audio::Audio, complete: bool) {
+        fn extend(&self, generation: u64, audio: r9_cloud_library::audio::Audio, complete: bool) {
             self.state.player.extend(generation, audio, complete);
         }
         fn wanted(&self) -> bool {
@@ -417,9 +418,9 @@ async fn analyze_track(path: String) -> Response<Value> {
     blocking(move || {
         let path = std::path::PathBuf::from(path);
         anyhow::ensure!(path.is_file(), "Choose an audio file");
-        let audio = samplevault_library::audio::decode_long(&path)?;
+        let audio = r9_cloud_library::audio::decode_long(&path)?;
         let duration = audio.duration();
-        let found = samplevault_library::audio::analyze(&audio.middle(30.0));
+        let found = r9_cloud_library::audio::analyze(&audio.middle(30.0));
         Ok(json!({
             "bpm": found.bpm.map(|b| (b * 10.0).round() / 10.0),
             "key": found.key,
@@ -607,7 +608,7 @@ fn cancel_google_sign_in() {
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter("samplevault=info")
+        .with_env_filter("r9_cloud=info")
         .init();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -626,22 +627,33 @@ fn main() {
             tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
         })
         .setup(|app| {
-            let mut data = app.path().app_data_dir()?;
+            // The first launch after the SampleVault -> R9 CLOUD rename moves the
+            // old app data and ~/Music folders to their new names (legacy.rs).
+            let (mut data, moved_data) = legacy::adopt_data_dir(&app.path().app_data_dir()?);
             if remote::owner_pilot() {
                 data = data.join("owner-pilot");
             }
             // ~/Music on macOS, %USERPROFILE%\Music on Windows.
-            let music = app
-                .path()
-                .audio_dir()
-                .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("SampleVault");
+            let (music, moved_music) = legacy::adopt_music_dir(
+                &app.path()
+                    .audio_dir()
+                    .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
+                    .unwrap_or_else(|_| PathBuf::from(".")),
+            );
             let library = Library::open(LibraryConfig {
                 data_dir: data.clone(),
                 music_dir: music,
                 min_free_bytes: 10 * 1024 * 1024 * 1024,
             })?.with_background_facets();
+            for moved in [moved_data, moved_music].into_iter().flatten() {
+                match library.relocate(&moved.from, &moved.to) {
+                    Ok(paths) => tracing::info!(paths, from=%moved.from.display(), to=%moved.to.display(), "Moved a SampleVault folder to its R9 CLOUD name"),
+                    Err(error) => tracing::warn!(%error, "Stored paths could not follow a moved folder"),
+                }
+            }
+            if let Err(error) = library.adopt_vault_name() {
+                tracing::warn!(%error, "The DAW folder keeps its SampleVault name");
+            }
             if remote::owner_pilot() {
                 let mut settings = library.settings()?;
                 settings.api_url = "http://127.0.0.1:18787".into();

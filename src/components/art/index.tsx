@@ -1,4 +1,4 @@
-// Hand-drawn SampleVault artwork. Everything strokes/fills with currentColor or tokens
+// Hand-drawn R9 CLOUD artwork. Everything strokes/fills with currentColor or tokens
 // so it follows the theme.
 import type { ReactElement, SVGProps } from "react";
 
