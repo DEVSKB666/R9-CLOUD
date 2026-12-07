@@ -18,8 +18,8 @@ jobs:
     env:
       R9_API_URL: https://samplevault-api.r9clubradio.com
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -27,7 +27,7 @@ jobs:
       # A test build: no update signature, so no signing key is needed here.
       - run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
         shell: bash
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: R9-CLOUD-setup
           path: target/release/bundle/nsis/*-setup.exe

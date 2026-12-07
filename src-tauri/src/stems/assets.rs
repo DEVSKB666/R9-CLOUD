@@ -104,7 +104,7 @@ pub(crate) fn emit(app: &tauri::AppHandle, id: &str, stage: &str, received: u64,
     );
 }
 
-async fn manifest(state: &State) -> Result<Manifest> {
+async fn manifest() -> Result<Manifest> {
     let source = std::env::var("R9_STEMS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
         download_client()
@@ -252,7 +252,7 @@ fn extract(zip_path: &Path, dir: &Path) -> Result<()> {
 
 /// Download and install whatever is missing or outdated.
 pub async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
-    let manifest = manifest(state).await?;
+    let manifest = manifest().await?;
     let key = platform();
     let runtime = manifest
         .runtimes

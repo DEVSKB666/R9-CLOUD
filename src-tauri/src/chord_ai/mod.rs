@@ -62,7 +62,7 @@ fn status(state: &State) -> Status {
     Status { installed: runtime && model, runtime, model, supported: stems.supported }
 }
 
-async fn manifest(state: &State) -> Result<Manifest> {
+async fn manifest() -> Result<Manifest> {
     let source = std::env::var("R9_CHORDS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
         stem_assets::download_client()
@@ -86,7 +86,7 @@ async fn manifest(state: &State) -> Result<Manifest> {
 }
 
 async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
-    let manifest = manifest(state).await?;
+    let manifest = manifest().await?;
     let path = root(state).join("installed.json");
     let mut installed: Installed = std::fs::read(&path)
         .ok()

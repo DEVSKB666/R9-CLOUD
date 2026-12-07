@@ -377,6 +377,8 @@ pub(crate) async fn verified_session(
     Ok(session)
 }
 
+// Only development builds keep a dev session; release builds never call this.
+#[cfg_attr(not(all(dev, debug_assertions)), allow(dead_code))]
 pub fn uses_dev_session() -> bool {
     #[cfg(all(dev, debug_assertions))]
     return crate::dev_session::enabled();

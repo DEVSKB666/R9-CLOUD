@@ -12,26 +12,44 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run check
       - run: npm run test:ui
       - run: npm run build
+  # Server and library on Linux: hosted Linux runners start at once, while
+  # macOS runners are often queued past GitHub's limit. The desktop app is
+  # tested on Windows (below) and checked on macOS (macos).
   rust:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - run: sudo apt-get update && sudo apt-get install -y libflac-dev pkg-config
+      - run: cargo test -p r9-cloud-library -p r9-cloud-server --locked
+      - run: cargo clippy -p r9-cloud-library -p r9-cloud-server --locked -- -D clippy::correctness -D clippy::suspicious
+  # The desktop app's macOS-only code (CoreMIDI, FL Studio paths). Runner
+  # capacity must not block a merge, so a missing runner is not a failure;
+  # release.yml builds macOS for every tag regardless.
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: brew install flac
       - run: npm ci && npm run build
-      - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious
+      - run: cargo test -p r9-cloud --locked
+      - run: cargo clippy -p r9-cloud --locked -- -D clippy::correctness -D clippy::suspicious
   # Admin Web schema and SQL on real PostgreSQL (no Docker needed on developer machines).
   admin-postgres:
     runs-on: ubuntu-latest
@@ -48,7 +66,7 @@ jobs:
       PGHOST: 127.0.0.1
       PGPASSWORD: ci-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client libflac-dev pkg-config
@@ -73,10 +91,10 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: choco install flac --no-progress -y
       - run: npm ci
@@ -91,7 +109,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: gitleaks/gitleaks-action@v2
         env:

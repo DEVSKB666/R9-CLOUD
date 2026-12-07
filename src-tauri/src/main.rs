@@ -635,9 +635,9 @@ fn main() {
                 })
                 .build(),
         )
-        .on_page_load(|webview, payload| {
+        .on_page_load(|_webview, _payload| {
             #[cfg(dev)]
-            tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
+            tracing::info!(window=_webview.label(), origin=%_payload.url().origin().ascii_serialization(), event=?_payload.event(), "Development page navigation");
         })
         .setup(|app| {
             // The first launch after the SampleVault -> R9 CLOUD rename moves the

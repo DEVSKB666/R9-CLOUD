@@ -223,7 +223,7 @@ async fn fetch_range(
 async fn receive_page(
     mut response: reqwest::Response, size: u64, start: u64, end: u64,
     page: Arc<PageData>, stopped: Arc<AtomicBool>, cancel: Arc<AtomicBool>,
-    began: std::time::Instant,
+    #[cfg_attr(not(any(test, dev)), allow(unused_variables))] began: std::time::Instant,
 ) -> Result<()> {
     if !response.status().is_success() {
         if matches!(response.status().as_u16(), 409 | 424) {
