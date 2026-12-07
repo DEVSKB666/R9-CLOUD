@@ -1,5 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { AdminEvent } from "./client";
+import { pushLive, toLivePoint } from "./live";
 
 /** Query key roots used by the feature modules. */
 export const keys = {
@@ -28,7 +29,7 @@ export const keys = {
 };
 
 /** Which cached views an event makes stale. Exported for tests. */
-export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): QueryKey[] {
+export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType"> & { payload?: unknown }): QueryKey[] {
   switch (event.type) {
     case "audit.created":
     case "audit.exported":
@@ -65,9 +66,26 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): Que
       return [keys.billing, keys.accounts];
     case "service.health.changed":
       return [keys.system, keys.overview];
+    case "data.changed":
+      return areaKeys((event as { payload?: { areas?: string[] } }).payload?.areas ?? []);
     default:
       return [];
   }
+}
+
+/** Views to refetch when the server reports that an area of data changed. */
+export function areaKeys(areas: string[]): QueryKey[] {
+  const map: Record<string, QueryKey[]> = {
+    catalog: [keys.library, keys.packs, keys.overview, keys.storage],
+    packs: [keys.packs, keys.overview],
+    metadata: [keys.library, keys.packs],
+    users: [keys.accounts, keys.overview, keys.analytics],
+    usage: [keys.analytics, keys.overview],
+    uploads: [keys.library, keys.storage],
+  };
+  const out = new Map<string, QueryKey>();
+  for (const a of areas) for (const k of map[a] ?? []) out.set(JSON.stringify(k), k);
+  return [...out.values()];
 }
 
 /**
@@ -87,6 +105,7 @@ export function createEventHandler(client: QueryClient) {
     event(event: AdminEvent) {
       if (event.type === "metrics.updated") {
         client.setQueryData(keys.metrics, event.payload);
+        pushLive(toLivePoint(event.payload as Parameters<typeof toLivePoint>[0]));
         return;
       }
       if (event.type === "job.stats") {

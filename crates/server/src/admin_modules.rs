@@ -889,6 +889,8 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({
         "maintenance": setting(&s, "maintenance").await,
         "supportEmail": general["supportEmail"],
+        "productName": setting(&s, "branding").await["productName"],
+        "featuredPackIds": setting(&s, "packs.featured").await["ids"],
         "announcements": announcements,
     }))))
 }
@@ -925,6 +927,7 @@ pub async fn settings(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiRes
     for key in SETTING_KEYS {
         groups.insert((*key).into(), setting(&s, key).await);
     }
+    let discord = discord_webhook(&s).await.map(|(_, source)| source);
     let c = &s.config;
     Ok(Json(json!({
         "settings": groups,
@@ -934,6 +937,7 @@ pub async fn settings(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiRes
             "realtime": {"transport": "sse", "replayDays": admin_events::RETENTION_MS / DAY_MS, "heartbeatSeconds": 15},
             "billing": {"enabled": c.billing_enabled, "mode": "test"},
             "storage": {"originals": c.storage_ready(), "previews": c.previews_ready()},
+            "discord": {"configured": discord.is_some(), "source": discord},
         },
     })))
 }
@@ -975,14 +979,82 @@ pub async fn set_setting(
 
 // ------------------------------------------------------------ notifications
 
-/// Discord webhook URL (`ADMIN_DISCORD_WEBHOOK_URL`), only an official webhook endpoint.
-fn discord_url() -> Option<String> {
+/// Only an official Discord webhook endpoint is ever called.
+fn valid_discord_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else { return false };
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com"))
+        && url.path().starts_with("/api/webhooks/")
+        && url.path().split('/').filter(|p| !p.is_empty()).count() >= 4
+}
+
+fn discord_path(s: &AppState) -> std::path::PathBuf {
+    s.config.cloud_data_dir.join("discord-webhook.sealed")
+}
+
+/// Where the webhook comes from: saved (sealed) from Admin Web, else the server env.
+async fn discord_webhook(s: &AppState) -> Option<(String, &'static str)> {
+    if let Ok(sealed) = tokio::fs::read_to_string(discord_path(s)).await {
+        if let Ok(value) = crate::connections::unseal(&s.config, &sealed) {
+            if valid_discord_url(&value) {
+                return Some((value, "admin"));
+            }
+        }
+    }
     let value = std::env::var("ADMIN_DISCORD_WEBHOOK_URL").ok()?;
-    let url = url::Url::parse(&value).ok()?;
-    let ok = url.scheme() == "https"
-        && matches!(url.host_str(), Some("discord.com" | "discordapp.com"))
-        && url.path().starts_with("/api/webhooks/");
-    ok.then_some(value)
+    valid_discord_url(&value).then_some((value, "env"))
+}
+
+async fn send_discord(s: &AppState, url: String, content: String) -> Result<(), ApiError> {
+    let response = s
+        .http
+        .post(url)
+        .timeout(Duration::from_secs(8))
+        .json(&json!({"content": content.chars().take(1900).collect::<String>(), "allowed_mentions": {"parse": []}}))
+        .send()
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "DISCORD_UNREACHABLE", "Could not reach Discord".into()))?;
+    if !response.status().is_success() {
+        return Err(ApiError(StatusCode::BAD_GATEWAY, "DISCORD_REJECTED", format!("Discord refused the message ({})", response.status().as_u16())));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscordInput {
+    /// Empty removes the saved webhook (the env one, if any, applies again).
+    url: String,
+}
+
+/// `PUT /v1/admin/notifications/discord`: save or remove the webhook. It is
+/// checked with a real message, sealed on the server and never sent back.
+pub async fn set_discord(State(s): State<AppState>, Staff(actor, ..): Staff<perm::SettingsWrite>, Json(input): Json<DiscordInput>) -> ApiResult<Json<Value>> {
+    let value = input.url.trim();
+    let path = discord_path(&s);
+    if value.is_empty() {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::from(e).into()),
+        }
+    } else {
+        if !valid_discord_url(value) {
+            return Err(ApiError::bad("Paste a Discord webhook URL (https://discord.com/api/webhooks/...)"));
+        }
+        send_discord(&s, value.to_owned(), "R9 CLOUD Admin: Discord notifications are connected.".into()).await?;
+        crate::cover_search::write_sealed(&s, &path, value).await?;
+    }
+    let source = discord_webhook(&s).await.map(|(_, source)| source);
+    crate::admin::audit_now(&s, &actor.sub, "notifications.discord", "discord", json!({"configured": !value.is_empty()}), "Discord webhook changed").await?;
+    Ok(Json(json!({"configured": source.is_some(), "source": source})))
+}
+
+/// `POST /v1/admin/notifications/discord/test`: send one test message.
+pub async fn test_discord(State(s): State<AppState>, _: Staff<perm::SettingsWrite>) -> ApiResult<Json<Value>> {
+    let (url, _) = discord_webhook(&s).await.ok_or_else(|| ApiError::conflict("No Discord webhook is set"))?;
+    send_discord(&s, url, "R9 CLOUD Admin: test notification.".into()).await?;
+    Ok(Json(json!({"sent": true})))
 }
 
 /// Raise a notification once per `dedupe_key` per 30 minutes. Returns whether it was new.
@@ -1002,11 +1074,11 @@ pub async fn raise(s: &AppState, kind: &str, severity: &str, title: &str, body: 
     admin_events::emit(&mut tx, "notification.created", "notification", &id, perm, json!({"kind": kind, "severity": severity, "title": title})).await?;
     tx.commit().await?;
     if setting(s, "notifications").await["discord"].as_bool() == Some(true) {
-        if let Some(url) = discord_url() {
-            let http = s.http.clone();
-            let content: String = format!("**{}** [{}]\n{}", title, severity, body).chars().take(1900).collect();
+        if let Some((url, _)) = discord_webhook(s).await {
+            let state = s.clone();
+            let content = format!("**{}** [{}]\n{}", title, severity, body);
             tokio::spawn(async move {
-                let _ = http.post(url).timeout(Duration::from_secs(5)).json(&json!({"content": content, "allowed_mentions": {"parse": []}})).send().await;
+                let _ = send_discord(&state, url, content).await;
             });
         }
     }

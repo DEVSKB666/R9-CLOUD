@@ -649,6 +649,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/analytics/export.csv", get(admin_modules::analytics_export))
         .route("/v1/admin/settings", get(admin_modules::settings))
         .route("/v1/admin/settings/{key}", put(admin_modules::set_setting))
+        .route("/v1/admin/notifications/discord", put(admin_modules::set_discord))
+        .route("/v1/admin/notifications/discord/test", post(admin_modules::test_discord))
         .route("/v1/admin/notifications", get(admin_modules::notifications).post(admin_modules::announce))
         .route("/v1/admin/notifications/read", post(admin_modules::notifications_read))
         .route("/v1/admin/backups", get(admin_modules::backups))

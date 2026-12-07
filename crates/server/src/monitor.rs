@@ -442,6 +442,25 @@ pub async fn history(
 
 // ------------------------------------------------------------ monitor loop
 
+/// Cheap fingerprints of data that changes without an audited admin action
+/// (imports, workers, sign-ups, plays and downloads). When one moves, open
+/// Admin pages refetch just that area instead of polling everything.
+async fn change_fingerprints(s: &AppState) -> ApiResult<HashMap<&'static str, String>> {
+    let mut out = HashMap::new();
+    for (area, sql) in [
+        ("catalog", "SELECT CAST(count(*) AS TEXT) || ':' || CAST(COALESCE(max(created_at),0) AS TEXT) FROM samples"),
+        ("packs", "SELECT CAST(count(*) AS TEXT) || ':' || COALESCE(max(genre),'') FROM packs"),
+        ("metadata", "SELECT CAST(count(*) AS TEXT) || ':' || CAST(COALESCE(max(updated_at),0) AS TEXT) FROM metadata_overrides"),
+        ("users", "SELECT CAST(count(*) AS TEXT) || ':' || CAST(COALESCE(max(created_at),0) AS TEXT) FROM users"),
+        ("usage", "SELECT CAST(COALESCE(max(created_at),0) AS TEXT) FROM usage_events"),
+        ("uploads", "SELECT CAST(count(*) AS TEXT) FROM uploads"),
+    ] {
+        let value: Option<String> = sqlx::query_scalar(sql).fetch_one(&s.db).await?;
+        out.insert(area, value.unwrap_or_default());
+    }
+    Ok(out)
+}
+
 async fn job_counts(s: &AppState) -> ApiResult<HashMap<(String, String), i64>> {
     let rows = sqlx::query("SELECT kind,state,count(*) AS n FROM source_jobs GROUP BY kind,state")
         .fetch_all(&s.db)
@@ -489,6 +508,7 @@ pub fn start(s: AppState) {
         let mut last_health: HashMap<String, String> = HashMap::new();
         let mut last_jobs: Option<HashMap<(String, String), i64>> = None;
         let mut written_minute = 0i64;
+        let mut last_fingerprints: Option<HashMap<&'static str, String>> = None;
         // Only failures reported after this process started raise notifications.
         let mut backups_seen = now();
         loop {
@@ -526,6 +546,28 @@ pub fn start(s: AppState) {
                     }
                 }
             }
+            // Data changed by workers or customers: every 5 s while someone is watching.
+            if watching && tick % 5 == 0 {
+                match change_fingerprints(&s).await {
+                    Ok(now_prints) => {
+                        if let Some(before) = &last_fingerprints {
+                            let mut areas: Vec<&str> = now_prints
+                                .iter()
+                                .filter(|(area, value)| before.get(*area) != Some(*value))
+                                .map(|(area, _)| *area)
+                                .collect();
+                            areas.sort_unstable();
+                            if !areas.is_empty() {
+                                s.events.publish_ephemeral("data.changed", Perm::Read, json!({ "areas": areas }));
+                            }
+                        }
+                        last_fingerprints = Some(now_prints);
+                    }
+                    Err(error) => tracing::debug!(?error, "Change check skipped"),
+                }
+            } else if !watching {
+                last_fingerprints = None;
+            }
             // Service health transitions every 5 s.
             if tick % 5 == 0 {
                 if let Ok(list) = services(&s).await {
@@ -560,6 +602,18 @@ pub fn start(s: AppState) {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_new_sign_up_changes_only_the_users_fingerprint() {
+        let (_dir, s) = crate::security_tests::setup().await;
+        let before = change_fingerprints(&s).await.unwrap();
+        sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES('new-user','n@example.invalid','active',99)")
+            .execute(&s.db).await.unwrap();
+        let after = change_fingerprints(&s).await.unwrap();
+        let changed: Vec<&str> = after.iter().filter(|(k, v)| before.get(*k) != Some(*v)).map(|(k, _)| *k).collect();
+        assert_eq!(changed, ["users"]);
+    }
+
     use super::*;
 
     #[test]

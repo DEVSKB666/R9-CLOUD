@@ -537,3 +537,42 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("Deep House"));
     assert_eq!(audit_actions(&s, "ai.router").await, ["ai.router.key", "ai.router.model"]);
 }
+
+#[tokio::test]
+async fn featured_packs_lead_the_public_list_and_branding_reaches_admin() {
+    let (_dir, s) = setup().await;
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES('00000000-0000-4000-8000-0000000000a1','Older','published',1),('00000000-0000-4000-8000-0000000000a2','Newer','published',2)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('o1','00000000-0000-4000-8000-0000000000a1','A','a.wav',1,'published','o1',0),('n1','00000000-0000-4000-8000-0000000000a2','B','b.wav',1,'published','n1',0)")
+        .execute(&s.db).await.unwrap();
+    let order = |body: &Value| -> Vec<(String, bool)> {
+        body["packs"].as_array().unwrap().iter()
+            .filter(|p| ["00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"].contains(&p["id"].as_str().unwrap()))
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["featured"].as_bool().unwrap())).collect()
+    };
+    let (_, before) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    assert_eq!(order(&before), [("00000000-0000-4000-8000-0000000000a2".into(), false), ("00000000-0000-4000-8000-0000000000a1".into(), false)]);
+    let featured = json!({"value":{"ids":["00000000-0000-4000-8000-0000000000a1"]},"reason":"Launch pick"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/packs.featured", CAROL, featured).await.0, StatusCode::OK);
+    let (_, after) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    assert_eq!(order(&after), [("00000000-0000-4000-8000-0000000000a1".into(), true), ("00000000-0000-4000-8000-0000000000a2".into(), false)]);
+
+    let branding = json!({"value":{"productName":"R9 Studio","accent":"#22AA88"},"reason":"Rebranding the console"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/branding", ALICE, branding).await.0, StatusCode::OK);
+    let (_, me) = call(&s, "GET", "/v1/admin/me", DAVE, Value::Null).await;
+    assert_eq!(me["branding"]["accent"], "#22AA88");
+}
+
+#[tokio::test]
+async fn a_discord_webhook_is_only_a_discord_url_and_never_shown_back() {
+    let (_dir, s) = setup().await;
+    let (status, _) = call(&s, "PUT", "/v1/admin/notifications/discord", DAVE, json!({"url":"https://discord.com/api/webhooks/1/abc"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&s, "PUT", "/v1/admin/notifications/discord", ALICE, json!({"url":"https://evil.example/api/webhooks/1/abc"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&s, "POST", "/v1/admin/notifications/discord/test", ALICE, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, settings) = call(&s, "GET", "/v1/admin/settings", DAVE, Value::Null).await;
+    assert_eq!(settings["server"]["discord"]["configured"], false);
+    assert!(!settings.to_string().contains("webhooks/"));
+}

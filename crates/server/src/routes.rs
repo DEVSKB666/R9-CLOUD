@@ -188,9 +188,24 @@ pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     )
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(
-        json!({"packs":rows.iter().map(pack_json).collect::<ApiResult<Vec<_>>>()?}),
-    ))
+    // Packs the team featured in Admin Web come first, in the order they chose.
+    let featured: Vec<String> = crate::admin_modules::setting(&s, "packs.featured").await["ids"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let mut packs = rows.iter().map(pack_json).collect::<ApiResult<Vec<_>>>()?;
+    for pack in &mut packs {
+        let rank = featured.iter().position(|id| pack["id"].as_str() == Some(id.as_str()));
+        pack["featured"] = json!(rank.is_some());
+        pack["featuredRank"] = json!(rank);
+    }
+    packs.sort_by_key(|p| p["featuredRank"].as_u64().unwrap_or(u64::MAX));
+    for pack in &mut packs {
+        if let Some(map) = pack.as_object_mut() {
+            map.remove("featuredRank");
+        }
+    }
+    Ok(Json(json!({"packs": packs})))
 }
 pub async fn plans(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     if !s.config.billing_enabled {

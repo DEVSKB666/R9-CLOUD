@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandIcon } from "@/components/brand-icon";
 import { useQuery } from "@tanstack/react-query";
 import { FolderPlus, Link2, MoreHorizontal, RefreshCw, Search } from "lucide-react";
 import { Suspense, useState } from "react";
@@ -113,14 +114,19 @@ function RootsTab() {
   return (
     <div className="grid gap-6">
       <StatRow>
-        <Stat label="แหล่งทั้งหมด" value={formatNumber(d.roots.length)} hint={d.configured ? "เชื่อม Google Drive แล้ว" : "ยังไม่ได้เชื่อม Google Drive"} tone={d.configured ? undefined : "warning"} />
+        <Stat label="แหล่งทั้งหมด" icon={<BrandIcon brand="googledrive" />} value={formatNumber(d.roots.length)} hint={d.configured ? "เชื่อม Google Drive แล้ว" : "ยังไม่ได้เชื่อม Google Drive"} tone={d.configured ? undefined : "warning"} />
         <Stat label="ไฟล์ที่พบ" value={formatNumber(d.roots.reduce((s, r) => s + r.files, 0))} />
         <Stat label="Preview cache" value={formatBytes(d.storage.previewBytes)} hint={`จำกัด ${formatBytes(d.storage.previewLimitBytes)}`} />
         <Stat label="พื้นที่ว่างบนเซิร์ฟเวอร์" value={formatBytes(d.storage.freeBytes)} />
       </StatRow>
       <Panel>
         <PanelHeader
-          title="โฟลเดอร์ใน Google Drive"
+          title={
+            <span className="flex items-center gap-2">
+              <BrandIcon brand="googledrive" />
+              โฟลเดอร์ใน Google Drive
+            </span>
+          }
           description="worker สแกนโฟลเดอร์เหล่านี้และเผยแพร่เสียงเป็นแพ็กอัตโนมัติ"
           actions={
             manage ? (
@@ -317,7 +323,12 @@ function DriveTab() {
   return (
     <Panel>
       <PanelHeader
-        title="การเชื่อม Google Drive"
+        title={
+          <span className="flex items-center gap-2">
+            <BrandIcon brand="googledrive" />
+            การเชื่อม Google Drive
+          </span>
+        }
         actions={d.connected ? (d.reauthorizationRequired ? <StatusBadge tone="warning" label="ต้องยืนยันสิทธิ์ใหม่" /> : <StatusBadge tone="success" label="เชื่อมแล้ว" />) : <StatusBadge tone="neutral" label="ยังไม่เชื่อม" />}
       />
       <dl className="grid gap-3 p-4 text-[13px] sm:grid-cols-2">

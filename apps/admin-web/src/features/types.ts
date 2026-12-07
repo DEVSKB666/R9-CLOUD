@@ -140,6 +140,7 @@ export interface SettingsResponse {
     realtime: { transport: string; replayDays: number; heartbeatSeconds: number };
     billing: { enabled: boolean; mode: string };
     storage: { originals: boolean; previews: boolean };
+    discord?: { configured: boolean; source: "admin" | "env" | null };
   };
 }
 
