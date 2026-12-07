@@ -1,4 +1,4 @@
-/* SampleVault macOS design system. All application surfaces use these tokens. */
+/* R9 CLOUD design system. All application surfaces use these tokens. */
 .sampledrive-list-heading, .sampledrive-job-heading { display:flex; gap:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
 .sampledrive-packs, .sampledrive-jobs, .sampledrive-import { display:grid; gap:16px; min-width:0; }
 .sampledrive-pack { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid var(--border); min-width:0; }

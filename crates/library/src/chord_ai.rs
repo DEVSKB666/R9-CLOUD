@@ -1037,7 +1037,7 @@ mod tests {
 
     fn dirs_runtime() -> std::path::PathBuf {
         std::path::PathBuf::from(std::env::var("HOME").unwrap())
-            .join("Library/Application Support/studio.samplevault.desktop/optional-features/stems/runtime")
+            .join("Library/Application Support/com.r9clubradio.r9cloud/optional-features/stems/runtime")
     }
 
     #[test]
