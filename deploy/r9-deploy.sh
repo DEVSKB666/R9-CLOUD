@@ -57,7 +57,7 @@ IMAGE="ghcr.io/devskb666/r9-cloud-server:${TAG}"
 # Every long-running service, including the background workers that live in compose
 # profiles (analysis/covers/waveforms). Leaving a worker out here means it never
 # starts or keeps running an old image, and its queue never drains.
-SERVICES=(api media import catalog-previews derive worker covers waveforms)
+SERVICES=(agent api media import catalog-previews derive worker covers waveforms)
 PROFILES=(--profile analysis --profile covers --profile waveforms)
 
 read -r TOKEN

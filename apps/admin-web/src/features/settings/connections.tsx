@@ -137,6 +137,51 @@ export function SerperCard({ editable }: { editable: boolean }) {
   );
 }
 
+/* ---------- Cloudflare ---------- */
+
+export function CloudflareCard({ editable }: { editable: boolean }) {
+  const [token, setToken] = useState("");
+  const [zone, setZone] = useState("");
+  const q = useQuery({ queryKey: ["server"], queryFn: () => api<{ cloudflare: { configured: boolean; error: string } }>("v1/admin/server") });
+  const save = useAction((body: { token: string; zoneId: string }) => api<{ configured: boolean }>("v1/admin/connections/cloudflare", { method: "PUT", body }), {
+    success: (r) => (r.configured ? "บันทึก Cloudflare token แล้ว ข้อมูลจะขึ้นในหน้า Server ภายใน 1 นาที" : "ลบ Cloudflare token แล้ว"),
+    invalidate: [["server"]],
+  });
+  const cf = q.data?.cloudflare;
+  if (q.error) return <Panel><QueryError error={q.error} retry={() => void q.refetch()} /></Panel>;
+  if (!cf) return <Skeleton className="h-40" />;
+  return (
+    <ServiceCard brand="cloudflare" name="Cloudflare Analytics" purpose="ดู cache hit, bandwidth, ประเทศ และ error ของ CDN ในหน้า Server ใช้ token แบบอ่านอย่างเดียว (Account Analytics: Read)" connected={cf.configured} warning={cf.error || undefined}>
+      {editable ? (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate({ token: token.trim(), zoneId: zone.trim() }, { onSuccess: () => { setToken(""); setZone(""); } });
+          }}
+        >
+          <Field label="API token" htmlFor="cf-token" hint="เก็บเข้ารหัสบนเซิร์ฟเวอร์ แสดงกลับไม่ได้" className="min-w-56 flex-1">
+            <Input id="cf-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder={cf.configured ? "ตั้งไว้แล้ว วางใหม่เพื่อเปลี่ยน" : "วาง token ที่นี่"} />
+          </Field>
+          <Field label="Zone ID" htmlFor="cf-zone" hint="32 ตัวอักษร จากหน้า Overview ของโดเมน" className="min-w-56 flex-1">
+            <Input id="cf-zone" autoComplete="off" value={zone} onChange={(e) => setZone(e.target.value)} className="num" />
+          </Field>
+          <Button type="submit" variant="primary" disabled={token.trim().length < 30 || zone.trim().length !== 32} loading={save.isPending}>
+            บันทึก
+          </Button>
+          {cf.configured ? (
+            <Button variant="ghost" loading={save.isPending} onClick={() => save.mutate({ token: "", zoneId: "" })}>
+              ลบ token
+            </Button>
+          ) : null}
+        </form>
+      ) : (
+        <p className="text-[13px] text-muted">ต้องมีสิทธิ์ตั้งค่าระบบจึงจะเปลี่ยน token ได้</p>
+      )}
+    </ServiceCard>
+  );
+}
+
 /* ---------- Discord ---------- */
 
 export function DiscordCard({ configured, source, editable }: { configured: boolean; source: "admin" | "env" | null; editable: boolean }) {

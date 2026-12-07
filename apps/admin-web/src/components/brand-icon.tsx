@@ -11,7 +11,15 @@ import {
   siGoogledrive,
   siLinux,
   siMacos,
+  siMysql,
+  siNextdotjs,
+  siNginx,
+  siPhp,
   siPostgresql,
+  siRedis,
+  siUbuntu,
+  siUmami,
+  siWordpress,
   siStripe,
   type SimpleIcon,
 } from "simple-icons";
@@ -34,6 +42,14 @@ const BRANDS = {
   windows: { title: "Windows", hex: "0078D4", path: "M0 0h11.377v11.372H0zm12.623 0H24v11.372H12.623zM0 12.623h11.377V24H0zm12.623 0H24V24H12.623z" },
   postgresql: siPostgresql,
   stripe: siStripe,
+  mysql: siMysql,
+  nextdotjs: siNextdotjs,
+  nginx: siNginx,
+  php: siPhp,
+  redis: siRedis,
+  ubuntu: siUbuntu,
+  umami: siUmami,
+  wordpress: siWordpress,
 } satisfies Record<string, Pick<SimpleIcon, "title" | "hex" | "path">>;
 
 export type Brand = keyof typeof BRANDS;

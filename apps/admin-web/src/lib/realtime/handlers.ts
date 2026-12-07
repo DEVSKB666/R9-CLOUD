@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { AdminEvent } from "./client";
 import { pushLive, toLivePoint } from "./live";
+import { pushServer, type ServerPayload } from "./server-live";
 
 /** Query key roots used by the feature modules. */
 export const keys = {
@@ -108,6 +109,10 @@ export function createEventHandler(client: QueryClient) {
       if (event.type === "metrics.updated") {
         client.setQueryData(keys.metrics, event.payload);
         pushLive(toLivePoint(event.payload as Parameters<typeof toLivePoint>[0]));
+        return;
+      }
+      if (event.type === "server.updated") {
+        pushServer(event.payload as ServerPayload);
         return;
       }
       if (event.type === "job.stats") {

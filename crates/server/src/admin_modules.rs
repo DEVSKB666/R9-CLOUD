@@ -903,6 +903,8 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         "productName": setting(&s, "branding").await["productName"],
         "featuredPackIds": setting(&s, "packs.featured").await["ids"],
         "aiSearch": crate::ai_jobs::search_available(&s).await,
+        // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
+        "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,
     }))))
 }

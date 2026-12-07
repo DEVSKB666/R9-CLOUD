@@ -19,6 +19,10 @@ services:
   api:
     <<: *pilot
     ports: ["127.0.0.1:58797:8787"]
+    volumes:
+      - "${SAMPLEVAULT_OWNER_DATA:?Set the separate pilot state directory}:/data"
+      # The host agent's socket and signing key (see the agent service below).
+      - "agent-run:/run/r9-agent"
     environment:
       SAMPLEVAULT_IMPORT_WORKER: external
     healthcheck:
@@ -121,6 +125,31 @@ services:
     logging:
       driver: json-file
       options: { max-size: "1m", max-file: "2" }
+  # The host agent: the only R9 process that can reach the Docker socket. It has
+  # no network at all and a fixed set of operations (list/stats, start, stop,
+  # restart; no exec, logs or environment). The API reaches it through a unix
+  # socket in the agent-run volume and signs every request (see host_agent.rs).
+  # Root inside the container only to open the root-owned Docker socket; every
+  # capability is dropped and the filesystem is read-only.
+  agent:
+    image: ${SAMPLEVAULT_OWNER_IMAGE:?Set the verified pilot image}
+    pull_policy: never
+    command: ["--host-agent"]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /sys/fs/cgroup:/host/cgroup:ro
+      - agent-run:/run/r9-agent
+    restart: unless-stopped
+    cpus: 0.25
+    mem_limit: 96m
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
   # Cloudflare Tunnel for cloud.r9clubradio.com (media) and samplevault-api.r9clubradio.com
   # (API). Ingress is managed in Cloudflare and targets samplevault-owner-{media,api}-1.
   tunnel:
@@ -136,6 +165,8 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+volumes:
+  agent-run:
 networks:
   database:
     external: true

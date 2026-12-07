@@ -1,7 +1,9 @@
 pub mod admin;
 pub mod admin_events;
 pub mod admin_modules;
+pub mod host_agent;
 pub mod monitor;
+pub mod server_ops;
 pub mod rbac;
 mod stream_cache;
 mod zip_stream;
@@ -655,6 +657,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/settings", get(admin_modules::settings))
         .route("/v1/admin/settings/{key}", put(admin_modules::set_setting))
         .route("/v1/admin/notifications/discord", put(admin_modules::set_discord))
+        .route("/v1/admin/server", get(server_ops::overview))
+        .route("/v1/admin/server/containers/{id}/{action}", post(server_ops::act))
+        .route("/v1/admin/connections/cloudflare", put(server_ops::set_cloudflare))
         .route("/v1/admin/notifications/discord/test", post(admin_modules::test_discord))
         .route("/v1/admin/notifications", get(admin_modules::notifications).post(admin_modules::announce))
         .route("/v1/admin/notifications/read", post(admin_modules::notifications_read))
