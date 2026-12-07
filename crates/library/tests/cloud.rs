@@ -109,6 +109,10 @@ fn content_duplicates_keep_separate_pack_metadata() {
     let r = c.library.search(&SearchQuery::default()).unwrap();
     assert_eq!(r.total, 2);
     assert_ne!(r.samples[0].pack, r.samples[1].pack);
+    // A featured collection lists its sounds by id.
+    let only = r.samples[1].id.clone();
+    let picked = c.library.search(&SearchQuery { ids: vec![only.clone(), "missing".into()], ..SearchQuery::default() }).unwrap();
+    assert_eq!((picked.total, picked.samples[0].id.as_str()), (1, only.as_str()));
 }
 fn zip_at(path: &std::path::Path, entries: &[(&str, &[u8])]) {
     let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());

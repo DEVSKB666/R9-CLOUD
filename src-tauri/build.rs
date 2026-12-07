@@ -55,6 +55,7 @@ fn main() {
             "stems_job",
             "stems_install",
             "stems_pick_file",
+            "analyze_track",
             "stems_start",
             "stems_cancel",
             "stems_open",

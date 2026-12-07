@@ -41,6 +41,7 @@ pub mod taxonomy_admin;
 pub mod pack_registry;
 pub mod pack_genre;
 pub mod ai_jobs;
+pub mod ai_studio;
 pub mod ai_router;
 pub mod presets;
 mod remote_audio;
@@ -284,6 +285,7 @@ impl AppState {
             include_str!("../migrations/017_admin_rbac.sql"),
             include_str!("../migrations/018_admin_events.sql"),
             include_str!("../migrations/019_admin_modules.sql"),
+            include_str!("../migrations/020_ai_studio.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -536,6 +538,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/ai/test", post(ai_router::test))
         .route("/v1/admin/ai/activity", get(ai_jobs::activity))
         .route("/v1/admin/ai/activity/undo", post(ai_jobs::undo))
+        .route("/v1/admin/ai/digest", post(ai_studio::digest_now))
+        .route("/v1/admin/collections", get(ai_studio::list))
+        .route("/v1/admin/collections/generate", post(ai_studio::generate))
+        .route("/v1/admin/collections/{id}/{action}", post(ai_studio::act))
         .route("/v1/admin/ai/activity/redo", post(ai_jobs::redo))
         .route("/v1/admin/packs/{id}/cover", put(covers::select_pack))
         .route(
@@ -588,6 +594,7 @@ pub fn router(state: AppState) -> Router {
             post(archive_inspector::retry),
         )
         .route("/v1/packs", get(routes::packs))
+        .route("/v1/collections/featured", get(ai_studio::featured))
         .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))

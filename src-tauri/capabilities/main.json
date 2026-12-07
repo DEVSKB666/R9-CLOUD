@@ -65,6 +65,7 @@
     "allow-stems-job",
     "allow-stems-install",
     "allow-stems-pick-file",
+    "allow-analyze-track",
     "allow-stems-start",
     "allow-stems-cancel",
     "allow-stems-open",

@@ -796,7 +796,7 @@ fn defaults(key: &str) -> Option<Value> {
         "packs.featured" => json!({"ids": []}),
         // Which jobs the AI may do, and how many AI calls a day at most. The model
         // is chosen from the router's live list in its own endpoint.
-        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "dailyLimit": 500}),
+        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "collections": true, "digest": true, "dailyLimit": 500}),
         _ => return None,
     })
 }
@@ -1007,7 +1007,7 @@ fn discord_path(s: &AppState) -> std::path::PathBuf {
 }
 
 /// Where the webhook comes from: saved (sealed) from Admin Web, else the server env.
-async fn discord_webhook(s: &AppState) -> Option<(String, &'static str)> {
+pub(crate) async fn discord_webhook(s: &AppState) -> Option<(String, &'static str)> {
     if let Ok(sealed) = tokio::fs::read_to_string(discord_path(s)).await {
         if let Ok(value) = crate::connections::unseal(&s.config, &sealed) {
             if valid_discord_url(&value) {
@@ -1019,7 +1019,7 @@ async fn discord_webhook(s: &AppState) -> Option<(String, &'static str)> {
     valid_discord_url(&value).then_some((value, "env"))
 }
 
-async fn send_discord(s: &AppState, url: String, content: String) -> Result<(), ApiError> {
+pub(crate) async fn send_discord(s: &AppState, url: String, content: String) -> Result<(), ApiError> {
     let response = s
         .http
         .post(url)
