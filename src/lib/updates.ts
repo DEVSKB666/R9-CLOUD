@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { call, errorMessage } from "./api";
 import { t } from "./i18n";
+import { playChime } from "./chime";
 
 /** "0.2.0", "v0.3.0-beta.1". Prerelease sorts before its release. */
 export function compareVersions(a: string, b: string): number {
@@ -38,13 +39,25 @@ export interface UpdateState {
   /** The newest release the server knows of (from desktop-status). */
   latestKnown: string;
   autoCheck: boolean;
+  /** A sound when an update is found or ready to install. */
+  sound: boolean;
 }
 
 const CHANNEL_KEY = "r9.updates.channel";
 const NOTIFIED_KEY = "r9.updates.notified";
 const AUTO_KEY = "r9.updates.auto";
-const EVERY = 6 * 60 * 60 * 1000;
-const FOCUS_GAP = 30 * 60 * 1000;
+const SOUND_KEY = "r9.updates.sound";
+// desktop-status (every 30 s) announces a new release at once; these checks
+// are the backstop when the server cannot be reached.
+const EVERY = 30 * 60 * 1000;
+const FOCUS_GAP = 10 * 60 * 1000;
+
+/** The updater's error codes, in words. */
+export function updateError(message: string) {
+  if (message.includes("UPDATE_SERVER_UNREACHABLE")) return t("Could not reach the update server. Check your internet connection and try again.");
+  if (message.includes("UPDATE_SIGNATURE_INVALID")) return t("The download did not pass the signature check, so it was not installed. Try again later.");
+  return message;
+}
 
 function stored<T extends string>(key: string, allowed: readonly T[]): T | null {
   try {
@@ -67,6 +80,7 @@ let state: UpdateState = {
   minimumVersion: "",
   latestKnown: "",
   autoCheck: stored(AUTO_KEY, ["on", "off"] as const) !== "off",
+  sound: stored(SOUND_KEY, ["on", "off"] as const) !== "off",
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<UpdateState>) {
@@ -92,13 +106,24 @@ export function updateRequired(s: Pick<UpdateState, "current" | "minimumVersion"
 }
 
 /** What desktop-status says: the default channel, the minimum version and the newest release. */
-export function configureUpdates(info: { channel?: string; minimumVersion?: string; latest?: { version?: string } | null } | undefined) {
+export function configureUpdates(
+  info:
+    | {
+        channel?: string;
+        minimumVersion?: string;
+        latest?: { version?: string } | null;
+        latestByChannel?: Partial<Record<Channel, { version?: string } | null>>;
+      }
+    | undefined,
+) {
   if (!info) return;
   const defaultChannel: Channel = info.channel === "beta" ? "beta" : "stable";
   const chosen = stored(CHANNEL_KEY, ["stable", "beta"] as const);
-  const latestKnown = info.latest?.version ?? "";
+  const channel = chosen ?? defaultChannel;
+  // The newest release on the channel this app follows, not only the default one.
+  const latestKnown = (info.latestByChannel ? info.latestByChannel[channel]?.version : info.latest?.version) ?? "";
   const newer = latestKnown && latestKnown !== state.latestKnown;
-  set({ defaultChannel, channel: chosen ?? defaultChannel, minimumVersion: info.minimumVersion ?? "", latestKnown });
+  set({ defaultChannel, channel, minimumVersion: info.minimumVersion ?? "", latestKnown });
   // A release published while the app is open: look now instead of in six hours.
   if (newer && state.current && compareVersions(latestKnown, state.current) > 0 && state.autoCheck) void checkForUpdates();
 }
@@ -111,6 +136,16 @@ export function setChannel(channel: Channel) {
   }
   set({ channel, available: null, status: "idle" });
   void checkForUpdates();
+}
+
+export function setUpdateSound(on: boolean) {
+  try {
+    localStorage.setItem(SOUND_KEY, on ? "on" : "off");
+  } catch {
+    /* storage unavailable */
+  }
+  set({ sound: on });
+  if (on) playChime();
 }
 
 export function setAutoCheck(on: boolean) {
@@ -138,7 +173,7 @@ export function checkForUpdates(): Promise<void> {
       });
       if (found) notifyOnce(found.version);
     } catch (e) {
-      set({ status: "error", error: errorMessage(e), checkedAt: Date.now() });
+      set({ status: "error", error: updateError(errorMessage(e)), checkedAt: Date.now() });
     } finally {
       checking = null;
     }
@@ -146,7 +181,11 @@ export function checkForUpdates(): Promise<void> {
   return checking;
 }
 
-/** Tells the system (a Windows toast, macOS Notification Center) once per new version. */
+/**
+ * Says so once per new version: with the app in front, a chime next to the
+ * banner; in the background, a system notification (a Windows toast, macOS
+ * Notification Center), which makes its own sound.
+ */
 function notifyOnce(version: string) {
   try {
     if (localStorage.getItem(NOTIFIED_KEY) === version) return;
@@ -154,10 +193,17 @@ function notifyOnce(version: string) {
   } catch {
     return;
   }
-  void call("update_notify", {
-    title: t("R9 CLOUD update available"),
-    body: `${t("Version")} ${version} ${t("is ready. Open R9 CLOUD to install it.")}`,
-  }).catch(() => {});
+  alert(t("R9 CLOUD update available"), `${t("Version")} ${version} ${t("is ready. Open R9 CLOUD to install it.")}`);
+}
+
+function alert(title: string, body: string) {
+  if (document.hasFocus()) {
+    if (state.sound) playChime();
+    return;
+  }
+  void call("update_notify", { title, body }).catch(() => {
+    if (state.sound) playChime();
+  });
 }
 
 /** Downloads and installs; the app keeps running until `restartIntoUpdate`. */
@@ -171,9 +217,10 @@ export async function installUpdate() {
   try {
     const installed = await call<boolean>("update_install", { channel: state.channel });
     set(installed ? { status: "ready" } : { status: "upToDate", available: null });
+    if (installed) alert(t("R9 CLOUD update installed"), t("Restart R9 CLOUD to use the new version."));
   } catch (e) {
     // The installed version is untouched; the user can try again.
-    set({ status: "error", error: errorMessage(e) });
+    set({ status: "error", error: updateError(errorMessage(e)) });
   } finally {
     stop();
   }

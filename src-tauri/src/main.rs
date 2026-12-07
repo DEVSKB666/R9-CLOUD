@@ -159,7 +159,7 @@ async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuer
         result["counts"]=Value::Object(counts);
         result["smart"]=serde_json::to_value(&smart)?;
         Ok(result)
-    }).await
+    }).await.inspect_err(|error| tracing::warn!(%error, "Category filters could not be read"))
 }
 #[tauri::command]
 fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool> {
@@ -172,8 +172,8 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
         let _ = app.emit("catalog-status", json!({ "status": status }));
         err(error)
     })?;
+    drive::after_sync(&app, &state.library, &result).await;
     let _ = app.emit("library-changed", ());
-    drive::announce(&app, &result);
     Ok(result)
 }
 #[tauri::command]

@@ -101,7 +101,10 @@ async fn save(s:&AppState,root:&WatchRoot,file:&DriveFile,member:Option<&Archive
     filename:&str,folder:&str,kind:&str,plugin:&str) -> Result<()> {
     let size = member.map(|m|m.bytes).unwrap_or_else(||file.size.parse().unwrap_or(0));
     if size == 0 || size > i64::MAX as u64 { return Ok(()); }
-    let pack = pack_alias(s,hex::encode(Sha256::digest(identity.as_bytes()))).await?;
+    // The same pack as the upload's sounds: see pack_registry::arriving_pack.
+    let own = hex::encode(Sha256::digest(identity.as_bytes()));
+    let existing = crate::pack_registry::pack_titles(s, [own, crate::pack_registry::identity(pack_title).0]).await?;
+    let pack = pack_alias(s, crate::pack_registry::arriving_pack(pack_title, identity, member.is_some(), &existing)).await?;
     let path = member.map_or("", |m|m.path.as_str());
     let id = hex::encode(Sha256::digest(format!("catalog-extra:{}:{}:{path}",root.id,file.id)));
     let version = content_version(file);

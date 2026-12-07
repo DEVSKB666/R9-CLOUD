@@ -42,15 +42,45 @@ pub fn endpoints(api: &str, channel: &str) -> Vec<url::Url> {
     list
 }
 
+/// A random id for this installation, made once. The server counts how many
+/// installations run each version (Admin > Desktop Releases); it names no
+/// account or person.
+fn install_id(app: &tauri::AppHandle) -> Option<String> {
+    use tauri::Manager;
+    let file = app.path().app_data_dir().ok()?.join("install-id");
+    if let Some(id) = std::fs::read_to_string(&file).ok().and_then(|s| uuid::Uuid::parse_str(s.trim()).ok()) {
+        return Some(id.to_string());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(file.parent()?).ok()?;
+    std::fs::write(&file, &id).ok()?;
+    Some(id)
+}
+
 fn updater(app: &tauri::AppHandle, state: &State, channel: &str) -> anyhow::Result<tauri_plugin_updater::Updater> {
     let api = state.library.settings()?.api_url;
-    Ok(app.updater_builder().endpoints(endpoints(&api, channel))?.timeout(std::time::Duration::from_secs(20)).build()?)
+    let mut builder = app.updater_builder().endpoints(endpoints(&api, channel))?.timeout(std::time::Duration::from_secs(20));
+    if let Some(id) = install_id(app) {
+        builder = builder.header("x-r9-install", id)?;
+    }
+    Ok(builder.build()?)
+}
+
+/// The updater's errors name its internals ("Could not fetch a valid release
+/// JSON from the remote" means no endpoint answered).
+fn plain(error: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error as E;
+    match error {
+        E::ReleaseNotFound | E::Network(_) | E::Reqwest(_) => "UPDATE_SERVER_UNREACHABLE".to_owned(),
+        E::Minisign(_) | E::Base64(_) | E::SignatureUtf8(_) => "UPDATE_SIGNATURE_INVALID".to_owned(),
+        other => other.to_string(),
+    }
 }
 
 /// Whether a newer version exists for `channel`.
 #[tauri::command]
 pub async fn update_check(app: tauri::AppHandle, state: tauri::State<'_, State>, channel: String) -> Response<Option<Available>> {
-    let update = updater(&app, &state, &channel).map_err(err)?.check().await.map_err(err)?;
+    let update = updater(&app, &state, &channel).map_err(err)?.check().await.map_err(plain)?;
     Ok(update.map(|u| Available {
         version: u.version.clone(),
         current: u.current_version.clone(),
@@ -64,7 +94,7 @@ pub async fn update_check(app: tauri::AppHandle, state: tauri::State<'_, State>,
 /// on any failure the installed version is untouched.
 #[tauri::command]
 pub async fn update_install(app: tauri::AppHandle, state: tauri::State<'_, State>, channel: String) -> Response<bool> {
-    let Some(update) = updater(&app, &state, &channel).map_err(err)?.check().await.map_err(err)? else {
+    let Some(update) = updater(&app, &state, &channel).map_err(err)?.check().await.map_err(plain)? else {
         return Ok(false);
     };
     let emitter = app.clone();
@@ -80,7 +110,7 @@ pub async fn update_install(app: tauri::AppHandle, state: tauri::State<'_, State
             },
         )
         .await
-        .map_err(err)?;
+        .map_err(plain)?;
     Ok(true)
 }
 

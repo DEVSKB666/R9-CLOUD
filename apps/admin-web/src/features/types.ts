@@ -183,6 +183,25 @@ export interface Releases {
   canPublish: boolean;
   fetchedAt: number;
   defaultChannel?: "stable" | "beta";
+  /** Set in Settings: older apps must update before they are used. */
+  minimumVersion?: string;
+  /** What each channel hands out right now. */
+  delivery?: { stable: ReleaseDelivery | null; beta: ReleaseDelivery | null };
+  /** Installations seen in the last 30 days, by version. */
+  installs?: AppInstalls[];
+}
+
+export interface ReleaseDelivery {
+  version: string;
+  publishedAt: string;
+}
+
+export interface AppInstalls {
+  version: string;
+  target: string;
+  channel: "stable" | "beta";
+  installs: number;
+  lastSeen: number;
 }
 
 export interface PluginVersion {

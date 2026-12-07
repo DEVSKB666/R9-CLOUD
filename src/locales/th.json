@@ -1459,5 +1459,12 @@
   "Something not working? Send the log file to support.": "มีอะไรไม่ทำงาน ส่งไฟล์ log ให้ทีมซัพพอร์ตได้",
   "Open log folder": "เปิดโฟลเดอร์ log",
   "R9 CLOUD update available": "มีอัปเดต R9 CLOUD",
-  "is ready. Open R9 CLOUD to install it.": "พร้อมแล้ว เปิด R9 CLOUD เพื่อติดตั้ง"
+  "is ready. Open R9 CLOUD to install it.": "พร้อมแล้ว เปิด R9 CLOUD เพื่อติดตั้ง",
+  "Could not reach the update server. Check your internet connection and try again.": "เชื่อมต่อเซิร์ฟเวอร์อัปเดตไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง",
+  "The download did not pass the signature check, so it was not installed. Try again later.": "ไฟล์ที่ดาวน์โหลดไม่ผ่านการตรวจลายเซ็น จึงไม่ได้ติดตั้ง ลองใหม่ภายหลัง",
+  "R9 CLOUD update installed": "ติดตั้งอัปเดต R9 CLOUD แล้ว",
+  "Restart R9 CLOUD to use the new version.": "เปิด R9 CLOUD ใหม่เพื่อใช้เวอร์ชันใหม่",
+  "Update sound": "เสียงแจ้งเตือนอัปเดต",
+  "Play a sound when an update is found or ready to install": "เล่นเสียงเมื่อพบอัปเดตหรือพร้อมติดตั้ง",
+  "Look for a new version on launch and as soon as one is published. Installing always waits for you.": "ตรวจตอนเปิดแอปและทันทีที่มีเวอร์ชันใหม่ออก การติดตั้งจะรอให้คุณกดเสมอ"
 }

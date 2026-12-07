@@ -1,15 +1,82 @@
 name: Release
-# Push a tag like v0.2.0 to build macOS (universal) and Windows installers,
-# sign the update bundles, and publish them with latest.json to the public
-# DEVSKB666/R9-CLOUD-releases repo (the source repo stays private).
+# Builds macOS (universal) and Windows installers, signs the update bundles,
+# and publishes them with latest.json to the public DEVSKB666/R9-CLOUD-releases
+# repo (the source repo stays private).
+#
+# - A tag like v0.2.0 publishes a stable release (v0.3.0-beta.1 / -rc.1: beta).
+# - Every merge to main that changes the app publishes a beta build
+#   (0.1.1-beta.<build>), so apps on the Beta channel get every fix. The
+#   Admin's Desktop Releases page can move a build to Stable.
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'crates/library/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'Cargo.lock'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+  pull-requests: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      notes: ${{ steps.v.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+            version="${tag#v}"
+            title="R9 CLOUD ${version}"
+            body=""
+          else
+            version="$(node scripts/beta-version.mjs ${{ github.run_number }})"
+            tag="v${version}"
+            message="$(git log -1 --format=%B)"
+            pr="$(printf '%s' "$message" | sed -n 's/^Merge pull request #\([0-9]*\).*/\1/p' | head -1)"
+            if [ -n "$pr" ]; then
+              title="$(gh pr view "$pr" --json title -q .title)"
+              body="$(gh pr view "$pr" --json body -q .body | grep -v 'Generated with' || true)"
+            else
+              title="$(printf '%s' "$message" | head -1)"
+              body="$(printf '%s' "$message" | tail -n +3 | grep -v 'Generated with' || true)"
+            fi
+          fi
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<R9_NOTES_END"
+            echo "## ${title}"
+            echo
+            printf '%s\n' "$body" | head -c 15000
+            echo
+            echo "R9_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag (prerelease: $prerelease)"
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +100,8 @@ jobs:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - name: Set the build version
+        run: node scripts/set-version.mjs "${{ needs.version.outputs.version }}"
       - uses: tauri-apps/tauri-action@v0
         env:
           # Token with contents:write on the public releases repo.
@@ -40,21 +109,21 @@ jobs:
         with:
           owner: DEVSKB666
           repo: R9-CLOUD-releases
-          tagName: ${{ github.ref_name }}
-          releaseName: R9-CLOUD ${{ github.ref_name }}
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseName: R9 CLOUD ${{ needs.version.outputs.version }}
           releaseDraft: false
-          # v0.3.0-beta.1 / -rc.1 go to the beta channel; plain versions to stable.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           includeUpdaterJson: true
           args: ${{ matrix.args }}
           releaseBody: |
-            ## ติดตั้ง R9-CLOUD
+            ${{ needs.version.outputs.notes }}
 
-            **macOS:** ดาวน์โหลดไฟล์ `.dmg` แล้วลากแอปไปไว้ใน Applications
-            ครั้งแรกให้คลิกขวาที่แอป แล้วเลือก **Open** เพราะแอปยังไม่ได้เซ็นด้วย Apple Developer ID
+            ---
+            **ติดตั้งครั้งแรก**
+
+            **Windows:** ดาวน์โหลดไฟล์ `-setup.exe` แล้วติดตั้ง ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
+
+            **macOS:** ดาวน์โหลดไฟล์ `.dmg` แล้วลากแอปไปไว้ใน Applications ครั้งแรกให้คลิกขวาที่แอปแล้วเลือก **Open**
             ถ้า macOS แจ้งว่าแอปเสีย ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"`
 
-            **Windows:** ดาวน์โหลดไฟล์ `-setup.exe` แล้วติดตั้ง
-            ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
-
-            เมื่อติดตั้งแล้ว แอปจะอัปเดตตัวเองอัตโนมัติ
+            เมื่อติดตั้งแล้ว แอปจะแจ้งและอัปเดตตัวเองเมื่อมีเวอร์ชันใหม่

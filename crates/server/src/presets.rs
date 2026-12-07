@@ -62,7 +62,10 @@ pub async fn discover(
     let id = hex::encode(Sha256::digest(
         format!("preset:{}:{}:{}", root.id, file.id, version).as_bytes(),
     ));
-    let pack = hex::encode(Sha256::digest(context.pack_id.as_bytes()));
+    let own = hex::encode(Sha256::digest(context.pack_id.as_bytes()));
+    let existing = crate::pack_registry::pack_titles(s, [own.clone(), crate::pack_registry::identity(&context.pack).0]).await?;
+    let pack = crate::pack_registry::arriving_pack(&context.pack, &context.pack_id, false, &existing);
+    let pack = crate::pack_registry::resolve(s, &pack).await?;
     let mut title = context.pack.clone();
     if let Some(row) =
         sqlx::query("SELECT value FROM metadata_overrides WHERE logical_key=$1 AND field='name'")

@@ -9,7 +9,7 @@
 use crate::{admin_modules::setting, error::ApiResult, AppState};
 use axum::{
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -115,6 +115,80 @@ async fn channel(s: &AppState, asked: Option<&str>) -> String {
     }
 }
 
+/// The app's own random installation id (a v4 UUID), or nothing.
+pub fn install_id(headers: &HeaderMap) -> Option<String> {
+    let id = headers.get("x-r9-install")?.to_str().ok()?.trim();
+    uuid::Uuid::parse_str(id).ok().map(|u| u.to_string())
+}
+
+fn known(value: &str, allowed: &[&str]) -> bool {
+    allowed.contains(&value)
+}
+
+/// Remembers which version an installation runs, for the Admin's version
+/// counts. Best effort: an update check never fails because of it.
+pub(crate) async fn remember(s: &AppState, id: &str, version: &Version, target: &str, arch: &str, channel: &str) {
+    if !known(target, &["windows", "darwin", "linux"]) || !known(arch, &["x86_64", "aarch64", "i686", "armv7"]) {
+        return;
+    }
+    let result = sqlx::query(
+        "INSERT INTO app_installs(install_id,version,target,arch,channel,last_seen) VALUES($1,$2,$3,$4,$5,$6) \
+         ON CONFLICT(install_id) DO UPDATE SET version=excluded.version,target=excluded.target,arch=excluded.arch,channel=excluded.channel,last_seen=excluded.last_seen",
+    )
+    .bind(id)
+    .bind(version.to_string())
+    .bind(target)
+    .bind(arch)
+    .bind(channel)
+    .bind(crate::routes::now())
+    .execute(&s.db)
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "could not record the app version");
+    }
+}
+
+/// Versions in use by installations seen in the last 30 days, newest first.
+pub async fn installs(s: &AppState) -> ApiResult<Value> {
+    let day = 86_400_000i64;
+    let now = crate::routes::now();
+    // Installations unseen for 180 days are gone; keep the table small.
+    sqlx::query("DELETE FROM app_installs WHERE last_seen<$1").bind(now - 180 * day).execute(&s.db).await?;
+    let rows = sqlx::query(
+        "SELECT version,target,channel,COUNT(*) AS n,MAX(last_seen) AS seen FROM app_installs WHERE last_seen>=$1 GROUP BY version,target,channel",
+    )
+    .bind(now - 30 * day)
+    .fetch_all(&s.db)
+    .await?;
+    use sqlx::Row;
+    let mut list = Vec::new();
+    for row in rows {
+        list.push(json!({
+            "version": row.try_get::<String, _>("version")?,
+            "target": row.try_get::<String, _>("target")?,
+            "channel": row.try_get::<String, _>("channel")?,
+            "installs": row.try_get::<i64, _>("n")?,
+            "lastSeen": row.try_get::<i64, _>("seen")?,
+        }));
+    }
+    list.sort_by(|a, b| {
+        let v = |x: &Value| version_of(x["version"].as_str().unwrap_or_default());
+        v(b).cmp(&v(a)).then(b["installs"].as_i64().cmp(&a["installs"].as_i64()))
+    });
+    Ok(json!(list))
+}
+
+/// What each channel hands out right now, as the app's update check sees it.
+pub fn delivery(releases: &Value) -> Value {
+    let one = |channel: &str| pick(releases, channel).map(|c| json!({"version": c.version.to_string(), "publishedAt": c.published_at}));
+    json!({"stable": one("stable"), "beta": one("beta")})
+}
+
+/// Forgets the cached newest releases (after the Admin edits one).
+pub fn forget() {
+    *LATEST.lock().unwrap() = None;
+}
+
 #[derive(Deserialize)]
 pub struct UpdateQuery {
     channel: Option<String>,
@@ -124,12 +198,16 @@ pub struct UpdateQuery {
 /// endpoint. 204 when the app is up to date or nothing fits its platform.
 pub async fn manifest(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path((target, arch, current)): Path<(String, String, String)>,
     Query(q): Query<UpdateQuery>,
 ) -> ApiResult<Response> {
     let none = || Ok(StatusCode::NO_CONTENT.into_response());
     let Some(current) = version_of(&current) else { return none() };
     let channel = channel(&s, q.channel.as_deref()).await;
+    if let Some(id) = install_id(&headers) {
+        remember(&s, &id, &current, &target, &arch, &channel).await;
+    }
     let Ok(releases) = crate::admin_modules::fetch_releases(false).await else { return none() };
     let Some(candidate) = pick(&releases, &channel) else { return none() };
     if candidate.version <= current {
@@ -168,11 +246,15 @@ async fn latest_for(channel: &str) -> Option<Value> {
 pub async fn status(s: &AppState) -> Value {
     let updates = setting(s, "updates").await;
     let channel = channel(s, None).await;
-    let latest = latest_for(&channel).await;
+    let stable = latest_for("stable").await;
+    let beta = latest_for("beta").await;
+    let latest = if channel == "beta" { beta.clone() } else { stable.clone() };
     json!({
         "channel": channel,
         "minimumVersion": updates["minimumVersion"].as_str().unwrap_or_default(),
         "latest": latest,
+        // Apps follow the channel their user chose, which may not be the default.
+        "latestByChannel": {"stable": stable, "beta": beta},
     })
 }
 
@@ -217,6 +299,25 @@ mod tests {
         assert_eq!(platform_manifest(&latest, &candidate, "darwin", "aarch64").unwrap()["signature"], "sig2");
         assert!(platform_manifest(&latest, &candidate, "linux", "x86_64").is_none(), "plain http is refused");
         assert!(platform_manifest(&latest, &candidate, "windows", "aarch64").is_none());
+    }
+
+    #[test]
+    fn only_a_real_install_id_is_kept() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(install_id(&headers), None);
+        headers.insert("x-r9-install", "not-an-id".parse().unwrap());
+        assert_eq!(install_id(&headers), None);
+        headers.insert("x-r9-install", "6F9619FF-8B86-4D11-B42D-00C04FC964FF".parse().unwrap());
+        assert_eq!(install_id(&headers).as_deref(), Some("6f9619ff-8b86-4d11-b42d-00c04fc964ff"));
+    }
+
+    #[test]
+    fn delivery_names_each_channels_version() {
+        let releases = json!({"releases": [release("v0.2.0", "stable", false), release("v0.2.1-beta.3", "beta", false)]});
+        let d = delivery(&releases);
+        assert_eq!(d["stable"]["version"], "0.2.0");
+        assert_eq!(d["beta"]["version"], "0.2.1-beta.3");
+        assert!(delivery(&json!({"releases": []}))["beta"].is_null());
     }
 
     #[test]

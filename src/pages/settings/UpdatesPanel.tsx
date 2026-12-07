@@ -1,6 +1,6 @@
 import { ArrowUpCircle } from "lucide-react";
 import { t } from "../../lib/i18n";
-import { setAutoCheck, setChannel, useUpdates } from "../../lib/updates";
+import { setAutoCheck, setChannel, useUpdates, setUpdateSound } from "../../lib/updates";
 import { ReleaseNotes, UpdateAction, updateSummary } from "../../app/shell/UpdateCard";
 import { GlassSwitch } from "../../components/glassyui/glass-switch";
 
@@ -48,18 +48,19 @@ export function UpdatesPanel() {
             <strong>{t("Release channel")}</strong>
             <small>{t("Beta gets new features first and may have rough edges.")}</small>
           </div>
-          <div className="studio-tabs" role="radiogroup" aria-label={t("Release channel")}>
+          <div className="update-channel" role="radiogroup" aria-label={t("Release channel")}>
             {(["stable", "beta"] as const).map((channel) => (
               <button
                 key={channel}
+                type="button"
                 role="radio"
                 aria-checked={u.channel === channel}
                 className={u.channel === channel ? "active" : ""}
                 disabled={u.status === "downloading"}
                 onClick={() => setChannel(channel)}
               >
-                {t(channel === "stable" ? "Stable" : "Beta")}
-                {u.defaultChannel === channel && <small> ({t("default")})</small>}
+                <span>{t(channel === "stable" ? "Stable" : "Beta")}</span>
+                {u.defaultChannel === channel && <small>{t("default")}</small>}
               </button>
             ))}
           </div>
@@ -67,9 +68,16 @@ export function UpdatesPanel() {
         <div className="update-option">
           <div>
             <strong>{t("Check automatically")}</strong>
-            <small>{t("Look for a new version on launch and every few hours. Installing always waits for you.")}</small>
+            <small>{t("Look for a new version on launch and as soon as one is published. Installing always waits for you.")}</small>
           </div>
           <GlassSwitch checked={u.autoCheck} onCheckedChange={setAutoCheck} aria-label={t("Check automatically")} />
+        </div>
+        <div className="update-option">
+          <div>
+            <strong>{t("Update sound")}</strong>
+            <small>{t("Play a sound when an update is found or ready to install")}</small>
+          </div>
+          <GlassSwitch checked={u.sound} onCheckedChange={setUpdateSound} aria-label={t("Update sound")} />
         </div>
       </section>
     </div>

@@ -5000,3 +5000,48 @@ async fn sounds_still_arriving_join_the_pack_organization_made_for_their_name() 
     let pack: String = sqlx::query_scalar("SELECT pack_id FROM samples WHERE id=$1").bind(&other.id).fetch_one(&s.db).await.unwrap();
     assert_eq!(pack, hex::encode(<sha2::Sha256 as sha2::Digest>::digest(other_folder.as_bytes())));
 }
+
+#[tokio::test]
+async fn app_versions_are_counted_per_installation() {
+    let (_dir, s) = setup().await;
+    let v = |t: &str| crate::app_updates::version_of(t).unwrap();
+    let a = "6f9619ff-8b86-4d11-b42d-00c04fc964ff";
+    let b = "7f9619ff-8b86-4d11-b42d-00c04fc964ff";
+    crate::app_updates::remember(&s, a, &v("0.1.0"), "windows", "x86_64", "stable").await;
+    crate::app_updates::remember(&s, b, &v("0.1.0"), "windows", "x86_64", "stable").await;
+    // The same installation after updating counts once, on its new version.
+    crate::app_updates::remember(&s, a, &v("0.1.1-beta.2"), "windows", "x86_64", "beta").await;
+    // Made-up platforms are not stored.
+    crate::app_updates::remember(&s, b, &v("9.9.9"), "<script>", "x86_64", "stable").await;
+    let list = crate::app_updates::installs(&s).await.unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0]["version"].as_str(), list[0]["installs"].as_i64(), list[0]["channel"].as_str()), (Some("0.1.1-beta.2"), Some(1), Some("beta")));
+    assert_eq!((list[1]["version"].as_str(), list[1]["installs"].as_i64()), (Some("0.1.0"), Some(1)));
+}
+
+#[tokio::test]
+async fn presets_split_from_their_sounds_join_the_pack() {
+    let (_dir, s) = setup().await;
+    let q = |sql: &'static str| sqlx::query(sql);
+    // The presets arrived first under the folder's own pack; the sounds went to the named pack.
+    q("INSERT INTO packs(id,title,status,created_at) VALUES('stray','MACDII - JDM CULTURE SAMPLE PACK','published',1)").execute(&s.db).await.unwrap();
+    q("INSERT INTO packs(id,title,status,created_at) VALUES('home','MACDII - JDM CULTURE SAMPLE PACK','published',2)").execute(&s.db).await.unwrap();
+    q("INSERT INTO packs(id,title,status,created_at) VALUES('other','Another Pack','published',3)").execute(&s.db).await.unwrap();
+    q("INSERT INTO samples(id,pack_id,name,filename,instrument,genre,kind,bytes,tags,waveform,sha256,rights_accepted,status,created_at) VALUES('s1','home','Kick','kick.wav','Kick','EDM','one-shot',1,'[]','[]','x',1,'published',1)").execute(&s.db).await.unwrap();
+    q("INSERT INTO presets(id,pack_id,name,filename,bytes,version,created_at) VALUES('p1','stray','MACDII - BASS','bass.fst',1,'1',1)").execute(&s.db).await.unwrap();
+    // A preset-only pack with no namesake stays as it is.
+    q("INSERT INTO packs(id,title,status,created_at) VALUES('alone','Presets Only','published',4)").execute(&s.db).await.unwrap();
+    q("INSERT INTO presets(id,pack_id,name,filename,bytes,version,created_at) VALUES('p2','alone','Lead','lead.fst',1,'1',1)").execute(&s.db).await.unwrap();
+
+    assert_eq!(crate::pack_registry::join_stray_packs(&s).await.unwrap(), 1);
+    let pack: String = sqlx::query_scalar("SELECT pack_id FROM presets WHERE id='p1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(pack, "home");
+    let alone: String = sqlx::query_scalar("SELECT pack_id FROM presets WHERE id='p2'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(alone, "alone");
+    assert_eq!(crate::pack_registry::resolve(&s, "stray").await.unwrap(), "home", "later presets follow");
+    // The Admin no longer lists the emptied pack, and a second pass does nothing.
+    let listed: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM packs p WHERE p.id='stray' AND NOT {}", crate::pack_registry::LEFTOVER_PACK)).fetch_one(&s.db).await.unwrap();
+    assert_eq!(listed, 0);
+    assert_eq!(crate::pack_registry::join_stray_packs(&s).await.unwrap(), 0);
+}

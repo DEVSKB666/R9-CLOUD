@@ -287,6 +287,7 @@ impl AppState {
             include_str!("../migrations/018_admin_events.sql"),
             include_str!("../migrations/019_admin_modules.sql"),
             include_str!("../migrations/020_ai_studio.sql"),
+            include_str!("../migrations/021_app_installs.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }

@@ -220,3 +220,49 @@
     animation: none;
   }
 }
+
+/* Stable / Beta: a two-option segmented control. */
+.update-channel {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  flex: none;
+}
+.update-channel button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.update-channel button small {
+  font-weight: 400;
+  font-size: 0.78em;
+  opacity: 0.75;
+}
+.update-channel button:hover:not(:disabled) {
+  color: var(--text);
+}
+.update-channel button[aria-checked="true"] {
+  background: var(--signal, #f5b14c);
+  color: #1a1206;
+}
+.update-channel button:focus-visible {
+  outline: 2px solid var(--signal, #f5b14c);
+  outline-offset: 2px;
+}
+.update-channel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -24,6 +24,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      # Beta builds carry a prerelease version; build one here so a version the
+      # installer cannot take fails in the pull request, not in the release.
+      # beta.0 is older than every published beta, so this test install updates.
+      - run: node scripts/set-version.mjs 0.1.1-beta.0
       # A test build: no update signature, so no signing key is needed here.
       - run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
         shell: bash

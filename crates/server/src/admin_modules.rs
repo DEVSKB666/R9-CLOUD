@@ -1279,7 +1279,7 @@ pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
         }
     }
     let repo = releases_repo();
-    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=30")).header("accept", "application/vnd.github+json");
+    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=100")).header("accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("RELEASES_ADMIN_TOKEN") {
         request = request.bearer_auth(token);
     }
@@ -1321,7 +1321,11 @@ pub struct ReleaseQuery {
 /// `GET /v1/admin/releases`: releases and the live update manifest, from GitHub (cached 5 min).
 pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q): Query<ReleaseQuery>) -> ApiResult<Json<Value>> {
     let mut releases = fetch_releases(q.refresh == Some(true)).await?;
-    releases["defaultChannel"] = setting(&s, "updates").await["defaultChannel"].clone();
+    let updates = setting(&s, "updates").await;
+    releases["defaultChannel"] = updates["defaultChannel"].clone();
+    releases["minimumVersion"] = updates["minimumVersion"].clone();
+    releases["delivery"] = crate::app_updates::delivery(&releases);
+    releases["installs"] = crate::app_updates::installs(&s).await?;
     Ok(Json(releases))
 }
 
@@ -1330,6 +1334,9 @@ pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q):
 pub struct ReleaseChange {
     action: String,
     reason: String,
+    /// The release notes, for `action: "notes"`.
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 /// `POST /v1/admin/releases/{id}`: publish a draft, or move a release between
@@ -1342,6 +1349,13 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
         "unpublish" => json!({"draft": true}),
         "beta" => json!({"prerelease": true}),
         "stable" => json!({"prerelease": false, "make_latest": "true"}),
+        "notes" => {
+            let notes = input.notes.as_deref().unwrap_or_default().trim();
+            if notes.chars().count() > 20_000 {
+                return Err(ApiError::bad("Release notes are too long"));
+            }
+            json!({"body": notes})
+        }
         _ => return Err(ApiError::bad("Unknown release action")),
     };
     let response = github()
@@ -1357,6 +1371,7 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
     }
     crate::admin::audit_now(&s, &actor.sub, &format!("release.{}", input.action), &id.to_string(), patch, &input.reason).await?;
     *RELEASE_CACHE.lock().unwrap() = None;
+    crate::app_updates::forget();
     Ok(Json(json!({"ok": true})))
 }
 
