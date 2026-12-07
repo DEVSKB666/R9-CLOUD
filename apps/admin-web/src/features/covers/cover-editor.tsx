@@ -162,7 +162,7 @@ export function CoverEditor({ packId, title, currentCover }: { packId: string; t
           </Button>
         </div>
         {notConfigured ? (
-          <p className="text-[12px] text-warning">การค้นหาจากเว็บยังไม่ได้ตั้งค่า Serper API key ตั้งได้ในแท็บ &quot;ปก&quot; ระหว่างนี้อัปโหลดหรือใช้ลิงก์ด้านบนได้</p>
+          <p className="text-[12px] text-warning">การค้นหาจากเว็บยังไม่ได้ตั้งค่า Serper API key ตั้งได้ใน Settings → การเชื่อมต่อ ระหว่างนี้อัปโหลดหรือใช้ลิงก์ด้านบนได้</p>
         ) : null}
       </form>
 

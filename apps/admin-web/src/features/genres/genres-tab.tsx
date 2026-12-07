@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsLink } from "@/features/settings/parts";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Empty, QueryError, Stat, StatRow } from "@/components/page";
@@ -12,7 +13,6 @@ import { formatNumber } from "@/lib/format";
 import { can } from "@/lib/perms";
 import { useAction } from "@/lib/mutate";
 import { useMe } from "@/providers/app-providers";
-import { AiPanel } from "./ai-panel";
 import { GENRE_SOURCE, GenrePicker, genreKeys } from "./genre-picker";
 
 interface PackGenre {
@@ -69,14 +69,13 @@ export function GenresTab() {
         <Stat label="จาก AI" value={formatNumber(count("ai"))} />
         <Stat label="จากเว็บ" value={formatNumber(count("web"))} />
       </StatRow>
-      <AiPanel canConfigure={can(me, "settings.write")} />
       <Panel>
         <PanelHeader
           title="แนวเพลงของแต่ละแพ็ก"
           description={
             q.data.aiLookup
               ? "ระบบหาแนวให้แพ็กอัตโนมัติ: ดูจากชื่อแพ็กก่อน แล้วถาม AI ถ้าไม่แน่ใจจะรอให้เลือกเอง"
-              : "ตอนนี้ระบบหาแนวจากชื่อแพ็กได้อย่างเดียว ใส่ key และเลือกโมเดลของ 9router ด้านบนเพื่อให้ AI หาแนวให้แพ็กที่เหลือ"
+              : <>ตอนนี้ระบบหาแนวจากชื่อแพ็กได้อย่างเดียว <SettingsLink section="ai">ตั้งค่า AI ใน Settings</SettingsLink> เพื่อให้ AI หาแนวให้แพ็กที่เหลือ</>
           }
           actions={
             write && missing.length ? (

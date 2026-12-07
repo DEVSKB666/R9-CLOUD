@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsLink } from "@/features/settings/parts";
 import { useQuery } from "@tanstack/react-query";
 import { MoreHorizontal, Plus, RefreshCw, Search } from "lucide-react";
 import { Suspense, useState } from "react";
@@ -295,11 +296,9 @@ const COVER_STATE: Record<string, string> = { missing: "ไม่มีปก", 
 
 function CoversTab() {
   const me = useMe();
-  const [key, setKey] = useState("");
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const q = useQuery({ queryKey: [...keys.packs, "covers"], queryFn: () => api<CoverStatus>("v1/admin/cover-search") });
   const job = useAction((body: { action: string; packId?: string }) => api("v1/admin/cover-search/jobs", { method: "POST", body }), { success: "ส่งงานแล้ว", invalidate: [keys.packs] });
-  const saveKey = useAction((apiKey: string) => api("v1/admin/cover-search", { method: "POST", body: { apiKey } }), { success: "บันทึก API key แล้ว", invalidate: [keys.packs] });
   const d = q.data;
   const pending = d?.packs.filter((p) => ["missing", "local", "failed", "review"].includes(p.state)) ?? [];
   const write = can(me, "catalog.write");
@@ -334,21 +333,10 @@ function CoversTab() {
             </li>
           ))}
         </ul>
-        {can(me, "settings.write") ? (
-          <form
-            className="flex flex-wrap items-end gap-2 border-t border-border p-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveKey.mutate(key.trim(), { onSuccess: () => setKey("") });
-            }}
-          >
-            <Field label={d.configured ? "เปลี่ยน Serper API key" : "Serper API key"} htmlFor="serper" hint="เก็บเข้ารหัสบนเซิร์ฟเวอร์ แสดงกลับไม่ได้">
-              <Input id="serper" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} className="w-80" />
-            </Field>
-            <Button type="submit" disabled={key.trim().length < 16} loading={saveKey.isPending}>
-              บันทึก key
-            </Button>
-          </form>
+        {!d.configured ? (
+          <p className="border-t border-border p-4 text-[13px] text-muted">
+            ค้นหาปกจากเว็บต้องใช้ Serper API key <SettingsLink section="connections">ตั้งค่าใน Settings → การเชื่อมต่อ</SettingsLink>
+          </p>
         ) : null}
       </Panel>
       <Panel>

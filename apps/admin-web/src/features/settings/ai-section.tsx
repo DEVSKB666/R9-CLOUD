@@ -1,0 +1,139 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { Sparkles } from "lucide-react";
+import { useState } from "react";
+import { Meter } from "@/components/charts";
+import { Badge, StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Field, Input, Select } from "@/components/ui/field";
+import { Panel } from "@/components/ui/panel";
+import { genreKeys } from "@/features/genres/genre-picker";
+import { api } from "@/lib/api";
+import { formatNumber } from "@/lib/format";
+import { useAction } from "@/lib/mutate";
+import { Group, type Groups, Toggle } from "./parts";
+
+export const aiKeys = { status: ["ai", "status"] as const, models: ["ai", "models"] as const };
+
+export interface AiStatus {
+  configured: boolean;
+  model: string;
+  callsToday: number;
+  dailyLimit: number;
+}
+
+/** The jobs the AI does, in the words a team member would use. */
+const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit">; label: string; description: string }[] = [
+  { key: "genre", label: "หาแนวเพลงของแพ็ก", description: "แพ็กที่ชื่อไม่บอกแนว AI ดูชื่อแพ็กและชื่อเสียงแล้วเลือกจากแนวที่มีในระบบ" },
+  { key: "covers", label: "เลือกปกแพ็ก", description: "AI เลือกรูปปกจริงจาก Google Drive, ไฟล์ ZIP และผลค้นเว็บ พร้อมคิดคำค้นให้แม่นขึ้น" },
+  { key: "sounds", label: "จัดหมวดเสียงที่ยังเป็น Other", description: "เติมเครื่องดนตรี ชนิดเสียง และแนว ให้เสียงที่ระบบแยกเองไม่ได้" },
+  { key: "descriptions", label: "เขียนคำอธิบายและแท็กของแพ็ก", description: "ร่างคำอธิบายสั้นและแท็กให้แพ็กที่ยังว่าง ผู้ใช้เห็นในแอป แก้ทับได้เสมอ" },
+  { key: "artists", label: "หาศิลปินของแพ็ก", description: "อ่านชื่อศิลปินจากชื่อแพ็ก ผูกกับหน้าศิลปิน หรือสร้างหน้าร่างให้ตรวจก่อนเผยแพร่" },
+  { key: "search", label: "ค้นหาด้วยภาษาธรรมดาในแอป", description: "ผู้ใช้พิมพ์ประโยคธรรมดา AI แปลงเป็นตัวกรองแนว ชนิด BPM และคีย์" },
+];
+
+function Connection({ editable }: { editable: boolean }) {
+  const status = useQuery({ queryKey: aiKeys.status, queryFn: () => api<AiStatus>("v1/admin/ai") });
+  const models = useQuery({ queryKey: aiKeys.models, queryFn: () => api<{ models: string[] }>("v1/admin/ai/models"), enabled: editable && !!status.data?.configured, staleTime: 5 * 60_000 });
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("");
+  const saveKey = useAction((key: string) => api<{ configured: boolean }>("v1/admin/ai/key", { method: "PUT", body: { apiKey: key } }), {
+    success: (r) => (r.configured ? "เชื่อมต่อ 9router แล้ว เลือกโมเดลต่อได้เลย" : "ลบ key แล้ว"),
+    invalidate: [aiKeys.status, aiKeys.models, genreKeys.packs],
+  });
+  const saveModel = useAction((m: string) => api("v1/admin/ai/model", { method: "PUT", body: { model: m } }), { success: "บันทึกโมเดลแล้ว AI เริ่มทำงานกับงานที่รออยู่", invalidate: [aiKeys.status, genreKeys.packs] });
+  const test = useAction(() => api<{ model: string; ms: number }>("v1/admin/ai/test", { method: "POST" }), { success: (r) => `${r.model} ตอบกลับใน ${(r.ms / 1000).toFixed(1)} วินาที` });
+  const d = status.data;
+  const configured = !!d?.configured;
+  const current = d?.model ?? "";
+  const chosen = model || current;
+  const state = !configured ? <StatusBadge tone="warning" label="ยังไม่ได้ใส่ key" /> : !current ? <StatusBadge tone="warning" label="ยังไม่ได้เลือกโมเดล" /> : <StatusBadge tone="success" label="พร้อมทำงาน" />;
+
+  return (
+    <Panel>
+      <div className="flex items-start gap-3 p-4">
+        <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-primary-soft text-primary">
+          <Sparkles className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[15px] font-semibold">9router บนเซิร์ฟเวอร์</h3>
+            {d ? state : null}
+            {current ? <Badge>{current}</Badge> : null}
+          </div>
+          <p className="mt-0.5 text-[13px] text-muted">AI ทั้งระบบใช้ตัวนี้ key เข้ารหัสเก็บบนเซิร์ฟเวอร์ ไม่ส่งไปที่ browser หรือแอปผู้ใช้</p>
+        </div>
+      </div>
+      {d ? (
+        <div className="border-t border-border px-4 py-3">
+          <Meter label="การเรียก AI วันนี้" used={d.callsToday} total={Math.max(d.dailyLimit, 1)} format={(v) => formatNumber(v)} warnAt={0.8} critAt={0.98} />
+        </div>
+      ) : null}
+      {editable ? (
+        <div className="grid gap-4 border-t border-border p-4">
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (apiKey.trim()) saveKey.mutate(apiKey.trim(), { onSuccess: () => setApiKey("") });
+            }}
+          >
+            <Field label={configured ? "เปลี่ยน API key" : "API key จาก dashboard ของ 9router"} htmlFor="ai-key" className="min-w-64 flex-1">
+              <Input id="ai-key" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={configured ? "ตั้งไว้แล้ว วางใหม่เพื่อเปลี่ยน" : "วาง key ที่นี่"} />
+            </Field>
+            <Button type="submit" variant="primary" loading={saveKey.isPending} disabled={!apiKey.trim()}>
+              บันทึก key
+            </Button>
+            {configured ? (
+              <Button variant="ghost" onClick={() => saveKey.mutate("")} loading={saveKey.isPending}>
+                ลบ key
+              </Button>
+            ) : null}
+          </form>
+          {configured ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="โมเดล" htmlFor="ai-model" className="min-w-64 flex-1">
+                <Select id="ai-model" value={chosen} onChange={(e) => setModel(e.target.value)} disabled={!models.data}>
+                  <option value="">{models.isPending ? "กำลังโหลดรายการโมเดล" : models.error ? "โหลดรายการโมเดลไม่ได้" : "เลือกโมเดล"}</option>
+                  {models.data?.models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Button variant="primary" loading={saveModel.isPending} disabled={!chosen || chosen === current} onClick={() => saveModel.mutate(chosen)}>
+                บันทึกโมเดล
+              </Button>
+              <Button variant="ghost" loading={test.isPending} disabled={!current} onClick={() => test.mutate()}>
+                ทดสอบ
+              </Button>
+            </div>
+          ) : null}
+          {models.error ? <p className="text-[12px] text-destructive">{models.error.message}</p> : null}
+        </div>
+      ) : null}
+    </Panel>
+  );
+}
+
+export function AiSection({ value, editable }: { value: Groups["ai"]; editable: boolean }) {
+  return (
+    <div className="grid gap-6">
+      <Connection editable={editable} />
+      <Group key={JSON.stringify(value)} name="ai" title="งานที่ให้ AI ทำ" description="ปิดงานไหน AI จะไม่แตะส่วนนั้น ค่าที่ทีมตั้งเองไม่ถูก AI เขียนทับ" value={value} editable={editable}>
+        {(d, set) => (
+          <>
+            {TASKS.map((t) => (
+              <Toggle key={t.key} id={`ai-${t.key}`} label={t.label} description={t.description} checked={d[t.key]} onChange={(v) => set({ [t.key]: v } as Partial<Groups["ai"]>)} />
+            ))}
+            <Field label="เรียก AI ได้สูงสุดต่อวัน" htmlFor="ai-limit" hint="นับทุกงานรวมกัน 0 = หยุด AI ทั้งหมดชั่วคราว">
+              <Input id="ai-limit" type="number" min={0} max={20000} value={d.dailyLimit} onChange={(e) => set({ dailyLimit: Math.max(0, Math.round(Number(e.target.value))) })} className="w-32" />
+            </Field>
+          </>
+        )}
+      </Group>
+    </div>
+  );
+}
