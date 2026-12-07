@@ -46,8 +46,7 @@
     "targets": [
       "app",
       "dmg",
-      "nsis",
-      "msi"
+      "nsis"
     ],
     "category": "Music",
     "shortDescription": "Your sounds. Always within reach.",
@@ -66,12 +65,26 @@
     "publisher": "R9-CLOUD",
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp",
+        "languages": [
+          "Thai",
+          "English"
+        ],
+        "customLanguageFiles": {
+          "Thai": "windows/Thai.nsh"
+        },
+        "displayLanguageSelector": true,
+        "installerHooks": "windows/hooks.nsh"
       },
       "webviewInstallMode": {
-        "type": "downloadBootstrapper"
+        "type": "embedBootstrapper"
       }
-    }
+    },
+    "copyright": "© 2026 R9CLUB RADIO",
+    "licenseFile": "windows/EULA.txt"
   },
   "plugins": {
     "updater": {

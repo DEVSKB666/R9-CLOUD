@@ -1389,10 +1389,8 @@
   "Update R9 CLOUD to continue": "อัปเดต R9 CLOUD เพื่อใช้งานต่อ",
   "is no longer supported. Version": "ไม่รองรับแล้ว ต้องใช้เวอร์ชัน",
   "or newer is needed.": "ขึ้นไป",
-  "All rights reserved.": "สงวนลิขสิทธิ์ทั้งหมด",
   "Check again": "ตรวจอีกครั้ง",
   "Connected.": "เชื่อมต่อแล้ว",
-  "Copying, reverse engineering or redistributing the app is not allowed without written permission from R9CLUB RADIO.": "ห้ามคัดลอก ดัดแปลงย้อนกลับ หรือแจกจ่ายแอปนี้ โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษรจาก R9CLUB RADIO",
   "Could not check FL Studio.": "ตรวจ FL Studio ไม่ได้",
   "Could not finish": "ทำไม่สำเร็จ",
   "Download": "ดาวน์โหลด",
@@ -1421,7 +1419,6 @@
   "Play the intro every time": "เล่น intro ทุกครั้งที่เปิดแอป",
   "R9 CLOUD is built with these packages, under their own licenses.": "R9 CLOUD สร้างขึ้นด้วยแพ็กเกจเหล่านี้ ซึ่งแต่ละตัวมีสัญญาอนุญาตของตัวเอง",
   "R9 CLOUD server": "เซิร์ฟเวอร์ R9 CLOUD",
-  "R9 CLOUD, its name, logo, design and code belong to R9CLUB RADIO.": "R9 CLOUD รวมถึงชื่อ โลโก้ งานออกแบบ และโค้ด เป็นลิขสิทธิ์ของ R9CLUB RADIO",
   "R9CLUB": "R9CLUB",
   "Ready. FL Studio picks up the R9 Chords port by itself.": "พร้อมแล้ว FL Studio จะเชื่อมพอร์ต R9 Chords ให้เอง",
   "Search packages or licenses": "ค้นหาแพ็กเกจหรือสัญญาอนุญาต",
@@ -1454,5 +1451,7 @@
   "Connected, but some cloud services are down right now.": "เชื่อมต่อแล้ว แต่บางบริการบนคลาวด์ขัดข้องอยู่",
   "Not reachable. Sounds you already have still work.": "เชื่อมต่อไม่ได้ เสียงที่มีอยู่ในเครื่องยังใช้ได้ตามปกติ",
   "A newer FL Studio script is ready to install.": "มีสคริปต์ FL Studio เวอร์ชันใหม่พร้อมติดตั้ง",
-  "Install the script that lets R9 CLOUD write chords into FL Studio.": "ติดตั้งสคริปต์ที่ให้ R9 CLOUD เขียนคอร์ดลง FL Studio"
+  "Install the script that lets R9 CLOUD write chords into FL Studio.": "ติดตั้งสคริปต์ที่ให้ R9 CLOUD เขียนคอร์ดลง FL Studio",
+  "R9 CLOUD, its name, logo and design belong to R9CLUB RADIO.": "ชื่อ โลโก้ และงานออกแบบของ R9 CLOUD เป็นของ R9CLUB RADIO",
+  "The R9 CLOUD name and logo may not be used for other products without written permission from R9CLUB RADIO.": "ห้ามนำชื่อและโลโก้ R9 CLOUD ไปใช้กับผลิตภัณฑ์อื่น โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษรจาก R9CLUB RADIO"
 }

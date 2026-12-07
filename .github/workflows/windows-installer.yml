@@ -1,0 +1,35 @@
+name: Windows installer
+# Builds the Windows setup.exe from any branch for testing, without publishing a
+# release. Run it from the Actions tab (or `gh workflow run windows-installer.yml
+# --ref <branch>`) and download the "R9-CLOUD-setup" artifact.
+on:
+  workflow_dispatch:
+  # Also when the installer itself changes, so a broken installer never merges.
+  pull_request:
+    paths:
+      - src-tauri/windows/**
+      - src-tauri/tauri.conf.json
+      - .github/workflows/windows-installer.yml
+permissions:
+  contents: read
+jobs:
+  nsis:
+    runs-on: windows-latest
+    env:
+      R9_API_URL: https://samplevault-api.r9clubradio.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      # A test build: no update signature, so no signing key is needed here.
+      - run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: R9-CLOUD-setup
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14

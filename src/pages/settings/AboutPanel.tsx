@@ -80,16 +80,16 @@ export function AboutPanel({ isOwner, supportEmail }: { isOwner: boolean; suppor
             <span>{t(u.channel === "beta" ? "Beta" : "Stable")}</span>
           </p>
           <p className="about-copy">
-            {COPYRIGHT}. {t("All rights reserved.")}
+            {COPYRIGHT}
           </p>
         </div>
       </section>
 
       <Panel icon={<Scale size={20} />} title="Ownership and terms" subtitle="Who owns R9 CLOUD and what you may do with it.">
         <ul className="about-terms">
-          <li>{t("R9 CLOUD, its name, logo, design and code belong to R9CLUB RADIO.")}</li>
+          <li>{t("R9 CLOUD, its name, logo and design belong to R9CLUB RADIO.")}</li>
           <li>{t("Sounds you download are licensed to you for your own music. You may not resell, share or upload them as they are.")}</li>
-          <li>{t("Copying, reverse engineering or redistributing the app is not allowed without written permission from R9CLUB RADIO.")}</li>
+          <li>{t("The R9 CLOUD name and logo may not be used for other products without written permission from R9CLUB RADIO.")}</li>
           <li>{t("Third-party software inside the app keeps its own license, listed below.")}</li>
         </ul>
       </Panel>
