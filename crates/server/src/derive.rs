@@ -115,7 +115,7 @@ async fn derive_one(s: &AppState, sample: &str, version: &str, size: u64) -> Res
     let (original, extension) = s.sources.original_bytes(s, sample).await?;
     let fetched = original.len() as u64;
     tracing::info!(sample, fetched, extension = %extension, "Original fetched");
-    let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(original, &extension))
+    let derived = tokio::task::spawn_blocking(move || r9_cloud_library::derive::derive(original, &extension))
         .await?
         .context("Preview derivation failed")?;
     let key = object_key(&derived.content_hash, &derived.extension);
@@ -175,7 +175,7 @@ pub async fn debug_sample(s: AppState, sample: String) -> Result<()> {
     let path = dir.join(format!("{sample}.{extension}"));
     std::fs::write(&path, &original)?;
     println!("saved {} ({} bytes)", path.display(), original.len());
-    let result = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(original, &extension)).await?;
+    let result = tokio::task::spawn_blocking(move || r9_cloud_library::derive::derive(original, &extension)).await?;
     match result {
         Ok(d) => println!("ok codec={:?} rate={} ch={} bits={} frames={} preview_bytes={}", d.codec, d.rate, d.channels, d.bits, d.frames, d.preview.len()),
         Err(e) => println!("error: {e:#}"),
@@ -313,7 +313,7 @@ async fn backfill_features(s: &AppState) -> Result<u64> {
                 continue;
             }
         };
-        let derived = tokio::task::spawn_blocking(move || samplevault_library::derive::derive(bytes, &extension)).await?;
+        let derived = tokio::task::spawn_blocking(move || r9_cloud_library::derive::derive(bytes, &extension)).await?;
         match derived {
             Ok(d) => {
                 crate::similar::store(&s.db, &sample, &row.get::<String, _>("version"), &d.fingerprint).await?;

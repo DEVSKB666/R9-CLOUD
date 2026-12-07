@@ -1,5 +1,5 @@
 use rusqlite::params;
-use samplevault_library::{library::SmartFacets, *};
+use r9_cloud_library::{library::SmartFacets, *};
 use serde_json::json;
 use std::time::Instant;
 use tempfile::TempDir;
@@ -148,7 +148,7 @@ fn new_and_changed_sounds_are_classified_automatically() {
 }
 
 /// Speed on a catalog the size of production. Targets are for release builds;
-/// run `cargo test --release -p samplevault-library --test sound_types -- --nocapture`.
+/// run `cargo test --release -p r9-cloud-library --test sound_types -- --nocapture`.
 #[test]
 fn facets_stay_fast_on_a_catalog_the_size_of_production() {
     let temp = TempDir::new().unwrap();

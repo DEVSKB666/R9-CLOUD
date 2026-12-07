@@ -1,5 +1,5 @@
 [package]
-name = "samplevault-server"
+name = "r9-cloud-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 async-stream = "0.3"
 futures-util = "0.3"
-samplevault-library = { path = "../library" }
+r9-cloud-library = { path = "../library" }
 rusqlite = {version="0.32",features=["bundled"]}
 tokio-util = {version="0.7",features=["io"]}
 

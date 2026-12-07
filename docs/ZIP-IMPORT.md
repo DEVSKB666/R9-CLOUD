@@ -25,7 +25,7 @@ Owner มีตัวกรอง **รอตรวจสอบ** และแ�
 
 ผู้พัฒนา importer (รวม SampleDrive ที่กำลังทำในอีกหน้าต่าง) ใช้ API กลางเหล่านี้ได้:
 
-- `samplevault_library::archive::directory(reader, size, max_expanded)` คืน `ArchiveEntry` จาก central directory เท่านั้น
+- `r9_cloud_library::archive::directory(reader, size, max_expanded)` คืน `ArchiveEntry` จาก central directory เท่านั้น
 - `archive::data_start(reader, entry, size)` ตรวจ local path/flags/method/CRC/ขนาดกับ central ก่อนอ่าน entry; รับ legacy manifest offsets ได้
 - `pack_layout::Layout::detect(archive_title, paths)` และ `layout.group(entry_path)` คืนขอบเขตแพ็ก พร้อม `basis/needsReview`
 - `taxonomy::classify(relative_path)` คืน genre/instrument แบบระบุ evidence/status ไม่ใช่ probability ที่ผ่าน calibration
@@ -48,7 +48,7 @@ Reprojection ใช้ catalog revision 3, layout cache v2 และ ZIP index m
 
 ## หลักฐานความเร็ว
 
-`cargo run -p samplevault-library --example zip_index_benchmark` สร้าง ZIP จำลอง 1,000 ไฟล์ แบบ Stored, Range pages 64 KiB และ cache 4 pages:
+`cargo run -p r9-cloud-library --example zip_index_benchmark` สร้าง ZIP จำลอง 1,000 ไฟล์ แบบ Stored, Range pages 64 KiB และ cache 4 pages:
 
 | วิธีสร้างรายการ | จำนวน Range จำลอง | bytes ที่รับ |
 |---|---:|---:|

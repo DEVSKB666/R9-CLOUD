@@ -59,7 +59,7 @@ async def serve(args):
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    print("SampleVault private database relay ready", flush=True)
+    print("R9 CLOUD private database relay ready", flush=True)
     async with server:
         await stop.wait()
     for task in list(active):

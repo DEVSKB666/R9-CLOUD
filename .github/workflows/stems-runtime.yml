@@ -110,7 +110,7 @@ jobs:
           x = np.stack([0.3*np.sin(2*np.pi*110*t), 0.3*np.sin(2*np.pi*220*t)], 1)
           sf.write("smoke.wav", x.astype("float32"), 44100)
           EOF
-          cargo run -p samplevault-library --example separate -- \
+          cargo run -p r9-cloud-library --example separate -- \
             runtime dist/htdemucs.ts.pt smoke.wav smoke-out
           test -f smoke-out/vocals.wav
       - name: Package

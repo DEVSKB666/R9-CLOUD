@@ -105,7 +105,7 @@ impl Verifier {
             }
             let mut validation = Validation::new(Algorithm::HS256);
             validation.set_issuer(&[&self.issuer]);
-            validation.set_audience(&["samplevault"]);
+            validation.set_audience(&["r9-cloud", "samplevault"]);
             validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
             validation.leeway = 0;
             let claims = decode::<Claims>(token, &DecodingKey::from_secret(signing_key), &validation)

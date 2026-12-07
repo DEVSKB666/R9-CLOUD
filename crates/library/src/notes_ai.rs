@@ -334,7 +334,7 @@ mod tests {
         std::fs::write(dir.join("notes.json"), serde_json::to_vec(&notes).unwrap()).unwrap();
     }
 
-    /// R9_SONG=loop.wav cargo test --release -p samplevault-library --lib notes_ai::tests::real -- --ignored --nocapture
+    /// R9_SONG=loop.wav cargo test --release -p r9-cloud-library --lib notes_ai::tests::real -- --ignored --nocapture
     #[test]
     #[ignore]
     fn real_audio_notes() {

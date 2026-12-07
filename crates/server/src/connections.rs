@@ -360,7 +360,7 @@ pub async fn callback(
     .await?;
     tx.commit().await?;
     s.sources.wake.notify_one();
-    Ok(Html("<!doctype html><meta charset='utf-8'><title>SampleVault</title><body style='font:18px system-ui;padding:48px'>Google Drive connected. You can close this tab and return to SampleVault.</body>").into_response())
+    Ok(Html("<!doctype html><meta charset='utf-8'><title>R9 CLOUD</title><body style='font:18px system-ui;padding:48px'>Google Drive connected. You can close this tab and return to R9 CLOUD.</body>").into_response())
 }
 pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let stored = saved(&s.config)?;

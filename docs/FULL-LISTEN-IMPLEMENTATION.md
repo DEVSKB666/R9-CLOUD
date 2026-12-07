@@ -25,7 +25,7 @@ Full playback is an active-account capability, separate from license/DAW downloa
 - R2 verified from VPS over IPv4: PUT, first/middle/end exact206, HEAD, unauthenticated access denied, disposable object DELETE. Separate R2_CACHE_ACCESS_KEY_ID/R2_CACHE_SECRET_ACCESS_KEY avoid changing derivative storage credentials.
 - API + media enabled and running image binary SHA256 **a8f95ccdcf62a6e7bb10a77023baef78ce03d36a23984a083ec8bde3e5502c33**. Both container hashes matched the compiled artifact. Media has a separate startup path that validates existing tables without schema migrations/import-job mutation. API batches PostgreSQL security DDL, distinguishes missing columns from connection failures and retries initialization.
 - Worker and unrelated 9router/Umami/Umami DB were not restarted. No ports80/443 or reverse proxy changes. API remains loopback58787; media loopback58788, reached publicly only through Tunnel.
-- Rollback image `samplevault-server:rollback-full-listen-20261113` and previous runtime binary retained. Operations environment: `/home/ubuntu/samplevault/config/full-stream.compose.env`; activate using `/home/ubuntu/samplevault/config/activate-full-stream.sh`. Private credentials remain only in protected config/token files, not source.
+- Rollback image `r9-cloud-server:rollback-full-listen-20261113` and previous runtime binary retained. Operations environment: `/home/ubuntu/samplevault/config/full-stream.compose.env`; activate using `/home/ubuntu/samplevault/config/activate-full-stream.sh`. Private credentials remain only in protected config/token files, not source.
 - Official connector digest: `cloudflare/cloudflared@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344`, UID10001, mode0400 token. Media/API resource caps remain1CPU/1GiB each.
 
 ## Verified behavior
@@ -42,7 +42,7 @@ Full playback is an active-account capability, separate from license/DAW downloa
 
 ## Desktop session boundary and remaining verification
 
-macOS Keychain lookup for the user's session blocks pending OS permission. CUA explicitly refuses SecurityAgent access for safety. User has been asked to unlock Keychain/allow SampleVault or sign in again; no password requested in chat. A test-only private session injection was used for the disposable listener; it is compiled only under `cfg(test)` and is absent from the desktop application.
+macOS Keychain lookup for the user's session blocks pending OS permission. CUA explicitly refuses SecurityAgent access for safety. User has been asked to unlock Keychain/allow R9 CLOUD or sign in again; no password requested in chat. A test-only private session injection was used for the disposable listener; it is compiled only under `cfg(test)` and is absent from the desktop application.
 
 Normal session lookup now runs on a blocking worker with one outstanding lookup maximum and a10-second deadline; it reports an actionable unlock message instead of occupying network/runtime threads indefinitely. Desktop startup retires only known generated `preview_<valid-id>[.wav/.part]` cache files once; originals/vault/other files are preserved. Cloud warm-preview remains disabled.
 
@@ -65,7 +65,7 @@ MP3 grants can supply a validated numeric codecStart offset. The server inspects
 
 Server startup warms public JWKS, Google credentials and the R2 manifest only. Desktop startup primes DNS/TLS using a bounded health response. Neither warmup reads source audio or writes listening audio to the desktop.
 
-The updated API/media binary hashes match a8f95ccdcf62a6e7bb10a77023baef78ce03d36a23984a083ec8bde3e5502c33. The immediate predecessor is retained as samplevault-server:rollback-listen-pre-codecstart-20261113. Cold-after-restart native testing observed7273ms first audio,2700ms seek restart and1underrun; no desktop audio writes. This is a measured limitation, not a smoothness claim.
+The updated API/media binary hashes match a8f95ccdcf62a6e7bb10a77023baef78ce03d36a23984a083ec8bde3e5502c33. The immediate predecessor is retained as r9-cloud-server:rollback-listen-pre-codecstart-20261113. Cold-after-restart native testing observed7273ms first audio,2700ms seek restart and1underrun; no desktop audio writes. This is a measured limitation, not a smoothness claim.
 
 A real UI report exposed missing Tauri ACL registration for listen_full despite its registered handler. Added both AppManifest command and main-window allow-listen-full permission. Generated ACL now explicitly allows listen_full. A native regression test checks every registered handler across manifest and window capability, including module-qualified commands. Native dev app restarted with this fix; no release bundle was built.
 

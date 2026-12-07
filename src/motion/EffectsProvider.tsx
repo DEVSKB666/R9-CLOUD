@@ -15,11 +15,20 @@ import {
 export type EffectsLevel = "full" | "reduced" | "off";
 export type EffectsChoice = EffectsLevel | "auto";
 
-const STORAGE_KEY = "samplevault.effects";
+const STORAGE_KEY = "r9.effects";
+/** Where the choice was kept before the R9 CLOUD rename. */
+const LEGACY_STORAGE_KEY = "samplevault.effects";
 
 function readChoice(): EffectsChoice {
   try {
-    const value = localStorage.getItem(STORAGE_KEY);
+    let value = localStorage.getItem(STORAGE_KEY);
+    if (value === null) {
+      value = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (value !== null) {
+        localStorage.setItem(STORAGE_KEY, value);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      }
+    }
     if (value === "full" || value === "reduced" || value === "off") return value;
   } catch {
     /* storage unavailable */
@@ -91,10 +100,10 @@ export function EffectsProvider({ children }: { children: ReactNode }) {
       setAppReduced(!!detail?.reduceMotion);
     };
     const visibility = () => setVisible(document.visibilityState !== "hidden");
-    window.addEventListener("samplevault-preferences", change);
+    window.addEventListener("r9-preferences", change);
     document.addEventListener("visibilitychange", visibility);
     return () => {
-      window.removeEventListener("samplevault-preferences", change);
+      window.removeEventListener("r9-preferences", change);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, []);

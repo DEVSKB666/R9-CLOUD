@@ -292,7 +292,7 @@ mod tests {
         assert!((found[0].seconds - 40.0).abs() < 0.01);
     }
 
-    /// R9_FLP=project.flp cargo test -p samplevault-library --lib flp::tests::real -- --ignored --nocapture
+    /// R9_FLP=project.flp cargo test -p r9-cloud-library --lib flp::tests::real -- --ignored --nocapture
     #[test]
     #[ignore]
     fn real_project() {

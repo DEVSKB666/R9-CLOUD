@@ -5,7 +5,7 @@ use crate::{
     AppState,
 };
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     archive::{distributable, ignored_member, safe_member_path},
     cloud::WatchRoot,
 };
@@ -185,7 +185,7 @@ fn members(list: &str) -> Result<Vec<String>> {
     );
     ensure!(
         out.iter()
-            .any(|p| samplevault_library::audio::validate_audio_extension(Path::new(p)).is_ok()),
+            .any(|p| r9_cloud_library::audio::validate_audio_extension(Path::new(p)).is_ok()),
         "Sample pack contains no supported audio"
     );
     Ok(out)
@@ -320,7 +320,7 @@ fn path_hash(path: &str) -> String {
 fn owned(value: &Value, job: &str, path: &str) -> Result<()> {
     ensure!(
         value["trashed"] != true
-            && value["appProperties"]["samplevault"] == "sampledrive"
+            && crate::drive_extract::app_mark(value) == Some("sampledrive")
             && value["appProperties"]["job"].as_str() == Some(job)
             && value["appProperties"]["path"].as_str() == Some(path_hash(path).as_str()),
         "Drive output ownership mismatch"
@@ -341,7 +341,7 @@ async fn folder(
 ) -> Result<String> {
     let id = object_id(s, job, path).await?;
     if object(s, &id).await?.is_none() {
-        let mut body = json!({"id":id,"name":name,"mimeType":"application/vnd.google-apps.folder","appProperties":{"samplevault":"sampledrive","job":job,"path":path_hash(path)}});
+        let mut body = json!({"id":id,"name":name,"mimeType":"application/vnd.google-apps.folder","appProperties":{"r9cloud":"sampledrive","job":job,"path":path_hash(path)}});
         if let Some(parent) = parent {
             body["parents"] = json!([parent]);
         }
@@ -389,7 +389,7 @@ async fn upload(
         } else {
             format!("{api}/upload")
         };
-        let response=s.http.post(format!("{base}/files")).query(&[("uploadType","resumable"),("fields","id"),("supportsAllDrives","true")]).header("X-Upload-Content-Type","application/octet-stream").header("X-Upload-Content-Length",size).bearer_auth(s.sources.token(s).await?).json(&json!({"id":id,"name":name.rsplit('/').next().unwrap(),"parents":[parent],"appProperties":{"samplevault":"sampledrive","job":job,"path":path_hash(name)}})).send().await?.error_for_status()?;
+        let response=s.http.post(format!("{base}/files")).query(&[("uploadType","resumable"),("fields","id"),("supportsAllDrives","true")]).header("X-Upload-Content-Type","application/octet-stream").header("X-Upload-Content-Length",size).bearer_auth(s.sources.token(s).await?).json(&json!({"id":id,"name":name.rsplit('/').next().unwrap(),"parents":[parent],"appProperties":{"r9cloud":"sampledrive","job":job,"path":path_hash(name)}})).send().await?.error_for_status()?;
         let session = crate::drive_extract::upload_url(
             s,
             response

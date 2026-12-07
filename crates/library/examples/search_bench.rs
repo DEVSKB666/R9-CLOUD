@@ -1,7 +1,7 @@
 //! Time library searches and filter counts against a real library copy:
-//! `SEARCH_BENCH_DIR=<dir with library.sqlite> cargo run --release -p samplevault-library --example search_bench`
+//! `SEARCH_BENCH_DIR=<dir with library.sqlite> cargo run --release -p r9-cloud-library --example search_bench`
 //! Never point it at a live library: opening it runs migrations.
-use samplevault_library::*;
+use r9_cloud_library::*;
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {

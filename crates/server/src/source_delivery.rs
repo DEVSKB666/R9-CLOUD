@@ -5,7 +5,7 @@ use crate::{
     AppState,
 };
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     audio::{self, MediaSource, ReadOnlySource},
     cloud::{content_version, DriveFile},
     daw::DawLayout,
@@ -76,7 +76,7 @@ struct Location {
     file: DriveFile,
     entry: Option<String>,
     range: Option<ZipRange>,
-    manifest: Option<samplevault_library::archive::ArchiveEntry>,
+    manifest: Option<r9_cloud_library::archive::ArchiveEntry>,
 }
 #[derive(Clone, serde::Deserialize)]
 struct ZipRange {
@@ -85,7 +85,7 @@ struct ZipRange {
     method: u16,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct StreamLocation { pub file:DriveFile,pub size:u64,pub offset:u64,pub local:Option<PathBuf>,#[serde(default)]pub codec_hint:String,#[serde(default, skip_serializing_if="Option::is_none")]pub archive:Option<samplevault_library::archive::ArchiveEntry> }
+pub(crate) struct StreamLocation { pub file:DriveFile,pub size:u64,pub offset:u64,pub local:Option<PathBuf>,#[serde(default)]pub codec_hint:String,#[serde(default, skip_serializing_if="Option::is_none")]pub archive:Option<r9_cloud_library::archive::ArchiveEntry> }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SourceIssue {
     Missing,
@@ -122,7 +122,7 @@ impl Sources {
             let mut source = source;
             let mut bytes = Vec::with_capacity(length.min(64 * 1024 * 1024) as usize);
             if let Some(member) = member {
-                let start = samplevault_library::archive::data_start(&mut source, &member, size)?;
+                let start = r9_cloud_library::archive::data_start(&mut source, &member, size)?;
                 source.seek(SeekFrom::Start(start))?;
                 match member.method {
                     0 => { source.take(member.bytes).read_to_end(&mut bytes)?; }
@@ -146,7 +146,7 @@ impl Sources {
         Ok((bytes, ext))
     }
     pub(crate) async fn measure_waveform(&self, s: &AppState, id: &str) -> Result<crate::waveforms::Waveform> {
-        use samplevault_library::stream_decode::{media_region, PacketDecoder};
+        use r9_cloud_library::stream_decode::{media_region, PacketDecoder};
         let location = self.location(s, id)?;
         let size = location.file.size.parse::<u64>()?;
         ensure!(location.manifest.as_ref().map_or(size, |m| m.bytes) <= crate::waveforms::FULL_LIMIT, "Source exceeds waveform analysis limit");
@@ -154,7 +154,7 @@ impl Sources {
         let ext = audio::validate_audio_extension(Path::new(filename))?.to_owned();
         // A matching immutable checksum can replace the extra metadata round trips.
         if location.entry.is_none() && (1..=8*1024*1024).contains(&size)
-            && samplevault_library::cloud::valid_sha(&location.file.sha256_checksum)
+            && r9_cloud_library::cloud::valid_sha(&location.file.sha256_checksum)
         {
             let response=s.http.get(format!("{}/files/{}",self.api(),location.file.id))
                 .query(&[("alt","media"),("supportsAllDrives","true")])
@@ -179,7 +179,7 @@ impl Sources {
         let waveform = tokio::task::spawn_blocking(move || {
             let mut source = source;
             let input: Box<dyn MediaSource> = if let Some(member) = member {
-                let start = samplevault_library::archive::data_start(&mut source, &member, size)?;
+                let start = r9_cloud_library::archive::data_start(&mut source, &member, size)?;
                 match member.method {
                     0 => media_region(Box::new(source), start, member.bytes)?,
                     8 => {
@@ -209,13 +209,13 @@ impl Sources {
     }
     pub(crate) async fn codec_start(&self,s:&AppState,location:&StreamLocation)->Result<Option<u64>>{
         if location.codec_hint!="mp3"{return Ok(None);}
-        let source:Box<dyn samplevault_library::audio::MediaSource>=if let Some(path)=&location.local{Box::new(std::fs::File::open(path)?)}else{
+        let source:Box<dyn r9_cloud_library::audio::MediaSource>=if let Some(path)=&location.local{Box::new(std::fs::File::open(path)?)}else{
             Box::new(RemoteAudio::header(s,&location.file,self.token(s).await?)?)
         };
         let offset=location.offset;let bytes=location.size;
         tokio::task::spawn_blocking(move||{
-            let mut member=samplevault_library::stream_decode::media_region(source,offset,bytes)?;
-            samplevault_library::stream_decode::leading_audio_start(&mut *member).map(Some)
+            let mut member=r9_cloud_library::stream_decode::media_region(source,offset,bytes)?;
+            r9_cloud_library::stream_decode::leading_audio_start(&mut *member).map(Some)
         }).await?
     }
     pub(crate) async fn daw_layout(
@@ -256,7 +256,7 @@ impl Sources {
                 let title = Path::new(&zip.name).file_stem().and_then(|name| name.to_str()).unwrap_or(&zip.name);
                 let wrapper = layout.wrapper.split('/').next().filter(|name| {
                     !name.is_empty() && !Layout::is_collection_folder(name)
-                        && samplevault_library::taxonomy::words(name) == samplevault_library::taxonomy::words(title)
+                        && r9_cloud_library::taxonomy::words(name) == r9_cloud_library::taxonomy::words(title)
                 });
                 (wrapper.unwrap_or(title), single_member)
             };
@@ -271,7 +271,7 @@ impl Sources {
                         return Ok(DawLayout::from_catalog(&root.name, "", &file.name));
                     }
                     if let Some(relative) = context.path.strip_prefix(&format!("{}/", root.name)) {
-                        let relative = relative.strip_prefix("SampleVault Packs/").unwrap_or(relative);
+                        let relative = relative.strip_prefix("R9 CLOUD Packs/").or_else(|| relative.strip_prefix("SampleVault Packs/")).unwrap_or(relative);
                         let (pack_name, rest) = relative.split_once('/').unwrap_or((relative, ""));
                         return Ok(DawLayout::from_catalog(pack_name, rest, &file.name));
                     }
@@ -299,7 +299,7 @@ impl Sources {
             let bytes=manifest.bytes;
             ensure!(manifest.compressed==bytes,"Invalid stored ZIP member size");
             let entry = manifest.clone();
-            let start=tokio::task::spawn_blocking(move||samplevault_library::archive::data_start(&mut source,&entry,size)).await??;
+            let start=tokio::task::spawn_blocking(move||r9_cloud_library::archive::data_start(&mut source,&entry,size)).await??;
             return Ok(StreamLocation{file:location.file,size:bytes,offset:start,local:None,codec_hint,archive:s.config.vps_auth.as_ref().map(|_| manifest)});
         }
         ensure!(manifest.method==8,"Unsupported ZIP compression");
@@ -326,7 +326,7 @@ impl Sources {
                 for (_,path,len) in files {if total+bytes<=4*1024*1024*1024{break;}let f=fs::OpenOptions::new().read(true).write(true).open(&path)?;if fs2::FileExt::try_lock_exclusive(&f).is_ok(){fs::remove_file(&path)?;total-=len;}}
                 ensure!(total+bytes<=4*1024*1024*1024,"Archive temporary quota occupied by active streams");
                 library.ensure_space(&root,bytes)?;
-                let start=samplevault_library::archive::data_start(&mut source,&manifest,size)?;source.seek(SeekFrom::Start(start))?;
+                let start=r9_cloud_library::archive::data_start(&mut source,&manifest,size)?;source.seek(SeekFrom::Start(start))?;
                 let mut decoder=flate2::read::DeflateDecoder::new(source.take(manifest.compressed));
                 let part=output.with_extension(format!("{}.part",uuid::Uuid::new_v4()));let _cleanup=Cleanup(part.clone());
                 let mut options=fs::OpenOptions::new();options.create_new(true).write(true);
@@ -509,7 +509,7 @@ impl Sources {
                     if entry.file_type()?.is_file()
                         && name
                             .strip_suffix(".part")
-                            .is_some_and(samplevault_library::cloud::valid_sha)
+                            .is_some_and(r9_cloud_library::cloud::valid_sha)
                     {
                         fs::remove_file(entry.path())?;
                     }
@@ -646,7 +646,7 @@ impl Sources {
                 .try_get::<String, _>("sha256")?;
             let candidate = target.clone();
             let actual = tokio::task::spawn_blocking(move || hash_file(&candidate)).await??;
-            if samplevault_library::cloud::valid_sha(&expected) && actual == expected {
+            if r9_cloud_library::cloud::valid_sha(&expected) && actual == expected {
                 fs::File::open(&target)?.set_modified(SystemTime::now())?;
                 return Ok(target);
             }
@@ -669,7 +669,7 @@ impl Sources {
                 let cleanup = Cleanup(output.clone());
                 if let Some(manifest) = manifest {
                     let mut source = source;
-                    let start = samplevault_library::archive::data_start(
+                    let start = r9_cloud_library::archive::data_start(
                         &mut source,
                         &manifest,
                         archive_size,
@@ -712,7 +712,7 @@ impl Sources {
                     return Ok(());
                 }
                 let mut archive = zip::ZipArchive::new(source)?;
-                let indices = samplevault_library::archive::safe_audio_indices(
+                let indices = r9_cloud_library::archive::safe_audio_indices(
                     &mut archive,
                     1024 * 1024 * 1024,
                 )?;
@@ -809,8 +809,8 @@ impl Sources {
             .and_then(|r| r.try_get::<String, _>("payload").ok())
             .and_then(|v| serde_json::from_str::<Value>(&v).ok())
             .unwrap_or(serde_json::to_value(&sample)?);
-        sample.bpm = samplevault_library::library::bpm_from_name(&sample.filename).or(analysis.bpm);
-        sample.key = samplevault_library::library::key_from_name(&sample.filename).or_else(|| {
+        sample.bpm = r9_cloud_library::library::bpm_from_name(&sample.filename).or(analysis.bpm);
+        sample.key = r9_cloud_library::library::key_from_name(&sample.filename).or_else(|| {
             if matches!(sample.instrument.as_str(), "Drums" | "Percussion" | "FX") {
                 None
             } else {
@@ -881,7 +881,7 @@ impl Sources {
             return Ok(dest);
         }
         if crate::media_worker::restore(s,id,&dest).await? {return Ok(dest);}
-        if std::env::var("MEDIA_WORKER_MODE").as_deref()==Ok("external") && std::env::var("SAMPLEVAULT_MEDIA_WORKER").as_deref()!=Ok("1") {
+        if std::env::var("MEDIA_WORKER_MODE").as_deref()==Ok("external") && r9_cloud_library::env::var("MEDIA_WORKER").as_deref()!=Ok("1") {
             crate::catalog_audio::prioritize(s,id).await?;
             for _ in 0..80 {tokio::time::sleep(Duration::from_millis(150)).await;if dest.is_file(){return Ok(dest);}}
             return Err(PreviewPending.into());
@@ -916,7 +916,7 @@ impl Sources {
                     tokio::task::spawn_blocking(move || -> Result<Box<dyn MediaSource>> {
                         let mut source = source;
                         let start =
-                            samplevault_library::archive::data_start(&mut source, &manifest, size)?;
+                            r9_cloud_library::archive::data_start(&mut source, &manifest, size)?;
                         source.seek(SeekFrom::Start(start))?;
                         match manifest.method {
                             0 => Ok(Box::new(ReadOnlySource::new(
@@ -952,7 +952,7 @@ impl Sources {
                 } else {
                     tokio::task::spawn_blocking(move || -> Result<Box<dyn MediaSource>> {
                         let mut archive = zip::ZipArchive::new(source)?;
-                        let indices = samplevault_library::archive::safe_audio_indices(
+                        let indices = r9_cloud_library::archive::safe_audio_indices(
                             &mut archive,
                             1024 * 1024 * 1024,
                         )?;
@@ -1064,7 +1064,7 @@ impl Sources {
     pub(crate) async fn index_zip(
         &self,
         s: &AppState,
-        root: &samplevault_library::cloud::WatchRoot,
+        root: &r9_cloud_library::cloud::WatchRoot,
         file: &DriveFile,
     ) -> Result<u64> {
         let root_id = root.id.clone();
@@ -1078,7 +1078,7 @@ impl Sources {
         let source = RemoteAudio::archive(s, file)?.for_index(s, file);
         let size = file.size.parse::<u64>()?;
         let entries = tokio::task::spawn_blocking(move || {
-            samplevault_library::archive::directory(source, size, 200 * 1024 * 1024 * 1024)
+            r9_cloud_library::archive::directory(source, size, 200 * 1024 * 1024 * 1024)
         })
         .await??;
         crate::catalog_extras::discover_zip(s,root,file,&entries).await?;
@@ -1090,7 +1090,7 @@ impl Sources {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let layout = samplevault_library::pack_layout::Layout::detect(
+        let layout = r9_cloud_library::pack_layout::Layout::detect(
             &title,
             entries.iter().map(|e| e.path.as_str()),
         );
@@ -1099,7 +1099,7 @@ impl Sources {
             &title,
             entries.first().map(|e| e.path.as_str()).unwrap_or(""),
         );
-        let title_series = Some(samplevault_library::pack_layout::Layout::canonical(
+        let title_series = Some(r9_cloud_library::pack_layout::Layout::canonical(
             &logical_title,
         ));
         let series_identity = title_series
@@ -1197,7 +1197,7 @@ impl Sources {
                     folder_path: String::new(),
                     cover_asset_id: None,
                     category_ids: vec![],
-                    instrument: samplevault_library::library::infer_instrument(&normalized).into(),
+                    instrument: r9_cloud_library::library::infer_instrument(&normalized).into(),
                     genre: "Uncategorized".into(),
                     kind: "Loop".into(),
                     bpm: None,
@@ -1216,7 +1216,7 @@ impl Sources {
                     source: "cloud".into(),
                     local_available: false,
                     ready: false,
-                    color: samplevault_library::library::color_for(&id),
+                    color: r9_cloud_library::library::color_for(&id),
                     cloud_state: "online".into(),
                     analysis_state: "pending".into(),
                     created_at: chrono::Utc::now().timestamp_millis(),

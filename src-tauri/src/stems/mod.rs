@@ -6,7 +6,7 @@ pub(crate) mod player;
 
 use crate::{err, Response, State};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     audio::{decode_long, waveform, write_wav},
     stems::{planned_segments, separate, Options, Stage},
     stems_torch::TorchModel,
@@ -149,7 +149,7 @@ fn emit(app: &tauri::AppHandle, payload: Value) {
 const THUMB_BINS: usize = 64;
 
 /// Small per-stem peak lines for history cards.
-fn thumbs_of<'a>(stems: impl Iterator<Item = (&'a str, &'a samplevault_library::audio::Audio)>) -> Value {
+fn thumbs_of<'a>(stems: impl Iterator<Item = (&'a str, &'a r9_cloud_library::audio::Audio)>) -> Value {
     let mut map = serde_json::Map::new();
     for (name, audio) in stems {
         map.insert(name.to_string(), json!(waveform(audio, THUMB_BINS)));
@@ -387,7 +387,7 @@ fn history_item(path: &Path) -> Option<HistoryItem> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| json!({}));
     if !meta["thumbs"].is_object() {
-        let decoded: Vec<(String, samplevault_library::audio::Audio)> = names
+        let decoded: Vec<(String, r9_cloud_library::audio::Audio)> = names
             .iter()
             .filter_map(|n| decode_long(&path.join(format!("{n}.wav"))).ok().map(|a| (n.clone(), a)))
             .collect();
@@ -601,7 +601,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let split = dir.path().join("Old song");
         std::fs::create_dir(&split).unwrap();
-        let audio = samplevault_library::audio::Audio {
+        let audio = r9_cloud_library::audio::Audio {
             samples: (0..4410).flat_map(|i| {
                 let v = (i as f32 * 0.05).sin() * 0.5;
                 [v, v]

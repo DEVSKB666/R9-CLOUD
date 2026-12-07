@@ -2,7 +2,7 @@
 use crate::{playback::recover_output, playback_issue::PlaybackIssue, State};
 use anyhow::{ensure, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use samplevault_library::stream_decode::PacketDecoder;
+use r9_cloud_library::stream_decode::PacketDecoder;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
     Arc, Mutex, OnceLock,
@@ -213,7 +213,7 @@ impl StreamingPlayer {
         let engine = self.engine.clone();
         let worker = session.clone();
         let spawned = std::thread::Builder::new()
-            .name("samplevault-stream-producer".into())
+            .name("r9-stream-producer".into())
             .spawn(move || {
                 let result = produce(worker.clone(), volume, engine, runtime, offset);
                 if let Err(e) = result {
@@ -292,13 +292,13 @@ impl StreamingPlayer {
             .then(|| s.seek_micros.load(Relaxed) as f64 / 1000.);
         #[cfg(dev)]
         if let Some(ms) = first_audio_ms {
-            if !s.first_reported.swap(true, Relaxed) && std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+            if !s.first_reported.swap(true, Relaxed) && r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
                 eprintln!("listen firstAudioMs={ms:.1} bufferedSeconds={buffered:.3}");
             }
         }
         #[cfg(dev)]
         if let Some(ms) = seek_audio_ms {
-            if s.seek_reported.swap(generation, Relaxed) != generation && std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+            if s.seek_reported.swap(generation, Relaxed) != generation && r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
                 eprintln!("listen seekAudioMs={ms:.1} bufferedSeconds={buffered:.3}");
             }
         }
@@ -531,7 +531,7 @@ impl std::io::Seek for SharedSource {
         self.0.lock().unwrap().seek(position)
     }
 }
-impl samplevault_library::audio::MediaSource for SharedSource {
+impl r9_cloud_library::audio::MediaSource for SharedSource {
     fn is_seekable(&self) -> bool { true }
     fn byte_len(&self) -> Option<u64> { self.0.lock().unwrap().byte_len() }
 }
@@ -551,7 +551,7 @@ impl Drop for Engine {
 impl Engine {
     fn open(volume: Arc<AtomicU32>) -> Result<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new().name("samplevault-stream-output".into()).spawn(move || {
+        std::thread::Builder::new().name("r9-stream-output".into()).spawn(move || {
             let initialized = (|| -> Result<_> {
                 let device = cpal::default_host().default_output_device()
                     .ok_or_else(|| anyhow::anyhow!("No audio output device"))?;
@@ -724,12 +724,12 @@ mod tests {
     #[test]
     #[ignore = "requires an active Dev session, selected published IDs and a real output device"]
     fn live_playback_batch_reports_start_and_seek_deadlines() {
-        use samplevault_library::{Library, LibraryConfig};
+        use r9_cloud_library::{Library, LibraryConfig};
         use std::{path::PathBuf, time::{Duration, Instant}};
-        let selected = std::fs::read_to_string(std::env::var("SAMPLEVAULT_LISTEN_TEST_BATCH").unwrap()).unwrap();
+        let selected = std::fs::read_to_string(r9_cloud_library::env::var("LISTEN_TEST_BATCH").unwrap()).unwrap();
         let library = Library::open(LibraryConfig {
-            data_dir: PathBuf::from(std::env::var("SAMPLEVAULT_LISTEN_TEST_DATA").unwrap()),
-            music_dir: PathBuf::from(std::env::var("SAMPLEVAULT_LISTEN_TEST_MUSIC").unwrap()),
+            data_dir: PathBuf::from(r9_cloud_library::env::var("LISTEN_TEST_DATA").unwrap()),
+            music_dir: PathBuf::from(r9_cloud_library::env::var("LISTEN_TEST_MUSIC").unwrap()),
             min_free_bytes: 0,
         }).unwrap();
         let state = State { library, player: crate::playback::Player::new(), http: crate::remote::client(),
@@ -773,16 +773,16 @@ mod tests {
     #[test]
     #[ignore = "requires signed-in active account, live media service and audio output; explicit opt-in"]
     fn live_original_stream_plays_past_twelve_seconds_and_seeks_without_audio_files() {
-        use samplevault_library::{Library, LibraryConfig};
+        use r9_cloud_library::{Library, LibraryConfig};
         use std::{
             path::PathBuf,
             time::{Duration, Instant},
         };
         let data = PathBuf::from(
-            std::env::var("SAMPLEVAULT_LISTEN_TEST_DATA")
+            r9_cloud_library::env::var("LISTEN_TEST_DATA")
                 .expect("explicit data directory required"),
         );
-        let id = std::env::var("SAMPLEVAULT_LISTEN_TEST_ID").expect("explicit sample ID required");
+        let id = r9_cloud_library::env::var("LISTEN_TEST_ID").expect("explicit sample ID required");
         fn audio_files(root: &std::path::Path) -> Vec<(PathBuf, u64)> {
             let mut files = vec![];
             if let Ok(entries) = std::fs::read_dir(root) {
@@ -808,7 +808,7 @@ mod tests {
         let library = Library::open(LibraryConfig {
             data_dir: data.clone(),
             music_dir: PathBuf::from(
-                std::env::var("SAMPLEVAULT_LISTEN_TEST_MUSIC")
+                r9_cloud_library::env::var("LISTEN_TEST_MUSIC")
                     .expect("explicit music directory required"),
             ),
             min_free_bytes: 0,
@@ -826,13 +826,13 @@ mod tests {
             catalog_gate: Default::default(),
             drag: Default::default(),
         };
-        if std::env::var_os("SAMPLEVAULT_PRIME_LISTEN").is_some() {
+        if r9_cloud_library::env::var_os("PRIME_LISTEN").is_some() {
             producer_runtime().block_on(crate::listen_source::warm_connection(state.http.clone()));
         }
         let player = StreamingPlayer::default();
         player.control("volume", Some(0.)).unwrap();
         player.start(state.clone(), id.clone(), 0.).unwrap();
-        let required = std::env::var("SAMPLEVAULT_LISTEN_TEST_SECONDS")
+        let required = r9_cloud_library::env::var("LISTEN_TEST_SECONDS")
             .ok()
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(13.);

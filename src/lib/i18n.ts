@@ -52,6 +52,6 @@ export function applyPreferences(settings: Settings) {
     String(settings.textScale / 100),
   );
   window.dispatchEvent(
-    new CustomEvent("samplevault-preferences", { detail: settings }),
+    new CustomEvent("r9-preferences", { detail: settings }),
   );
 }

@@ -1,6 +1,6 @@
 use crate::playback_issue::PlaybackIssue;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use samplevault_library::audio::Audio;
+use r9_cloud_library::audio::Audio;
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -103,7 +103,7 @@ impl LocalOutput {
         let health = Arc::new(OutputHealth::default());
         let worker = health.clone();
         std::thread::Builder::new()
-            .name("samplevault-audio".into())
+            .name("r9-audio".into())
             .spawn(move || {
                 let opened = (|| -> anyhow::Result<cpal::Stream> {
                     let device = cpal::default_host()
@@ -504,11 +504,11 @@ mod tests {
 
     /// End-to-end on this machine: real CDN preview, deliberately slowed download,
     /// real output device. Run with
-    /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p samplevault progressive_preview -- --ignored --nocapture`
+    /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p r9-cloud progressive_preview -- --ignored --nocapture`
     #[test]
     #[ignore = "requires the real output device and network (set R9_PREVIEW_URL)"]
     fn progressive_preview_plays_before_download_and_through_to_the_end() {
-        use samplevault_library::progressive::{decode_progressive, Growing, Progress};
+        use r9_cloud_library::progressive::{decode_progressive, Growing, Progress};
         let url = std::env::var("R9_PREVIEW_URL").expect("R9_PREVIEW_URL");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let bytes = rt.block_on(async { crate::remote::client().get(&url).send().await.unwrap().bytes().await.unwrap() });

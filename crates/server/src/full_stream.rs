@@ -75,7 +75,7 @@ pub async fn internal_metrics(
     headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let cap = headers
-        .get("x-samplevault-internal")
+        .get("x-r9-internal")
         .and_then(|h| h.to_str().ok())
         .filter(|v| v.len() < 4096)
         .ok_or_else(ApiError::forbidden)?;
@@ -89,7 +89,7 @@ pub async fn internal_metrics(
         return Err(ApiError::forbidden());
     }
     let mut value = metrics(&s).await;
-    if headers.get("x-samplevault-cache-status").is_some_and(|v| v == "1") && crate::pilot_media_cache::config(&s).is_some() {
+    if headers.get("x-r9-cache-status").is_some_and(|v| v == "1") && crate::pilot_media_cache::config(&s).is_some() {
         value["cache"] = crate::pilot_media_cache::status(&s).await?;
     }
     Ok(Json(value))
@@ -107,8 +107,8 @@ pub async fn admin_status(State(s): State<AppState>, _: crate::rbac::Staff<crate
                 let r = s
                     .http
                     .get(format!("{base}/internal/metrics"))
-                    .header("x-samplevault-internal", cap)
-                    .header("x-samplevault-cache-status", "1")
+                    .header("x-r9-internal", cap)
+                    .header("x-r9-cache-status", "1")
                     .timeout(Duration::from_secs(2))
                     .send()
                     .await?
@@ -293,7 +293,7 @@ pub async fn preview_lookup(
         return Err(ApiError::bad("At most 200 sounds per lookup"));
     }
     if input.ids.iter().any(|id| id.len() > 64
-        || !(uuid::Uuid::parse_str(id).is_ok() || samplevault_library::cloud::valid_sha(id)))
+        || !(uuid::Uuid::parse_str(id).is_ok() || r9_cloud_library::cloud::valid_sha(id)))
     {
         return Err(ApiError::bad("Invalid sample ID"));
     }
@@ -307,7 +307,7 @@ pub async fn preview_lookup(
 }
 
 pub(crate) fn v3() -> bool {
-    std::env::var("SAMPLEVAULT_PLAYBACK_V3").as_deref() == Ok("1")
+    r9_cloud_library::env::var("PLAYBACK_V3").as_deref() == Ok("1")
 }
 
 async fn start(State(s): State<AppState>, Listener(user): Listener, Json(input): Json<Input>) -> ApiResult<Response> {
@@ -323,7 +323,9 @@ async fn start(State(s): State<AppState>, Listener(user): Listener, Json(input):
         "timing":{"accessMs":access_ms,"sourceMs":source_ms}});
     let headers = HeaderMap::from_iter([(header::RANGE, format!("bytes=0-{end}").parse().map_err(anyhow::Error::from)?)]);
     let mut response = serve_range(s, grant.sample.clone(), grant, Method::GET, headers, false).await?;
-    response.headers_mut().insert("x-samplevault-playback", metadata.to_string().parse().map_err(anyhow::Error::from)?);
+    let playback: axum::http::HeaderValue = metadata.to_string().parse().map_err(anyhow::Error::from)?;
+    response.headers_mut().insert("x-r9-playback", playback.clone());
+    response.headers_mut().insert("x-samplevault-playback", playback);
     Ok(response)
 }
 
@@ -334,7 +336,7 @@ async fn authorize_playback(s: &AppState, user: Claims, input: Input) -> ApiResu
     }
     if input.sample_id.len() > 64
         || !(uuid::Uuid::parse_str(&input.sample_id).is_ok()
-            || samplevault_library::cloud::valid_sha(&input.sample_id))
+            || r9_cloud_library::cloud::valid_sha(&input.sample_id))
     {
         return Err(ApiError::bad("Invalid sample ID"));
     }
@@ -438,7 +440,7 @@ pub(crate) async fn download_manifest(
 
 fn drive_sha(source: &crate::source_delivery::StreamLocation) -> Option<String> {
     let sha = &source.file.sha256_checksum;
-    (source.archive.is_none() && source.offset == 0 && samplevault_library::cloud::valid_sha(sha))
+    (source.archive.is_none() && source.offset == 0 && r9_cloud_library::cloud::valid_sha(sha))
         .then(|| sha.to_ascii_lowercase())
 }
 
@@ -1050,7 +1052,7 @@ mod tests {
         proof.checked_at = now + 2;
         assert!(!proof.fresh());
         proof.checked_at = now;
-        proof.source.local = Some(std::path::PathBuf::from("/missing-samplevault-test-member"));
+        proof.source.local = Some(std::path::PathBuf::from("/missing-r9-test-member"));
         assert!(!proof.fresh());
     }
     #[test]

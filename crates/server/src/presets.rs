@@ -14,7 +14,7 @@ use axum::{
     Json,
 };
 use hmac::{Hmac, Mac};
-use samplevault_library::{
+use r9_cloud_library::{
     cloud::{content_version, DriveFile, WatchRoot},
     library::hash_file,
     preset::{self, Inspection, MAX_PRESET_BYTES},

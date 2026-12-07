@@ -34,7 +34,7 @@ fn local(state: &State, id: &str, verify: bool) -> Result<PathBuf> {
     );
     if verify {
         ensure!(
-            samplevault_library::library::hash_file(&path)? == row.1,
+            r9_cloud_library::library::hash_file(&path)? == row.1,
             "Preset integrity check failed"
         );
     }
@@ -250,7 +250,7 @@ async fn receive(app: &tauri::AppHandle, state: &State, id: &str) -> Result<Path
         "Preset manifest identity mismatch"
     );
     save(state, &[product.clone()])?;
-    let incoming = samplevault_library::cloud::incoming(&state.library)?;
+    let incoming = r9_cloud_library::cloud::incoming(&state.library)?;
     let partial = incoming.join(format!("preset-{hash}.part"));
     drive::transfer(
         state,
@@ -291,10 +291,10 @@ async fn receive(app: &tauri::AppHandle, state: &State, id: &str) -> Result<Path
     ensure!(!path.is_symlink(), "Unsafe preset vault path");
     state.library.ensure_space(&dir, size)?;
     if !path.exists() {
-        samplevault_library::library::atomic_copy_to(&partial, &path)?;
+        r9_cloud_library::library::atomic_copy_to(&partial, &path)?;
     }
     ensure!(
-        samplevault_library::library::hash_file(&path)? == hash,
+        r9_cloud_library::library::hash_file(&path)? == hash,
         "Stored preset failed verification"
     );
     state.library.connect()?.execute(
@@ -391,7 +391,7 @@ pub async fn export_preset(
         .map_err(err)?;
     let Some(target) = rfd::AsyncFileDialog::new()
         .set_title("Export FL Studio preset")
-        .set_file_name(samplevault_library::library::safe_filename(&name))
+        .set_file_name(r9_cloud_library::library::safe_filename(&name))
         .save_file()
         .await
     else {
@@ -573,7 +573,7 @@ mod tests {
 
     fn state(root: &std::path::Path) -> State {
         State {
-            library: samplevault_library::Library::open(samplevault_library::LibraryConfig {
+            library: r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
                 data_dir: root.join("data"),
                 music_dir: root.join("music"),
                 min_free_bytes: 0,

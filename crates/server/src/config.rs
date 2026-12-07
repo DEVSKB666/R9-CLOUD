@@ -6,7 +6,7 @@ pub struct Config {
     pub full_stream_enabled: bool,
     pub owner_pilot: bool,
     /// Pilot deployments allow only the Owner to sign in unless
-    /// `SAMPLEVAULT_PUBLIC_SIGNIN=1` opens sign-up (new accounts start pending).
+    /// `R9_PUBLIC_SIGNIN=1` (or the older `SAMPLEVAULT_PUBLIC_SIGNIN`) opens sign-up (new accounts start pending).
     pub owner_only: bool,
     pub pilot_owner_email: String,
     pub media_public_url: String,
@@ -114,16 +114,16 @@ impl Config {
                 }),
                 "VPS mode requires its own PostgreSQL database"
             );
-            let loopback_callback = get("SAMPLEVAULT_PILOT_LOOPBACK_OAUTH") == "1";
-            ensure!(!loopback_callback || get("SAMPLEVAULT_OWNER_PILOT") == "1",
+            let loopback_callback = r9_cloud_library::env::get("PILOT_LOOPBACK_OAUTH") == "1";
+            ensure!(!loopback_callback || r9_cloud_library::env::get("OWNER_PILOT") == "1",
                 "Loopback OAuth is restricted to the Owner pilot");
             Some(VpsAuth { client_id, client_secret, signing_key, loopback_callback })
         } else {
             ensure!(get("AUTH_PROVIDER").is_empty(), "Invalid AUTH_PROVIDER");
             None
         };
-        let owner_pilot = get("SAMPLEVAULT_OWNER_PILOT") == "1";
-        let pilot_owner_email = get("SAMPLEVAULT_PILOT_OWNER_EMAIL").to_lowercase();
+        let owner_pilot = r9_cloud_library::env::get("OWNER_PILOT") == "1";
+        let pilot_owner_email = r9_cloud_library::env::get("PILOT_OWNER_EMAIL").to_lowercase();
         if owner_pilot {
             ensure!(vps_auth.is_some(), "Owner pilot requires VPS Google sign-in");
             ensure!(
@@ -154,7 +154,7 @@ impl Config {
             admin_web_callback_url,
             full_stream_enabled: get("FULL_STREAM_ENABLED")=="true",
             owner_pilot,
-            owner_only: owner_pilot && get("SAMPLEVAULT_PUBLIC_SIGNIN") != "1",
+            owner_only: owner_pilot && r9_cloud_library::env::get("PUBLIC_SIGNIN") != "1",
             pilot_owner_email,
             media_public_url: env::var("MEDIA_PUBLIC_URL").unwrap_or_else(|_|"https://cloud.r9clubradio.com".into()),
             supabase_public_key: get("SUPABASE_PUBLIC_KEY"),

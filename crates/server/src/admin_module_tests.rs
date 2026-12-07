@@ -301,7 +301,7 @@ async fn overview_and_storage_report_real_counts() {
 fn committed_postgres_schema_matches_the_generator() {
     let committed = include_str!("../../../deploy/admin-postgres.sql");
     let generated = crate::admin_postgres_sql();
-    assert_eq!(committed, generated, "Regenerate with: cargo run -p samplevault-server -- --admin-postgres-sql > deploy/admin-postgres.sql");
+    assert_eq!(committed, generated, "Regenerate with: cargo run -p r9-cloud-server -- --admin-postgres-sql > deploy/admin-postgres.sql");
     // Additive only: nothing that drops or rewrites existing data. (DROP TRIGGER IF EXISTS
     // only replaces the audit triggers this schema itself owns.)
     let upper = generated.to_uppercase();

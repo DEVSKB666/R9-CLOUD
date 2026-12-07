@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use samplevault_library::cloud::{content_version, DriveFile, WatchRoot};
+use r9_cloud_library::cloud::{content_version, DriveFile, WatchRoot};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -19,7 +19,7 @@ use std::{
 };
 const CHUNK: usize = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 200 * 1024 * 1024 * 1024;
-use samplevault_library::archive::ArchiveEntry as Entry;
+use r9_cloud_library::archive::ArchiveEntry as Entry;
 pub async fn migrate(s: &AppState) -> Result<()> {
     sqlx::raw_sql(include_str!("../migrations/004_drive_jobs.sql"))
         .execute(&s.db)
@@ -83,7 +83,7 @@ pub async fn origin(s: &AppState, id: &str) -> Result<Option<Value>> {
         .catalog
         .library
         .get_value(&format!("zip-layout-v4:{root}:{zip}:{version}"))?
-        .and_then(|v| serde_json::from_str::<samplevault_library::pack_layout::Layout>(&v).ok());
+        .and_then(|v| serde_json::from_str::<r9_cloud_library::pack_layout::Layout>(&v).ok());
     let normalized_path = parsed.as_ref().map(|l| l.normalized_path(&path).to_owned());
     let group = parsed.and_then(|l| l.group(&path).cloned());
     Ok(Some(
@@ -146,11 +146,11 @@ pub async fn action(
     Ok(Json(json!({"ok":true,"state":state})))
 }
 #[cfg(test)]
-use samplevault_library::archive::central_bounds;
+use r9_cloud_library::archive::central_bounds;
 #[cfg(test)]
 fn safe_path(path: &str) -> bool {
-    samplevault_library::archive::safe_member_path(path)
-        && !samplevault_library::archive::ignored_member(path)
+    r9_cloud_library::archive::safe_member_path(path)
+        && !r9_cloud_library::archive::ignored_member(path)
 }
 pub(crate) fn pack_node_id(root: &str, zip: &str, folder: &str) -> String {
     hex::encode(Sha256::digest(if folder.is_empty() {
@@ -163,7 +163,7 @@ fn layout(
     s: &AppState,
     root: &WatchRoot,
     zip: &DriveFile,
-) -> Result<samplevault_library::pack_layout::Layout> {
+) -> Result<r9_cloud_library::pack_layout::Layout> {
     let key = format!(
         "zip-layout-v4:{}:{}:{}",
         root.id,
@@ -178,7 +178,7 @@ fn layout(
         .unwrap_or_else(|| Ok(Default::default()))
 }
 fn manifest<R: Read + Seek>(reader: R, size: u64) -> Result<Vec<Entry>> {
-    samplevault_library::archive::directory(reader, size, MAX_EXPANDED)
+    r9_cloud_library::archive::directory(reader, size, MAX_EXPANDED)
 }
 async fn active(s: &AppState, job: &str, root: &WatchRoot) -> Result<()> {
     let state: String = sqlx::query("SELECT state FROM drive_archive_jobs WHERE id=$1")
@@ -238,7 +238,7 @@ pub(crate) async fn folder(s: &AppState, key: &str, parent: &str, name: &str) ->
         .send()
         .await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        let mut value = json!({"id":id,"name":name,"mimeType":"application/vnd.google-apps.folder","appProperties":{"samplevault":"extract","logical":key}});
+        let mut value = json!({"id":id,"name":name,"mimeType":"application/vnd.google-apps.folder","appProperties":{"r9cloud":"extract","logical":key}});
         if !parent.is_empty() {
             value["parents"] = json!([parent]);
         }
@@ -274,11 +274,16 @@ pub(crate) async fn folder(s: &AppState, key: &str, parent: &str, name: &str) ->
     }
     Ok(id)
 }
+/// What made a Drive file: "extract" or "sampledrive". Files made before the
+/// R9 CLOUD rename carry the mark under the old key.
+pub(crate) fn app_mark(v: &Value) -> Option<&str> {
+    v["appProperties"]["r9cloud"].as_str().or_else(|| v["appProperties"]["samplevault"].as_str())
+}
 fn validate_folder(v: &Value, parent: &str, key: &str) -> Result<()> {
     ensure!(
         v["mimeType"] == "application/vnd.google-apps.folder"
             && v["trashed"] != true
-            && v["appProperties"]["samplevault"] == "extract"
+            && app_mark(v) == Some("extract")
             && v["appProperties"]["logical"].as_str() == Some(key),
         "Extraction folder is not app-owned"
     );
@@ -313,7 +318,7 @@ async fn output_parent(
         .map(|r| r.get::<String, _>("path"))
         .collect::<Vec<_>>();
     let layout =
-        samplevault_library::pack_layout::Layout::detect(&name, paths.iter().map(String::as_str));
+        r9_cloud_library::pack_layout::Layout::detect(&name, paths.iter().map(String::as_str));
     let title = layout.pack_title(&name, &entry.path);
     let (_, parent, _) =
         crate::pack_registry::destination(s, &title, layout.normalized_path(&entry.path)).await?;
@@ -427,7 +432,7 @@ async fn upload_entry(
         } else {
             format!("{api}/upload")
         };
-        let response=s.http.post(format!("{base}/files")).query(&[("uploadType","resumable"),("fields",crate::sources::FIELDS)]).header("X-Upload-Content-Type","application/octet-stream").header("X-Upload-Content-Length",entry.bytes).bearer_auth(s.sources.token(s).await?).json(&json!({"id":id,"name":entry.path.rsplit('/').next().unwrap_or("asset"),"parents":[parent],"appProperties":{"samplevault":"extract","job":job,"entry":entry.index.to_string()}})).send().await?.error_for_status()?;
+        let response=s.http.post(format!("{base}/files")).query(&[("uploadType","resumable"),("fields",crate::sources::FIELDS)]).header("X-Upload-Content-Type","application/octet-stream").header("X-Upload-Content-Length",entry.bytes).bearer_auth(s.sources.token(s).await?).json(&json!({"id":id,"name":entry.path.rsplit('/').next().unwrap_or("asset"),"parents":[parent],"appProperties":{"r9cloud":"extract","job":job,"entry":entry.index.to_string()}})).send().await?.error_for_status()?;
         session = response
             .headers()
             .get("location")
@@ -445,8 +450,8 @@ async fn upload_entry(
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     tokio::task::spawn_blocking(move || {
         let result = (|| -> Result<String> {
-            let size = samplevault_library::audio::MediaSource::byte_len(&source).unwrap_or(0);
-            let start = samplevault_library::archive::data_start(&mut source, &input, size)?;
+            let size = r9_cloud_library::audio::MediaSource::byte_len(&source).unwrap_or(0);
+            let start = r9_cloud_library::archive::data_start(&mut source, &input, size)?;
             source.seek(SeekFrom::Start(start))?;
             let compressed = source.take(input.compressed);
             let mut decoder: Box<dyn Read> = if input.method == 0 {
@@ -592,7 +597,7 @@ async fn ensure_layout(s: &AppState, root: &WatchRoot, zip: &DriveFile, job: &st
         .unwrap_or_default()
         .to_string_lossy();
     let value =
-        samplevault_library::pack_layout::Layout::detect(&title, paths.iter().map(String::as_str));
+        r9_cloud_library::pack_layout::Layout::detect(&title, paths.iter().map(String::as_str));
     s.sources.catalog.library.set_value(
         &format!(
             "zip-layout-v4:{}:{}:{}",
@@ -615,7 +620,7 @@ async fn publish(
 ) -> Result<()> {
     ensure_layout(s, root, zip, _job).await?;
     let detected = layout(s, root, zip)?;
-    let fallback = samplevault_library::pack_layout::PackFolder {
+    let fallback = r9_cloud_library::pack_layout::PackFolder {
         folder: String::new(),
         name: std::path::Path::new(&zip.name)
             .file_stem()
@@ -671,7 +676,7 @@ async fn publish(
     }
     file.parents = vec![parent];
     let fresh = s.sources.catalog.upsert(root, &file, generation)?;
-    if samplevault_library::audio::validate_audio_extension(std::path::Path::new(&file.name))
+    if r9_cloud_library::audio::validate_audio_extension(std::path::Path::new(&file.name))
         .is_ok()
     {
         s.sources.publish_file(s, root, &file, fresh).await?;
@@ -748,7 +753,7 @@ pub(crate) async fn run(s: &AppState, job: &str) -> Result<()> {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
-        let layout = samplevault_library::pack_layout::Layout::detect(
+        let layout = r9_cloud_library::pack_layout::Layout::detect(
             &title,
             entries.iter().map(|e| e.path.as_str()),
         );
@@ -856,7 +861,7 @@ mod tests {
         assert_eq!(entries.len(), 4);
         assert_eq!(entries[0].path, "Pack/kick.wav");
         assert!(
-            samplevault_library::archive::data_start(
+            r9_cloud_library::archive::data_start(
                 &mut std::io::Cursor::new(&bytes),
                 &entries[0],
                 bytes.len() as u64

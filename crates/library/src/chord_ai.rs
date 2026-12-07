@@ -968,7 +968,7 @@ pub fn parse_label(label: &str) -> (Option<u8>, Option<String>, Option<u8>) {
 mod tests {
     use super::*;
 
-    /// R9_CHORDS_DIR=dist R9_CHORDS_SONG=song.wav cargo test -p samplevault-library --lib chord_ai::tests::real -- --ignored --nocapture
+    /// R9_CHORDS_DIR=dist R9_CHORDS_SONG=song.wav cargo test -p r9-cloud-library --lib chord_ai::tests::real -- --ignored --nocapture
     #[test]
     #[ignore]
     fn real_models_on_a_real_song() {
@@ -996,7 +996,7 @@ mod tests {
         }
     }
 
-    /// R9_CHART=chart.json cargo test -p samplevault-library --lib chord_ai::tests::saved -- --ignored --nocapture
+    /// R9_CHART=chart.json cargo test -p r9-cloud-library --lib chord_ai::tests::saved -- --ignored --nocapture
     #[test]
     #[ignore]
     fn saved_chart_grid_and_key() {
@@ -1008,7 +1008,7 @@ mod tests {
         eprintln!("grid {:?} key {:?}", t.grid, t.key);
     }
 
-    /// R9_CHART=chart.json R9_CHORDS_DIR=model cargo test -p samplevault-library --lib chord_ai::tests::repeats -- --ignored --nocapture
+    /// R9_CHART=chart.json R9_CHORDS_DIR=model cargo test -p r9-cloud-library --lib chord_ai::tests::repeats -- --ignored --nocapture
     #[test]
     #[ignore]
     fn repeats_on_a_saved_chart() {

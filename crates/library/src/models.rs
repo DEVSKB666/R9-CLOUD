@@ -276,7 +276,8 @@ impl Default for Settings {
             autoplay: false,
             keyboard_shortcuts: true,
             show_demo_sounds: true,
-            api_url: option_env!("SAMPLEVAULT_API_URL")
+            api_url: option_env!("R9_API_URL")
+                .or(option_env!("SAMPLEVAULT_API_URL"))
                 .unwrap_or("http://127.0.0.1:8787")
                 .into(),
             supabase_url: String::new(),

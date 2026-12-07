@@ -613,7 +613,7 @@ pub struct Reanalyze {
 /// `POST /v1/admin/library/reanalyze`: requeue preview, waveform and derive work for sounds.
 pub async fn library_reanalyze(State(s): State<AppState>, Staff(actor, ..): Staff<perm::JobsManage>, Json(input): Json<Reanalyze>) -> ApiResult<Json<Value>> {
     reason(&input.reason)?;
-    if input.sample_ids.is_empty() || input.sample_ids.len() > 500 || input.sample_ids.iter().any(|id| !(uuid_ok(id) || samplevault_library::cloud::valid_sha(id))) {
+    if input.sample_ids.is_empty() || input.sample_ids.len() > 500 || input.sample_ids.iter().any(|id| !(uuid_ok(id) || r9_cloud_library::cloud::valid_sha(id))) {
         return Err(ApiError::bad("Choose 1–500 sounds"));
     }
     let mut tx = s.db.begin().await?;
@@ -857,7 +857,7 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
         }
         "packs.featured" => {
             let ids = obj.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
-            if ids.len() > 24 || ids.iter().any(|v| v.as_str().is_none_or(|id| !uuid_ok(id) && !samplevault_library::cloud::valid_sha(id))) {
+            if ids.len() > 24 || ids.iter().any(|v| v.as_str().is_none_or(|id| !uuid_ok(id) && !r9_cloud_library::cloud::valid_sha(id))) {
                 return bad("Feature up to 24 packs");
             }
         }

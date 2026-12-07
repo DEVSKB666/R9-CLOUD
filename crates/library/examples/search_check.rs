@@ -1,5 +1,5 @@
 //! Run library queries the way the app does: `search_check <data_dir> '<SearchQuery JSON>'`.
-use samplevault_library::*;
+use r9_cloud_library::*;
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("data dir"));
     let q: SearchQuery = serde_json::from_str(&std::env::args().nth(2).unwrap_or_else(|| "{}".into())).expect("query json");

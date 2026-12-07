@@ -39,7 +39,7 @@ opt-level = 3
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.samplevault-library]
+[profile.dev.package.r9-cloud-library]
 opt-level = 2
 
 [profile.release]

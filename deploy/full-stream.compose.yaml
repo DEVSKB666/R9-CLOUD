@@ -5,7 +5,7 @@ services:
       FULL_STREAM_ENABLED: ${FULL_STREAM_ENABLED:-false}
       MEDIA_PUBLIC_URL: https://cloud.r9clubradio.com
   media:
-    image: samplevault-server:current
+    image: r9-cloud-server:current
     pull_policy: never
     command: ["--media"]
     env_file: ${SAMPLEVAULT_ENV_FILE:-../.env}

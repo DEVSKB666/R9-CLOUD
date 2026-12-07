@@ -26,7 +26,7 @@ services:
     environment:
       SAMPLEVAULT_IMPORT_WORKER: external
     healthcheck:
-      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8787/health"]
+      test: ["CMD", "r9-cloud-server", "--healthcheck", "http://127.0.0.1:8787/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -43,7 +43,7 @@ services:
     environment:
       SAMPLEVAULT_PLAYBACK_V3: "1"
     healthcheck:
-      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8788/health"]
+      test: ["CMD", "r9-cloud-server", "--healthcheck", "http://127.0.0.1:8788/health"]
       interval: 30s
       timeout: 5s
       retries: 3

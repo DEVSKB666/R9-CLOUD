@@ -5,7 +5,7 @@
 use crate::State;
 use anyhow::{bail, ensure, Context, Result};
 use futures_util::StreamExt;
-use samplevault_library::stems_torch::library_file_name;
+use r9_cloud_library::stems_torch::library_file_name;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -46,7 +46,7 @@ pub(crate) fn download_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("SampleVault/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("R9-CLOUD/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()

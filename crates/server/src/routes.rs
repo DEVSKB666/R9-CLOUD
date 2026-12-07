@@ -113,11 +113,11 @@ pub async fn auth_config(State(s): State<AppState>) -> Json<Value> {
 }
 pub async fn health(State(s): State<AppState>) -> Json<Value> {
     Json(
-        json!({"ok":s.config.auth_ready(),"service":"samplevault","capabilities":["archive-inspector","drive-browser","pack-management"]}),
+        json!({"ok":s.config.auth_ready(),"service":"r9-cloud","capabilities":["archive-inspector","drive-browser","pack-management"]}),
     )
 }
 pub async fn checkout_return() -> Html<&'static str> {
-    Html("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SampleVault checkout</title></head><body style='background:#111215;color:#e9eee9;font:16px system-ui;display:grid;place-items:center;min-height:95vh'><main style='max-width:420px;text-align:center'><h1>Your next idea is waiting.</h1><p style='color:#a4b3a8;line-height:1.8'>Return to SampleVault. Your purchases and credits update once the payment is confirmed.</p><p>You can close this window.</p></main></body></html>")
+    Html("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>R9 CLOUD checkout</title></head><body style='background:#111215;color:#e9eee9;font:16px system-ui;display:grid;place-items:center;min-height:95vh'><main style='max-width:420px;text-align:center'><h1>Your next idea is waiting.</h1><p style='color:#a4b3a8;line-height:1.8'>Return to R9 CLOUD. Your purchases and credits update once the payment is confirmed.</p><p>You can close this window.</p></main></body></html>")
 }
 
 #[derive(Default, Deserialize)]

@@ -1,4 +1,4 @@
-//! Google OIDC for the VPS. Only SampleVault session credentials leave the server.
+//! Google OIDC for the VPS. Only R9 CLOUD session credentials leave the server.
 use crate::{
     config::VpsAuth,
     error::{ApiError, ApiResult},
@@ -541,7 +541,7 @@ pub(crate) async fn issue(
     .ok_or_else(ApiError::forbidden)?;
     let access = jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
-        &json!({"sub":user,"iss":s.config.public_api_url,"aud":"samplevault","exp":now()+ACCESS_TTL,"email":email,"role":"authenticated",
+        &json!({"sub":user,"iss":s.config.public_api_url,"aud":"r9-cloud","exp":now()+ACCESS_TTL,"email":email,"role":"authenticated",
             "amr":if meta.mfa_at.is_some() && meta.client_kind==ADMIN_CLIENT {"mfa"} else {"pwd"}}),
         &EncodingKey::from_secret(&config(s)?.signing_key),
     ).map_err(|_| ApiError::config("Session signing"))?;

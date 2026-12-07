@@ -14,13 +14,13 @@ const ALICE: &str = "00000000-0000-4000-8000-000000000002";
 const BOB: &str = "00000000-0000-4000-8000-000000000003";
 const PACK: &str = "00000000-0000-4000-8000-000000000004";
 const SOUND: &str = "00000000-0000-4000-8000-000000000005";
-/// SQLite by default. With `SAMPLEVAULT_TEST_PG_ADMIN_URL=postgres://<superuser>@host/postgres`
+/// SQLite by default. With `R9_TEST_PG_ADMIN_URL=postgres://<superuser>@host/postgres`
 /// (a throwaway server only) each test gets its own fresh PostgreSQL database instead.
 /// Meant for `admin_tests` and `admin_module_tests`; several older tests in this file use
 /// SQLite-only SQL (printf, SQLite trigger syntax) and the SQLite source catalog, and
 /// only run against SQLite.
 async fn test_database_url(dir: &std::path::Path) -> String {
-    let Ok(admin) = std::env::var("SAMPLEVAULT_TEST_PG_ADMIN_URL") else {
+    let Ok(admin) = r9_cloud_library::env::var("TEST_PG_ADMIN_URL") else {
         return format!("sqlite://{}?mode=rwc", dir.join("test.sqlite").display());
     };
     let name = format!("svtest_{}", uuid::Uuid::new_v4().simple());
@@ -645,12 +645,12 @@ async fn twenty_catalog_subscribers_share_each_database_revision_read() {
     assert_eq!(reads(), 2);
 }
 async fn source_fixture(s: &AppState) -> String {
-    samplevault_library::demo::seed(&s.sources.catalog.library).unwrap();
+    r9_cloud_library::demo::seed(&s.sources.catalog.library).unwrap();
     let sample = s
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples
         .remove(0);
@@ -658,7 +658,7 @@ async fn source_fixture(s: &AppState) -> String {
         .sources
         .catalog
         .library
-        .prepare(&sample.id, &samplevault_library::RenderSpec::default())
+        .prepare(&sample.id, &r9_cloud_library::RenderSpec::default())
         .unwrap();
     sqlx::query("INSERT INTO samples(id,pack_id,name,filename,status,created_at,sha256,bytes) VALUES($1,$2,'Fixture','fixture.wav','published',0,$3,$4)").bind(&sample.id).bind(PACK).bind(&p.sha256).bind(p.bytes as i64).execute(&s.db).await.unwrap();
     sqlx::query("INSERT INTO source_assets(sample_id,root_id,file_id,payload,cache_path) VALUES($1,'root_main','file_fixture','{}',$2)").bind(&sample.id).bind(&p.path).execute(&s.db).await.unwrap();
@@ -880,16 +880,16 @@ async fn renaming_a_pack_updates_every_members_delta_without_moving_originals() 
         .unwrap();
     let root = s.sources.catalog.roots().unwrap().remove(0);
     let lib = &s.sources.catalog.library;
-    samplevault_library::demo::seed(lib).unwrap();
+    r9_cloud_library::demo::seed(lib).unwrap();
     let samples = lib
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples;
     let mut pair = vec![];
     for mut sample in samples.into_iter().take(2) {
         sample.pack = "Pack A".into();
         let p = lib
-            .prepare(&sample.id, &samplevault_library::RenderSpec::default())
+            .prepare(&sample.id, &r9_cloud_library::RenderSpec::default())
             .unwrap();
         std::fs::copy(
             &p.path,
@@ -956,7 +956,7 @@ async fn renaming_a_pack_updates_every_members_delta_without_moving_originals() 
 }
 #[tokio::test]
 async fn metadata_scan_publishes_pending_rows_without_original_jobs() {
-    use samplevault_library::cloud::DriveFile;
+    use r9_cloud_library::cloud::DriveFile;
     let (_dir, s) = setup().await;
     s.sources
         .catalog
@@ -1008,7 +1008,7 @@ struct DriveFixture {
     shortcut_targets:std::collections::HashMap<String,String>,
     fail_list_once:std::collections::HashSet<String>,
     metadata_reads:std::collections::HashMap<String,u64>,
-    files: std::collections::HashMap<String, samplevault_library::cloud::DriveFile>,
+    files: std::collections::HashMap<String, r9_cloud_library::cloud::DriveFile>,
     bytes: std::collections::HashMap<String, Vec<u8>>,
     changes: Vec<Value>,
     downloads: Vec<(String, u64)>,
@@ -1124,8 +1124,8 @@ fn fixture_file(
     name: &str,
     parent: &str,
     folder: bool,
-) -> samplevault_library::cloud::DriveFile {
-    samplevault_library::cloud::DriveFile {
+) -> r9_cloud_library::cloud::DriveFile {
+    r9_cloud_library::cloud::DriveFile {
         id: id.into(),
         name: name.into(),
         parents: if parent.is_empty() {
@@ -1154,9 +1154,9 @@ fn fixture_audio(
 ) {
     use sha2::{Digest, Sha256};
     let path = temp.join(format!("{id}.wav"));
-    samplevault_library::audio::write_wav(
+    r9_cloud_library::audio::write_wav(
         &path,
-        &samplevault_library::demo::synthesize("Drums", 136., seed),
+        &r9_cloud_library::demo::synthesize("Drums", 136., seed),
     )
     .unwrap();
     let bytes = std::fs::read(path).unwrap();
@@ -1296,7 +1296,7 @@ async fn drive_auto_pack_scan_preview_new_version_folder_rename_and_deletion() {
     let original = s.sources.asset(&s, &first).await.unwrap();
     assert!(original.starts_with(s.sources.staging_dir().unwrap()));
     assert_eq!(
-        samplevault_library::library::hash_file(&original).unwrap(),
+        r9_cloud_library::library::hash_file(&original).unwrap(),
         d.lock().unwrap().files["file_kick"].sha256_checksum
     );
     let received = d.lock().unwrap().downloads.len();
@@ -1410,7 +1410,7 @@ async fn google_original_resumes_from_existing_partial_and_preserves_verified_co
         format!(
             "{}:{}",
             file.id,
-            samplevault_library::cloud::content_version(&file)
+            r9_cloud_library::cloud::content_version(&file)
         )
         .as_bytes(),
     ));
@@ -1422,7 +1422,7 @@ async fn google_original_resumes_from_existing_partial_and_preserves_verified_co
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples
         .remove(0)
@@ -1434,7 +1434,7 @@ async fn google_original_resumes_from_existing_partial_and_preserves_verified_co
     );
     assert!(s.sources.catalog.library.resolve_audio(&id).is_err());
     assert_eq!(
-        samplevault_library::library::hash_file(&original).unwrap(),
+        r9_cloud_library::library::hash_file(&original).unwrap(),
         file.sha256_checksum
     );
     assert!(!staging.exists());
@@ -1469,7 +1469,7 @@ async fn corrupted_google_original_is_never_delivered_or_pinned() {
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples
         .remove(0)
@@ -1495,9 +1495,9 @@ async fn corrupted_google_original_is_never_delivered_or_pinned() {
 fn long_fixture_audio(d: &DriveState, temp: &std::path::Path) {
     use sha2::{Digest, Sha256};
     let path = temp.join("long.wav");
-    samplevault_library::audio::write_wav(
+    r9_cloud_library::audio::write_wav(
         &path,
-        &samplevault_library::audio::Audio {
+        &r9_cloud_library::audio::Audio {
             samples: vec![0.1; 16000 * 64],
             sample_rate: 16000,
             channels: 1,
@@ -1526,14 +1526,14 @@ async fn preview_reads_ranges_but_creates_no_original_and_cache_hit_reads_no_mor
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples
         .remove(0)
         .id;
     assert!(d.lock().unwrap().downloads.is_empty());
     let path = s.sources.preview_on_demand(&s, &id).await.unwrap();
-    let decoded = samplevault_library::audio::decode(&path).unwrap();
+    let decoded = r9_cloud_library::audio::decode(&path).unwrap();
     assert_eq!(decoded.sample_rate, 16000);
     assert!(decoded.duration() <= 12.);
     {
@@ -1581,7 +1581,7 @@ async fn ignored_range_is_rejected_without_falling_back_to_a_disk_original() {
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples
         .remove(0)
@@ -1664,7 +1664,7 @@ async fn zip_index_and_preview_do_not_extract_or_pin_the_archive_members() {
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples;
     assert_eq!(samples.len(), 2);
@@ -1744,9 +1744,9 @@ async fn full_drive_archive_names_stay_separate_but_members_share_their_pack() {
         ),
     ] {
         let audio_path = dir.path().join(format!("{id}.wav"));
-        samplevault_library::audio::write_wav(
+        r9_cloud_library::audio::write_wav(
             &audio_path,
-            &samplevault_library::demo::synthesize("Vocals", 120., id.len() as u64),
+            &r9_cloud_library::demo::synthesize("Vocals", 120., id.len() as u64),
         )
         .unwrap();
         let audio = std::fs::read(audio_path).unwrap();
@@ -1834,9 +1834,9 @@ async fn zip_arriving_via_change_feed_after_init_is_indexed_automatically() {
     // Now build a ZIP and push it into the Drive changes feed.
     let wav = {
         let path = dir.path().join("sample.wav");
-        samplevault_library::audio::write_wav(
+        r9_cloud_library::audio::write_wav(
             &path,
-            &samplevault_library::demo::synthesize("Drums", 136., 7),
+            &r9_cloud_library::demo::synthesize("Drums", 136., 7),
         )
         .unwrap();
         std::fs::read(path).unwrap()
@@ -1877,7 +1877,7 @@ async fn zip_arriving_via_change_feed_after_init_is_indexed_automatically() {
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples;
     assert_eq!(
@@ -1919,9 +1919,9 @@ async fn zip_in_unknown_subfolder_schedules_rescan_instead_of_crashing_tick() {
     // Build a ZIP whose parent folder is brand-new (not yet in drive_nodes).
     let wav = {
         let path = dir.path().join("s2.wav");
-        samplevault_library::audio::write_wav(
+        r9_cloud_library::audio::write_wav(
             &path,
-            &samplevault_library::demo::synthesize("Bass", 90., 3),
+            &r9_cloud_library::demo::synthesize("Bass", 90., 3),
         )
         .unwrap();
         std::fs::read(path).unwrap()
@@ -1958,7 +1958,7 @@ async fn zip_in_unknown_subfolder_schedules_rescan_instead_of_crashing_tick() {
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap()
         .samples;
     assert_eq!(
@@ -1971,14 +1971,14 @@ async fn zip_in_unknown_subfolder_schedules_rescan_instead_of_crashing_tick() {
 
 #[tokio::test]
 async fn policy_migration_cancels_background_originals_and_preserves_customer_vault() {
-    use samplevault_library::{Library, LibraryConfig, RenderSpec};
+    use r9_cloud_library::{Library, LibraryConfig, RenderSpec};
     let (dir, s) = setup().await;
     let input = dir.path().join("input");
     std::fs::create_dir(&input).unwrap();
     let file = input.join("kick.wav");
-    samplevault_library::audio::write_wav(
+    r9_cloud_library::audio::write_wav(
         &file,
-        &samplevault_library::demo::synthesize("Drums", 120., 1),
+        &r9_cloud_library::demo::synthesize("Drums", 120., 1),
     )
     .unwrap();
     let backend = &s.sources.catalog.library;
@@ -2008,7 +2008,7 @@ async fn policy_migration_cancels_background_originals_and_preserves_customer_va
         .unwrap()
         .unwrap();
     let pinned = client.prepare(&local.id, &RenderSpec::default()).unwrap();
-    let partial = samplevault_library::cloud::incoming(backend)
+    let partial = r9_cloud_library::cloud::incoming(backend)
         .unwrap()
         .join(format!("{}.part", "a".repeat(64)));
     std::fs::write(&partial, b"obsolete partial").unwrap();
@@ -2022,7 +2022,7 @@ async fn policy_migration_cancels_background_originals_and_preserves_customer_va
     assert!(!partial.exists());
     assert!(client.resolve_audio(&local.id).is_ok());
     assert_eq!(
-        samplevault_library::library::hash_file(std::path::Path::new(&pinned.path)).unwrap(),
+        r9_cloud_library::library::hash_file(std::path::Path::new(&pinned.path)).unwrap(),
         pinned.sha256
     );
     assert_eq!(
@@ -2229,7 +2229,7 @@ async fn metadata_overrides_survive_source_rename_new_version_and_reset_to_lates
         s.sources
             .catalog
             .library
-            .search(&samplevault_library::SearchQuery {
+            .search(&r9_cloud_library::SearchQuery {
                 text: "snare".into(),
                 ..Default::default()
             })
@@ -2514,7 +2514,7 @@ async fn drive_create(
     axum::Json(v): axum::Json<Value>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let file: samplevault_library::cloud::DriveFile = serde_json::from_value(v.clone()).unwrap();
+    let file: r9_cloud_library::cloud::DriveFile = serde_json::from_value(v.clone()).unwrap();
     let mut state = d.lock().unwrap();
     if state.files.contains_key(&file.id) {
         return StatusCode::CONFLICT.into_response();
@@ -2597,7 +2597,7 @@ async fn drive_upload_chunk(
             .unwrap();
     }
     let bytes = state.sessions[&id].1.clone();
-    let mut file: samplevault_library::cloud::DriveFile =
+    let mut file: r9_cloud_library::cloud::DriveFile =
         serde_json::from_value(metadata.clone()).unwrap();
     file.version = "1".into();
     file.size = bytes.len().to_string();
@@ -3032,7 +3032,7 @@ async fn catalog_prepares_waveforms_before_listen_and_deduplicates_preview_reque
         .sources
         .catalog
         .library
-        .search(&samplevault_library::SearchQuery::default())
+        .search(&r9_cloud_library::SearchQuery::default())
         .unwrap();
     let sample = &rows.samples[0];
     assert_eq!(sample.analysis_state, "ready");
@@ -3120,9 +3120,9 @@ async fn one_zip_keeps_same_named_packs_separate_and_original_delivery_uses_sele
     let (dir, mut s) = setup().await;
     let (d, server) = drive_setup(&mut s).await;
     let wave = dir.path().join("source.wav");
-    samplevault_library::audio::write_wav(
+    r9_cloud_library::audio::write_wav(
         &wave,
-        &samplevault_library::demo::synthesize("Drums", 128., 3),
+        &r9_cloud_library::demo::synthesize("Drums", 128., 3),
     )
     .unwrap();
     let audio = std::fs::read(wave).unwrap();
@@ -3173,7 +3173,7 @@ async fn one_zip_keeps_same_named_packs_separate_and_original_delivery_uses_sele
     let before = d.lock().unwrap().ranges.len();
     let preview = s.sources.preview_on_demand(&s, &id).await.unwrap();
     assert!(
-        samplevault_library::audio::decode(&preview)
+        r9_cloud_library::audio::decode(&preview)
             .unwrap()
             .duration()
             > 0.
@@ -3213,7 +3213,7 @@ async fn conflicting_automatic_genre_can_be_reviewed_and_manual_override_survive
 {
     let (_dir, s) = setup().await;
     sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES($1,'sample',$1,$2,0)").bind(SOUND).bind(PACK).execute(&s.db).await.unwrap();
-    let mut base = json!({"id":SOUND,"name":"kick","filename":"kick.wav","packId":PACK,"genre":"Uncategorized","instrument":"Drums","kind":"One-shot","tags":[],"categoryIds":[],"classification":samplevault_library::taxonomy::classify("House/Trap/Drums/kick.wav")});
+    let mut base = json!({"id":SOUND,"name":"kick","filename":"kick.wav","packId":PACK,"genre":"Uncategorized","instrument":"Drums","kind":"One-shot","tags":[],"categoryIds":[],"classification":r9_cloud_library::taxonomy::classify("House/Trap/Drums/kick.wav")});
     crate::metadata::record_base(&s, SOUND, &base)
         .await
         .unwrap();
@@ -3547,9 +3547,9 @@ async fn drive_extraction_of_multi_pack_archive_preserves_separate_paths_and_sta
     let (dir, mut s) = setup().await;
     let (d, server) = drive_setup(&mut s).await;
     let path = dir.path().join("tiny.wav");
-    samplevault_library::audio::write_wav(
+    r9_cloud_library::audio::write_wav(
         &path,
-        &samplevault_library::audio::Audio {
+        &r9_cloud_library::audio::Audio {
             samples: vec![0.1; 1600],
             sample_rate: 16000,
             channels: 1,
@@ -3716,7 +3716,7 @@ async fn owner_can_merge_pack_projection_without_replacing_sample_identity() {
 
 #[tokio::test]
 async fn owner_pack_delete_purges_catalog_and_blocks_drive_reimport() {
-    use samplevault_library::cloud::DriveFile;
+    use r9_cloud_library::cloud::DriveFile;
     let (_dir, s) = setup().await;
     s.sources
         .catalog
@@ -3758,7 +3758,7 @@ async fn owner_pack_delete_purges_catalog_and_blocks_drive_reimport() {
             .0,
         StatusCode::OK
     );
-    // The pack is gone from SampleVault immediately; Drive files are untouched.
+    // The pack is gone from R9 CLOUD immediately; Drive files are untouched.
     assert!(sqlx::query("SELECT id FROM packs WHERE id=$1")
         .bind(&pack)
         .fetch_optional(&s.db)
@@ -4070,7 +4070,7 @@ async fn full_listen_zip_reads_stored_ranges_and_prepares_only_selected_deflate_
  let bytes=writer.finish().unwrap().into_inner();let mut file=fixture_file("listen-zip","Listen.zip","folder_pack",false);file.mime_type="application/zip".into();file.size=bytes.len().to_string();
  {let mut drive=drive.lock().unwrap();drive.bytes.insert(file.id.clone(),bytes);drive.files.insert(file.id.clone(),file);}
  s.sources.catalog.add_root("root_main","ZIP listen test",true,true).unwrap();s.sources.tick(&s).await.unwrap();process_fixture_jobs(&s).await;
- let samples=s.sources.catalog.library.search(&samplevault_library::SearchQuery::default()).unwrap().samples;
+ let samples=s.sources.catalog.library.search(&r9_cloud_library::SearchQuery::default()).unwrap().samples;
  let stored=samples.iter().find(|s|s.filename=="Stored.WAV").unwrap();let deflate=samples.iter().find(|s|s.filename=="Deflate.WAV").unwrap();
  let location=s.sources.stream_source(&s,&stored.id).await.unwrap();assert!(location.local.is_none());assert!(location.offset>0);assert_eq!(location.size,wav.len() as u64);
  assert!(!s.sources.catalog.library.config.data_dir.join("stream-zip-temp").exists());
@@ -4278,14 +4278,14 @@ async fn postgres_metadata_batches_use_numbered_parameters_and_nullable_bpm(){
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM samples WHERE bpm IS NULL").fetch_one(&s.db).await.unwrap(),1);
     s.sources.publish_batch(&s,&root,&items).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM catalog_events").fetch_one(&s.db).await.unwrap(),2);
-    let old_id=items[0].0.id.clone();let mut updated:samplevault_library::cloud::DriveFile=serde_json::from_value(items[0].1.clone()).unwrap();updated.version="2".into();
+    let old_id=items[0].0.id.clone();let mut updated:r9_cloud_library::cloud::DriveFile=serde_json::from_value(items[0].1.clone()).unwrap();updated.version="2".into();
     s.sources.catalog.upsert(&root,&updated,"probe-v2").unwrap();
     let sample=s.sources.catalog.library.record(&s.sources.catalog.sample_source_id(&root,&updated.id).unwrap().unwrap()).unwrap().sample;
     let pack=sample.pack_id.clone();s.sources.publish_batch(&s,&root,&[(sample,json!(updated),pack,updated.id)]).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,String>("SELECT status FROM samples WHERE id=$1").bind(old_id).fetch_one(&s.db).await.unwrap(),"draft");
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM samples WHERE status='published'").fetch_one(&s.db).await.unwrap(),2);
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM catalog_events").fetch_one(&s.db).await.unwrap(),4);
-    let mut unchanged:samplevault_library::cloud::DriveFile=serde_json::from_value(items[1].1.clone()).unwrap();unchanged.version="8".into();
+    let mut unchanged:r9_cloud_library::cloud::DriveFile=serde_json::from_value(items[1].1.clone()).unwrap();unchanged.version="8".into();
     s.sources.catalog.upsert(&root,&unchanged,"metadata-only").unwrap();
     let sample=s.sources.catalog.library.record(&s.sources.catalog.sample_source_id(&root,&unchanged.id).unwrap().unwrap()).unwrap().sample;let id=sample.id.clone();let pack=sample.pack_id.clone();
     s.sources.publish_batch(&s,&root,&[(sample,json!(unchanged),pack,unchanged.id)]).await.unwrap();
@@ -4898,7 +4898,7 @@ async fn vps_zip_download_issues_metadata_before_inflating_and_checks_sha_after_
     process_fixture_jobs(&state).await;
     enable_vps_auth(&mut state);
     Arc::make_mut(&mut state.config).full_stream_enabled = true;
-    let sample = state.sources.catalog.library.search(&samplevault_library::SearchQuery::default())
+    let sample = state.sources.catalog.library.search(&r9_cloud_library::SearchQuery::default())
         .unwrap().samples.into_iter().find(|sample| sample.filename == "Original.WAV").unwrap();
     // A live legacy ZIP can be published with the version only in its source payload.
     sqlx::query("UPDATE asset_registry SET version='' WHERE id=$1")
@@ -4976,12 +4976,12 @@ async fn sounds_still_arriving_join_the_pack_organization_made_for_their_name() 
     s.sources.catalog.add_root("root_main", "Fixture", true, false).unwrap();
     let root = s.sources.catalog.roots().unwrap().remove(0);
     let lib = &s.sources.catalog.library;
-    samplevault_library::demo::seed(lib).unwrap();
-    let samples = lib.search(&samplevault_library::SearchQuery::default()).unwrap().samples;
+    r9_cloud_library::demo::seed(lib).unwrap();
+    let samples = lib.search(&r9_cloud_library::SearchQuery::default()).unwrap().samples;
     let real = crate::pack_registry::identity("Indie Chill").0;
     // Organization already made the pack for this name.
     sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,'Indie Chill','published',0)").bind(&real).execute(&s.db).await.unwrap();
-    let publish = |sample: &samplevault_library::Sample, folder: &str, pack: &str| {
+    let publish = |sample: &r9_cloud_library::Sample, folder: &str, pack: &str| {
         let mut sample = sample.clone();
         sample.pack = pack.into();
         sample.pack_series_name = String::new();

@@ -4,7 +4,7 @@ import { call, time } from "../../lib/api";
 import { WaveCanvas } from "./WaveCanvas";
 import type { WaveformLevelV4 } from "../../hooks/waveforms";
 
-const COVER_RETRY_EVENT = "samplevault-covers-retry";
+const COVER_RETRY_EVENT = "r9-covers-retry";
 /** Covers that loaded (data URLs), newest last. Failures are never kept. */
 const coverCache = new Map<string, string>();
 const coverRequests = new Map<string, Promise<string>>();
