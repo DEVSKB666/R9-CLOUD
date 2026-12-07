@@ -1,7 +1,11 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import pkg from './package.json' with { type: 'json' };
 export default defineConfig({
   plugins: [react()],
+  // The intro and the readiness check run again after an update: they compare
+  // this with the version they last ran for.
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   clearScreen: false,
   server: {
     host: '127.0.0.1',

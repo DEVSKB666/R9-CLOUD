@@ -69,6 +69,8 @@ fn main() {
             "start_stem_drag",
             "chords_fl_icon",
             "fl_link_status",
+            "fl_link_install",
+            "open_help_link",
             "fl_link_ping",
             "fl_link_run",
             "fl_link_import",

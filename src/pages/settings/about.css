@@ -1,0 +1,83 @@
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex-wrap: wrap;
+  padding: 24px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(80% 120% at 0% 100%, color-mix(in srgb, var(--signal) 12%, transparent), transparent 60%),
+    var(--panel);
+}
+.about-hero img { width: min(220px, 50vw); height: auto; }
+.about-hero > div { display: grid; gap: 6px; }
+.about-version {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.about-version span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--signal);
+  background: var(--signal-soft);
+}
+.about-copy { margin: 0; color: var(--muted); font-size: 13px; }
+.about-terms {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.about-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 12px;
+}
+.about-members li { display: grid; justify-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.about-members img {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 2px var(--member), 0 8px 24px color-mix(in srgb, var(--member) 35%, transparent);
+}
+.oss { display: grid; gap: 8px; }
+.oss .field {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--text);
+}
+.oss-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+  border-top: 1px solid var(--line, var(--border));
+}
+.oss-list li {
+  display: grid;
+  grid-template-columns: 1fr auto minmax(90px, auto);
+  gap: 12px;
+  padding: 6px 2px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line, var(--border));
+}
+.oss-list small { color: var(--dim); font-variant-numeric: tabular-nums; }
+.oss-list em { font-style: normal; color: var(--muted); text-align: right; }

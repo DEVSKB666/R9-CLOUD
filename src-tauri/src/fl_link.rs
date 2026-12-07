@@ -128,6 +128,10 @@ pub struct LinkStatus {
     /// sorts after it in FL's Scripts menu), if so.
     pub menu_problem: Option<String>,
     pub chord_channel: String,
+    /// FL Studio has been opened on this computer (its settings folder exists).
+    pub fl_found: bool,
+    /// Windows needs loopMIDI for the app's ports; true when they are missing there.
+    pub needs_loop_midi: bool,
 }
 
 struct Ports {
@@ -392,6 +396,8 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
         script_up_to_date: current.as_deref() == Some(LINK_SCRIPT),
         menu_problem: menu_problem(app),
         chord_channel: settings.chord_channel,
+        fl_found: fl_found(app),
+        needs_loop_midi: cfg!(not(target_os = "macos")) && s.ports.is_none(),
     }
 }
 
@@ -410,6 +416,10 @@ pub fn apply_shortcut(app: &tauri::AppHandle, accelerator: &str) -> Result<()> {
     };
     shared().lock().unwrap_or_else(|e| e.into_inner()).shortcut_error = result.as_ref().err().map(|e| e.to_string());
     result
+}
+
+fn fl_found(app: &tauri::AppHandle) -> bool {
+    hardware_dir(app).and_then(|d| d.parent().map(|p| p.is_dir())).unwrap_or(false)
 }
 
 fn install_link_script(app: &tauri::AppHandle) -> Result<()> {
@@ -656,6 +666,14 @@ pub fn on_shortcut(app: &tauri::AppHandle) {
         let result = trigger(&app, &state, false).await.unwrap_or_else(|e| json!({"ok": false, "message": e.to_string()}));
         let _ = app.emit("chords-link-result", result);
     });
+}
+
+/// Install or update the Link script in FL Studio now (the readiness check's button).
+#[tauri::command]
+pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
+    install_link_script(&app).map_err(err)?;
+    let _ = ensure_ports(&app);
+    Ok(status(&app, &state))
 }
 
 #[tauri::command]

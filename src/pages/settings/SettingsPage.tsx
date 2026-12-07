@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2, Palette, UserRound, Info, Sparkles, ExternalLink } from "lucide-react";
-import { ArrowUpCircle } from "lucide-react";
+import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2, Palette, UserRound, Info } from "lucide-react";
+import { ArrowUpCircle, ListChecks } from "lucide-react";
 import { UpdatesPanel } from "./UpdatesPanel";
-import { isTauri } from "@tauri-apps/api/core";
-import { getVersion } from "@tauri-apps/api/app";
+import { AboutPanel } from "./AboutPanel";
+import { ReadinessPanel } from "../../launch/Readiness";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
 import { GlassButton } from "../../components/glassyui/glass-button";
 import { t, applyPreferences } from "../../lib/i18n";
-import { call, bytes, errorMessage, openAdminWeb } from "../../lib/api";
+import { call, bytes, errorMessage } from "../../lib/api";
 import type { Settings, Session, Stats } from "../../lib/types";
 import { Heading, Panel, TabUnderline, Toggle } from "../../components/ui/PageSections";
 
@@ -467,6 +467,7 @@ export function SettingsPage({
               </Panel>
             </div>
           )}
+          {tab === "system" && <ReadinessPanel />}
           {tab === "updates" && <UpdatesPanel />}
           {tab === "about" && <AboutPanel isOwner={session.role === "owner"} supportEmail={supportEmail} />}
         </>
@@ -482,37 +483,7 @@ const SECTIONS = [
   ["storage", "Storage", "DAW library and preview cache", HardDrive],
   ["connections", "Connections", "Server and Google Drive", Cloud],
   ["account", "Account", "Sign-in and access", UserRound],
+  ["system", "System check", "AI models, FL Studio and storage", ListChecks],
   ["updates", "Updates", "Version and release channel", ArrowUpCircle],
-  ["about", "About", "Version, AI and support", Info],
+  ["about", "About", "Copyright, credits and licenses", Info],
 ] as const;
-
-/** Version, what the AI does for the user, and where to get help. */
-function AboutPanel({ isOwner, supportEmail }: { isOwner: boolean; supportEmail?: string }) {
-  const [version, setVersion] = useState("");
-  useEffect(() => {
-    if (isTauri()) void getVersion().then(setVersion).catch(() => {});
-  }, []);
-  return (
-    <div className="settings-panel">
-      <Panel icon={<Info size={20} />} title="About R9-CLOUD" subtitle="Your sounds, ready in your DAW.">
-        {version && <div className="detail-row"><span>{t("Version")}</span><strong>{version}</strong></div>}
-        {supportEmail && <div className="detail-row"><span>{t("Support email")}</span><strong>{supportEmail}</strong></div>}
-        {isOwner && (
-          <div className="panel-footer">
-            <span className="muted-text">{t("Service settings, AI and the server live in Admin Web.")}</span>
-            <GlassButton className="button secondary" lens={false} onClick={() => void openAdminWeb()}>
-              <ExternalLink size={15} /> {t("Open Admin Web")}
-            </GlassButton>
-          </div>
-        )}
-      </Panel>
-      <Panel icon={<Sparkles size={20} />} title="AI in R9-CLOUD" subtitle="What the AI does for you, and how to tell.">
-        <ul className="about-ai-list">
-          <li>{t("Type a sentence such as \"warm afro house loops 122 bpm in A minor\" and press Enter: the AI turns it into filters you can remove.")}</li>
-          <li>{t("Pack descriptions, tags and artists written by the AI carry a small AI mark.")}</li>
-          <li>{t("The AI runs on the R9-CLOUD server. Your files and your account details are never sent to it.")}</li>
-        </ul>
-      </Panel>
-    </div>
-  );
-}

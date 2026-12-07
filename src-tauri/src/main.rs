@@ -535,6 +535,18 @@ async fn choose_vault_folder(state: tauri::State<'_, State>) -> Response<Option<
 fn open_admin_web() -> Response<()> {
     open::that("https://admin.r9clubradio.com").map_err(err)
 }
+/// Pages the readiness check links to. Only these open: the page never passes a URL.
+fn help_link(name: &str) -> Option<&'static str> {
+    match name {
+        "loopmidi" => Some("https://www.tobias-erichsen.de/software/loopmidi.html"),
+        "fl-studio" => Some("https://www.image-line.com/fl-studio-download/"),
+        _ => None,
+    }
+}
+#[tauri::command]
+fn open_help_link(name: String) -> Response<()> {
+    open::that(help_link(&name).ok_or("Unknown link")?).map_err(err)
+}
 #[tauri::command]
 fn reveal_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
     let p = state.library.resolve_audio(&id).map_err(err)?;
@@ -779,6 +791,8 @@ fn main() {
             stems::start_stem_drag,
             chords::chords_fl_icon,
             fl_link::fl_link_status,
+            fl_link::fl_link_install,
+            open_help_link,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
             fl_link::fl_link_import,

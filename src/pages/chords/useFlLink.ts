@@ -27,6 +27,10 @@ export interface LinkStatus {
   /** Another piano roll script sorts after R9's in FL's Scripts menu. */
   menuProblem: string | null;
   chordChannel: string;
+  /** FL Studio has been opened on this computer. */
+  flFound?: boolean;
+  /** Windows: the loopMIDI ports are missing. */
+  needsLoopMidi?: boolean;
 }
 
 export interface RunResult {
