@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { call, errorMessage } from "./api";
+import { t } from "./i18n";
 
 /** "0.2.0", "v0.3.0-beta.1". Prerelease sorts before its release. */
 export function compareVersions(a: string, b: string): number {
@@ -40,6 +41,7 @@ export interface UpdateState {
 }
 
 const CHANNEL_KEY = "r9.updates.channel";
+const NOTIFIED_KEY = "r9.updates.notified";
 const AUTO_KEY = "r9.updates.auto";
 const EVERY = 6 * 60 * 60 * 1000;
 const FOCUS_GAP = 30 * 60 * 1000;
@@ -134,6 +136,7 @@ export function checkForUpdates(): Promise<void> {
         current: found?.current || state.current,
         checkedAt: Date.now(),
       });
+      if (found) notifyOnce(found.version);
     } catch (e) {
       set({ status: "error", error: errorMessage(e), checkedAt: Date.now() });
     } finally {
@@ -141,6 +144,20 @@ export function checkForUpdates(): Promise<void> {
     }
   })();
   return checking;
+}
+
+/** Tells the system (a Windows toast, macOS Notification Center) once per new version. */
+function notifyOnce(version: string) {
+  try {
+    if (localStorage.getItem(NOTIFIED_KEY) === version) return;
+    localStorage.setItem(NOTIFIED_KEY, version);
+  } catch {
+    return;
+  }
+  void call("update_notify", {
+    title: t("R9 CLOUD update available"),
+    body: `${t("Version")} ${version} ${t("is ready. Open R9 CLOUD to install it.")}`,
+  }).catch(() => {});
 }
 
 /** Downloads and installs; the app keeps running until `restartIntoUpdate`. */

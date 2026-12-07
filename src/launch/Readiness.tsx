@@ -1,5 +1,6 @@
-import { AudioLines, Check, CircleAlert, Cloud, HardDrive, LoaderCircle, Minus, Music4, Piano, RefreshCw, UserRound, Zap } from "lucide-react";
+import { AudioLines, Check, FolderOpen, CircleAlert, Cloud, HardDrive, LoaderCircle, Minus, Music4, Piano, RefreshCw, UserRound, Zap } from "lucide-react";
 import type { ReactNode } from "react";
+import { call } from "../lib/api";
 import { t } from "../lib/i18n";
 import { brand } from "./members";
 import { markReady, useReadiness, type Item, type ItemId } from "./checks";
@@ -129,6 +130,12 @@ export function ReadinessPanel() {
           </button>
         </header>
         <ReadinessList items={items} />
+        <footer className="ready-foot">
+          <span>{t("Something not working? Send the log file to support.")}</span>
+          <button type="button" className="button secondary" onClick={() => void call("open_logs_folder").catch(() => {})}>
+            <FolderOpen size={15} /> {t("Open log folder")}
+          </button>
+        </footer>
       </section>
     </div>
   );

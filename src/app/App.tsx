@@ -60,6 +60,7 @@ import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
 import { UpdateBanner } from "./shell/UpdateBanner";
 import { RequiredUpdate } from "./shell/RequiredUpdate";
+import { WindowControls } from "./shell/WindowControls";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ArtistsPage } from "../pages/artists/Artists";
 import {
@@ -192,6 +193,7 @@ export default function App() {
               <Minimize2 size={16} />
             )}
           </IconButton>
+          <WindowControls />
         </div>
       </header>
       <aside className="sidebar">

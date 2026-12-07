@@ -84,6 +84,15 @@ pub async fn update_install(app: tauri::AppHandle, state: tauri::State<'_, State
     Ok(true)
 }
 
+/// A system notification (a toast on Windows, Notification Center on macOS)
+/// that a new version is ready. The page sends the text in the user's language.
+#[tauri::command]
+pub fn update_notify(app: tauri::AppHandle, title: String, body: String) -> Response<()> {
+    use tauri_plugin_notification::NotificationExt;
+    let clip = |s: String, n: usize| s.chars().take(n).collect::<String>();
+    app.notification().builder().title(clip(title, 80)).body(clip(body, 200)).show().map_err(err)
+}
+
 /// Restarts into the installed update.
 #[tauri::command]
 pub fn update_restart(app: tauri::AppHandle) {

@@ -13,6 +13,7 @@ mod playback_issue;
 mod presets;
 mod legacy;
 mod updates;
+mod logs;
 mod remote;
 mod chords;
 mod fl_devices;
@@ -620,12 +621,11 @@ fn cancel_google_sign_in() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter("r9_cloud=info")
-        .init();
+    logs::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -729,6 +729,7 @@ fn main() {
             updates::update_check,
             updates::update_install,
             updates::update_restart,
+            updates::update_notify,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,
@@ -795,6 +796,7 @@ fn main() {
             fl_link::fl_link_status,
             fl_link::fl_link_install,
             open_help_link,
+            logs::open_logs_folder,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
             fl_link::fl_link_import,

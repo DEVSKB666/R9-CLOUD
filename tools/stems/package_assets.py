@@ -8,7 +8,10 @@ Runtime folder → flat zip (shim + libtorch shared libraries only):
 Manifest from the packaged files (url = base URL + file name, or a local
 path when --local is given, for testing with R9_STEMS_MANIFEST):
 
-    python tools/stems/package_assets.py manifest <out_dir> <base_url|--local>
+    python tools/stems/package_assets.py manifest <out_dir> <base_url|--local> [published.json]
+
+With published.json, runtimes of platforms not built this time are kept from
+the published manifest, so a missing runner never removes a platform.
 """
 
 import hashlib
@@ -52,7 +55,7 @@ def runtime(platform: str, src: pathlib.Path, out: pathlib.Path) -> None:
     print(f"{target.name}: {len(files)} files, {target.stat().st_size / 1e6:.1f} MB")
 
 
-def manifest(out: pathlib.Path, base: str) -> None:
+def manifest(out: pathlib.Path, base: str, published: pathlib.Path | None = None) -> None:
     def asset(path: pathlib.Path) -> dict:
         url = str(path.resolve()) if base == "--local" else f"{base.rstrip('/')}/{path.name}"
         return {"url": url, "sha256": sha256(path), "size": path.stat().st_size}
@@ -66,6 +69,10 @@ def manifest(out: pathlib.Path, base: str) -> None:
             p.stem.removeprefix("runtime-"): asset(p) for p in sorted(out.glob("runtime-*.zip"))
         },
     }
+    if published and published.is_file():
+        old = json.loads(published.read_text() or "{}")
+        for platform, entry in (old.get("runtimes") or {}).items():
+            data["runtimes"].setdefault(platform, entry)
     (out / "stems-manifest.json").write_text(json.dumps(data, indent=2))
     print(json.dumps(data, indent=2))
 
@@ -75,6 +82,6 @@ if __name__ == "__main__":
     if cmd == "runtime":
         runtime(sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]))
     elif cmd == "manifest":
-        manifest(pathlib.Path(sys.argv[2]), sys.argv[3])
+        manifest(pathlib.Path(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4]) if len(sys.argv) > 4 else None)
     else:
         raise SystemExit(__doc__)

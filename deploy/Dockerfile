@@ -28,7 +28,7 @@ RUN cargo build --release --locked -p r9-cloud-server -j ${CARGO_JOBS} && cp tar
 
 FROM debian:bookworm-slim
 # flac: reference libFLAC encoder for lossless instant previews (streams, low memory).
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 flac && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 r9cloud && mkdir /data && chown r9cloud /data
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libstdc++6 flac libarchive-tools && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 r9cloud && mkdir /data && chown r9cloud /data
 COPY --from=builder /r9-cloud-server /usr/local/bin/r9-cloud-server
 RUN ln -s /usr/local/bin/r9-cloud-server /usr/local/bin/samplevault-server
 USER r9cloud

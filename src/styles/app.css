@@ -4597,3 +4597,55 @@ body { line-height:1.6; }
 .drive-client-form input { font: inherit; font-weight: 400; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--glass-border); background: transparent; color: inherit; }
 .drive-client-form input:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
 .redirect-hint { margin-top: 10px; font-size: calc(12.5px * var(--font-scale)); line-height: 1.5; }
+
+/* Windows: an opaque window whose title bar is the app's own header. */
+:root[data-platform="windows"][data-native="true"] body {
+  background:
+    radial-gradient(ellipse at 0 0, #3a2e8c99, transparent 60%),
+    radial-gradient(ellipse at 100% 100%, #0f4d4a88, transparent 55%), #0e0c1a;
+}
+:root[data-platform="windows"][data-native="true"][data-theme="light"] body {
+  background:
+    radial-gradient(ellipse at 0 0, #c7bdf588, transparent 60%),
+    radial-gradient(ellipse at 100% 100%, #ffd59a66, transparent 55%), #f1eef9;
+}
+:root[data-platform="windows"] .traffic-light-inset {
+  width: 10px;
+}
+:root[data-platform="windows"] .window-chrome {
+  padding-right: 0;
+}
+.win-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 6px;
+}
+.win-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  min-height: 36px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+.win-controls button:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+.win-controls button.close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+.win-controls button:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+/* Windows draws wide classic scrollbars that take room from the layout;
+   keep them thin and quiet like macOS overlay scrollbars. */
+:root[data-platform="windows"] * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 24%, transparent) transparent;
+}

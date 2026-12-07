@@ -24,6 +24,10 @@ on:
         description: Publish to R9-CLOUD-releases (tag stems-v1)
         type: boolean
         default: false
+      reuse_model:
+        description: Use the published htdemucs.ts.pt instead of exporting it again (installed apps keep their model)
+        type: boolean
+        default: true
 
 env:
   LIBTORCH_NEW: "2.5.1"
@@ -37,7 +41,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Reuse the published model
+        if: github.event_name == 'workflow_dispatch' && inputs.reuse_model
+        run: |
+          mkdir -p dist
+          curl -fsSL -o dist/htdemucs.ts.pt \
+            https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1/htdemucs.ts.pt
       - name: Export HTDemucs
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reuse_model) }}
         run: |
           pip install "torch==${LIBTORCH_INTEL_MAC}" "torchaudio==${LIBTORCH_INTEL_MAC}" \
             --index-url https://download.pytorch.org/whl/cpu
@@ -120,8 +131,11 @@ jobs:
           name: runtime-${{ matrix.platform }}
           path: out/runtime-${{ matrix.platform }}.zip
 
+  # Publishes every runtime that built, keeping the published ones for any
+  # platform whose runner was unavailable this time.
   publish:
-    needs: runtime
+    needs: [model, runtime]
+    if: ${{ always() && needs.model.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,8 +146,11 @@ jobs:
         run: |
           mkdir -p out
           find artifacts -type f \( -name '*.zip' -o -name '*.pt' \) -exec cp {} out/ \;
+          ls out/runtime-*.zip >/dev/null 2>&1 || { echo "No runtime built"; exit 1; }
+          curl -fsSL -o published.json \
+            https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1/stems-manifest.json || echo '{}' > published.json
           python tools/stems/package_assets.py manifest out \
-            https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1
+            https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1 published.json
       - uses: actions/upload-artifact@v4
         with:
           name: stems-release
@@ -146,4 +163,6 @@ jobs:
           gh release view stems-v1 --repo DEVSKB666/R9-CLOUD-releases >/dev/null 2>&1 || \
             gh release create stems-v1 --repo DEVSKB666/R9-CLOUD-releases \
               --title "Stem separation engine" --notes "Optional feature downloaded by R9-CLOUD."
+          # The reused model is already published; upload only what changed.
+          if [ "${{ inputs.reuse_model }}" = "true" ]; then rm -f out/htdemucs.ts.pt; fi
           gh release upload stems-v1 out/* --repo DEVSKB666/R9-CLOUD-releases --clobber
