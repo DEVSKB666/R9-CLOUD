@@ -792,7 +792,7 @@ fn defaults(key: &str) -> Option<Value> {
         "storage" => json!({"quotaBytes": 0}),
         "notifications" => json!({"failedJobs": true, "serviceDown": true, "backupFailures": true, "storageWarningPercent": 85, "discord": false}),
         "flags" => json!({"plugins": false, "backups": true, "analytics": true, "releases": true, "billing": false}),
-        "updates" => json!({"defaultChannel": "stable"}),
+        "updates" => json!({"defaultChannel": "stable", "minimumVersion": ""}),
         "packs.featured" => json!({"ids": []}),
         // Which jobs the AI may do, and how many AI calls a day at most. The model
         // is chosen from the router's live list in its own endpoint.
@@ -839,6 +839,9 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
         "updates" => {
             if obj.get("defaultChannel").and_then(Value::as_str).is_some_and(|c| c != "stable" && c != "beta") {
                 return bad("Channel must be stable or beta");
+            }
+            if obj.get("minimumVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty() && crate::app_updates::version_of(v).is_none()) {
+                return bad("Minimum version must look like 0.2.0");
             }
         }
         "flags" => {
@@ -906,6 +909,8 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
         "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,
+        "updates": crate::app_updates::status(&s).await,
+        "flags": setting(&s, "flags").await,
     }))))
 }
 
@@ -1265,7 +1270,7 @@ fn asset_platform(name: &str) -> (&'static str, &'static str) {
     (os, arch)
 }
 
-async fn fetch_releases(force: bool) -> ApiResult<Value> {
+pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
     if !force {
         if let Some((at, value)) = RELEASE_CACHE.lock().unwrap().as_ref() {
             if at.elapsed() < Duration::from_secs(300) {
@@ -1274,7 +1279,7 @@ async fn fetch_releases(force: bool) -> ApiResult<Value> {
         }
     }
     let repo = releases_repo();
-    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=30")).header("accept", "application/vnd.github+json");
+    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=100")).header("accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("RELEASES_ADMIN_TOKEN") {
         request = request.bearer_auth(token);
     }
@@ -1316,7 +1321,11 @@ pub struct ReleaseQuery {
 /// `GET /v1/admin/releases`: releases and the live update manifest, from GitHub (cached 5 min).
 pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q): Query<ReleaseQuery>) -> ApiResult<Json<Value>> {
     let mut releases = fetch_releases(q.refresh == Some(true)).await?;
-    releases["defaultChannel"] = setting(&s, "updates").await["defaultChannel"].clone();
+    let updates = setting(&s, "updates").await;
+    releases["defaultChannel"] = updates["defaultChannel"].clone();
+    releases["minimumVersion"] = updates["minimumVersion"].clone();
+    releases["delivery"] = crate::app_updates::delivery(&releases);
+    releases["installs"] = crate::app_updates::installs(&s).await?;
     Ok(Json(releases))
 }
 
@@ -1325,6 +1334,9 @@ pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q):
 pub struct ReleaseChange {
     action: String,
     reason: String,
+    /// The release notes, for `action: "notes"`.
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 /// `POST /v1/admin/releases/{id}`: publish a draft, or move a release between
@@ -1337,6 +1349,13 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
         "unpublish" => json!({"draft": true}),
         "beta" => json!({"prerelease": true}),
         "stable" => json!({"prerelease": false, "make_latest": "true"}),
+        "notes" => {
+            let notes = input.notes.as_deref().unwrap_or_default().trim();
+            if notes.chars().count() > 20_000 {
+                return Err(ApiError::bad("Release notes are too long"));
+            }
+            json!({"body": notes})
+        }
         _ => return Err(ApiError::bad("Unknown release action")),
     };
     let response = github()
@@ -1352,6 +1371,7 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
     }
     crate::admin::audit_now(&s, &actor.sub, &format!("release.{}", input.action), &id.to_string(), patch, &input.reason).await?;
     *RELEASE_CACHE.lock().unwrap() = None;
+    crate::app_updates::forget();
     Ok(Json(json!({"ok": true})))
 }
 

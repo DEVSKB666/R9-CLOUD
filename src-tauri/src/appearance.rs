@@ -38,17 +38,10 @@ pub fn refresh_material(window: &WebviewWindow, settings: &Settings) -> tauri::R
     }
     #[cfg(target_os = "windows")]
     {
-        use tauri::{utils::config::WindowEffectsConfig, window::Effect};
-        // Windows 11 Mica; Windows 10 falls back to the opaque canvas.
-        if settings.reduce_transparency {
-            window.set_effects(None::<WindowEffectsConfig>)?;
-            window.set_background_color(Some(solid))?;
-        } else {
-            let effects = WindowEffectsConfig { effects: vec![Effect::Mica], ..Default::default() };
-            if window.set_effects(effects).is_err() {
-                window.set_background_color(Some(solid))?;
-            }
-        }
+        // An opaque window with the app's own title bar (tauri.windows.conf.json):
+        // Mica washed the R9 colours out to grey and differed between Windows 10 and 11.
+        let _ = settings;
+        window.set_background_color(Some(solid))?;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

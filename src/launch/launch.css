@@ -1,0 +1,210 @@
+/* Preload and readiness. The intro is loud; these are the quiet after it:
+   one logo, one moving line, then a plain checklist. */
+
+.preload {
+  grid-template-rows: 1fr auto;
+  place-items: stretch;
+  padding: 0;
+  /* The intro's sunset, set low: a warm horizon under the logo. */
+  background:
+    radial-gradient(70% 38% at 50% 100%, color-mix(in srgb, var(--signal) 16%, transparent), transparent 70%),
+    radial-gradient(55% 50% at 50% 30%, color-mix(in srgb, var(--violet) 50%, transparent), transparent 72%),
+    var(--ink);
+}
+.preload-center {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 14px;
+  padding: 24px;
+}
+.preload-logo {
+  position: relative;
+  width: min(300px, 62vw);
+}
+.preload-logo img {
+  width: 100%;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 10px 40px color-mix(in srgb, var(--signal) 28%, transparent));
+  animation: preload-breathe 3.2s ease-in-out infinite;
+}
+@keyframes preload-breathe {
+  50% { filter: drop-shadow(0 10px 56px color-mix(in srgb, var(--signal) 42%, transparent)); }
+}
+.preload-tag {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 14px;
+  letter-spacing: 0.01em;
+}
+.preload-line {
+  position: relative;
+  width: min(280px, 70vw);
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  overflow: hidden;
+}
+.preload-line i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--signal), var(--pulse));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--signal) 60%, transparent);
+  transition: width 420ms var(--ease);
+}
+.preload-step {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin: 0;
+  min-height: 1.5em;
+  color: var(--text);
+  font-size: 13px;
+  animation: preload-in 260ms var(--ease);
+}
+.preload-step span {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes preload-in {
+  from { opacity: 0; translate: 0 3px; }
+}
+.preload-issues {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.preload-issues li { display: flex; align-items: center; gap: 6px; }
+.preload-issues svg { color: var(--signal); }
+.preload-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Readiness */
+.ready-screen {
+  overflow-y: auto;
+  align-items: start;
+}
+.ready-card {
+  position: relative;
+  width: min(640px, 100%);
+  margin: auto;
+  display: grid;
+  gap: 18px;
+  padding: 26px;
+  border-radius: var(--r-shell);
+  border: 1px solid var(--glass-border, var(--border));
+  background: var(--popover, var(--panel));
+  box-shadow: var(--glass-shadow, none);
+  text-align: left;
+}
+.ready-card.in-settings {
+  width: auto;
+  margin: 0;
+  box-shadow: none;
+}
+.ready-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ready-head > div { flex: 1; min-width: 0; }
+.ready-head h1,
+.ready-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: -0.02em;
+}
+.ready-head h2 { font-size: 19px; }
+.ready-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.ready-logo { width: 46px; height: 46px; object-fit: contain; }
+.ready-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  border-top: 1px solid var(--line, var(--border));
+}
+.ready-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line, var(--border));
+}
+.ready-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--muted);
+}
+.ready-row[data-state="ready"] .ready-icon { color: var(--pulse); }
+.ready-row[data-state="attention"] .ready-icon { color: var(--signal); background: var(--signal-soft); }
+.ready-text { display: grid; gap: 3px; min-width: 0; }
+.ready-text strong { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.ready-text > span { color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.ready-mark { display: inline-flex; color: var(--dim); }
+.ready-row[data-state="ready"] .ready-mark { color: var(--pulse); }
+.ready-row[data-state="attention"] .ready-mark { color: var(--signal); }
+.ready-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.ready-actions .button { white-space: nowrap; }
+.ready-progress {
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 3px;
+  background: var(--field);
+  overflow: hidden;
+}
+.ready-progress i {
+  display: block;
+  height: 100%;
+  background: var(--signal);
+  transition: width 240ms var(--ease);
+}
+.ready-progress i.indeterminate {
+  width: 30%;
+  animation: ready-slide 1.2s var(--ease) infinite;
+}
+@keyframes ready-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+.ready-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ready-foot > span { color: var(--dim); font-size: 12px; }
+
+@media (max-width: 560px) {
+  .ready-row { grid-template-columns: 36px 1fr; }
+  .ready-actions { grid-column: 2; justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preload-logo img,
+  .preload-step,
+  .ready-progress i.indeterminate { animation: none; }
+}

@@ -1,0 +1,19 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "R9-CLOUD",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 760,
+        "minHeight": 560,
+        "backgroundColor": "#0e0c1a",
+        "transparent": false,
+        "preventOverflow": true,
+        "decorations": false,
+        "shadow": true
+      }
+    ]
+  }
+}

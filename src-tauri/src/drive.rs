@@ -698,6 +698,17 @@ pub fn announce(app: &tauri::AppHandle, result: &Value) {
     }
 }
 
+/// After a catalog sync: sort the new sounds into categories first (Kick,
+/// Snare, ...), then tell the app. A first sync brings every sound at once;
+/// searches skip classifying that many inline, so without this the category
+/// filters stayed empty until the next reconnect (a fresh Windows install).
+pub async fn after_sync(app: &tauri::AppHandle, library: &r9_cloud_library::Library, result: &Value) {
+    if result["changed"].as_u64().unwrap_or(0) > 0 && refresh_facets(library).await {
+        let _ = app.emit("library-changed", ());
+    }
+    announce(app, result);
+}
+
 async fn refresh_facets(library: &r9_cloud_library::Library) -> bool {
     let library = library.clone();
     match tauri::async_runtime::spawn_blocking(move || library.classify_pending()).await {
@@ -722,7 +733,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 let _ = app.emit("library-changed", ());
             }
             let initial = sync_catalog(&state).await?;
-            announce(&app, &initial);
+            after_sync(&app, &state.library, &initial).await;
             let settings = state.library.settings()?;
             let url = remote::api_url(&settings, "/v1/events")?;
             let client = reqwest::Client::builder()
@@ -744,7 +755,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 }
                 if decoder.push(&chunk)? > 0 {
                     let result = sync_catalog(&state).await?;
-                    announce(&app, &result);
+                    after_sync(&app, &state.library, &result).await;
                 }
             }
             Ok(())

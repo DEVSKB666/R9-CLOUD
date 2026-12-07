@@ -225,14 +225,19 @@ function SettingsContent() {
                 </>
               )}
             </Group>
-            <Group key={v("updates")} name="updates" title="อัปเดตแอป" description="ช่องทางเริ่มต้นที่แสดงในหน้า Releases" value={s.updates} editable={editable}>
+            <Group key={v("updates")} name="updates" title="อัปเดตแอป" description="ช่องทางที่แอปใช้เมื่อผู้ใช้ไม่ได้เลือกเอง และเวอร์ชันต่ำสุดที่ยังใช้งานได้" value={s.updates} editable={editable}>
               {(d, set) => (
-                <Field label="ช่องทางเริ่มต้น" htmlFor="channel">
-                  <Select id="channel" value={d.defaultChannel} onChange={(e) => set({ defaultChannel: e.target.value as "stable" | "beta" })} className="w-40">
-                    <option value="stable">Stable</option>
-                    <option value="beta">Beta</option>
-                  </Select>
-                </Field>
+                <>
+                  <Field label="ช่องทางเริ่มต้น" htmlFor="channel" hint="Beta ได้รับเวอร์ชัน prerelease (tag เช่น v0.3.0-beta.1) ด้วย">
+                    <Select id="channel" value={d.defaultChannel} onChange={(e) => set({ defaultChannel: e.target.value as "stable" | "beta" })} className="w-40">
+                      <option value="stable">Stable</option>
+                      <option value="beta">Beta</option>
+                    </Select>
+                  </Field>
+                  <Field label="เวอร์ชันขั้นต่ำ (บังคับอัปเดต)" htmlFor="min-version" hint="แอปที่ต่ำกว่านี้จะใช้งานไม่ได้จนกว่าจะอัปเดต เว้นว่างไว้ถ้าไม่บังคับ เช่น 0.2.0">
+                    <Input id="min-version" className="w-40" inputMode="decimal" placeholder="0.2.0" value={d.minimumVersion ?? ""} onChange={(e) => set({ minimumVersion: e.target.value.trim() })} />
+                  </Field>
+                </>
               )}
             </Group>
             <Group key={v("flags")} name="flags" title="โมดูล" description="เปิดเฉพาะโมดูลที่มีระบบหลังบ้านรองรับจริง" value={s.flags} editable={editable}>

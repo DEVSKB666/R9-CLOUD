@@ -1,6 +1,8 @@
 import React from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { installNativeFeel } from "./app/shell/nativeFeel";
 document.documentElement.dataset.native = String(isTauri());
+installNativeFeel();
 import ReactDOM from "react-dom/client";
 import App from "./app/App";
 import { GlassProvider } from "./components/glassyui/glass-provider";

@@ -12,6 +12,8 @@ mod preview_cache;
 mod playback_issue;
 mod presets;
 mod legacy;
+mod updates;
+mod logs;
 mod remote;
 mod chords;
 mod fl_devices;
@@ -157,7 +159,7 @@ async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuer
         result["counts"]=Value::Object(counts);
         result["smart"]=serde_json::to_value(&smart)?;
         Ok(result)
-    }).await
+    }).await.inspect_err(|error| tracing::warn!(%error, "Category filters could not be read"))
 }
 #[tauri::command]
 fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool> {
@@ -170,8 +172,8 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
         let _ = app.emit("catalog-status", json!({ "status": status }));
         err(error)
     })?;
+    drive::after_sync(&app, &state.library, &result).await;
     let _ = app.emit("library-changed", ());
-    drive::announce(&app, &result);
     Ok(result)
 }
 #[tauri::command]
@@ -534,6 +536,18 @@ async fn choose_vault_folder(state: tauri::State<'_, State>) -> Response<Option<
 fn open_admin_web() -> Response<()> {
     open::that("https://admin.r9clubradio.com").map_err(err)
 }
+/// Pages the readiness check links to. Only these open: the page never passes a URL.
+fn help_link(name: &str) -> Option<&'static str> {
+    match name {
+        "loopmidi" => Some("https://www.tobias-erichsen.de/software/loopmidi.html"),
+        "fl-studio" => Some("https://www.image-line.com/fl-studio-download/"),
+        _ => None,
+    }
+}
+#[tauri::command]
+fn open_help_link(name: String) -> Response<()> {
+    open::that(help_link(&name).ok_or("Unknown link")?).map_err(err)
+}
 #[tauri::command]
 fn reveal_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
     let p = state.library.resolve_audio(&id).map_err(err)?;
@@ -607,12 +621,11 @@ fn cancel_google_sign_in() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter("r9_cloud=info")
-        .init();
+    logs::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -622,9 +635,9 @@ fn main() {
                 })
                 .build(),
         )
-        .on_page_load(|webview, payload| {
+        .on_page_load(|_webview, _payload| {
             #[cfg(dev)]
-            tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
+            tracing::info!(window=_webview.label(), origin=%_payload.url().origin().ascii_serialization(), event=?_payload.event(), "Development page navigation");
         })
         .setup(|app| {
             // The first launch after the SampleVault -> R9 CLOUD rename moves the
@@ -665,10 +678,12 @@ fn main() {
             std::thread::spawn(move || {
                 match drive::retire_legacy_previews(&cleanup){Ok(bytes) if bytes>0=>tracing::info!(bytes,"Retired legacy cloud listening cache"),Err(_)=>tracing::warn!("Legacy listening cache cleanup deferred"),_=>{}}
             });
-            std::fs::write(
-                data.join("drag-icon.png"),
-                include_bytes!("../icons/drag.png"),
-            )?;
+            // Written once, not on every launch.
+            let drag_icon = data.join("drag-icon.png");
+            let drag_png: &[u8] = include_bytes!("../icons/drag.png");
+            if std::fs::metadata(&drag_icon).map(|m| m.len() != drag_png.len() as u64).unwrap_or(true) {
+                std::fs::write(&drag_icon, drag_png)?;
+            }
             let state = State {
                 library: library.clone(),
                 player: playback::Player::new(),
@@ -711,6 +726,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             analyze_track,
+            updates::update_check,
+            updates::update_install,
+            updates::update_restart,
+            updates::update_notify,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,
@@ -775,6 +794,9 @@ fn main() {
             stems::start_stem_drag,
             chords::chords_fl_icon,
             fl_link::fl_link_status,
+            fl_link::fl_link_install,
+            open_help_link,
+            logs::open_logs_folder,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
             fl_link::fl_link_import,

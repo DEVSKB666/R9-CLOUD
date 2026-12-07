@@ -341,6 +341,7 @@ pub async fn reconcile(s: &AppState) -> Result<()> {
     }
     let rows=sqlx::query("SELECT e.drive_file_id AS file_id,j.name AS title,e.path FROM drive_archive_entries e JOIN drive_archive_jobs j ON j.id=e.job_id WHERE j.state='complete' AND e.state='verified' UNION ALL SELECT o.drive_id AS file_id,p.title,o.path FROM sampledrive_outputs o JOIN sampledrive_jobs j ON j.id=o.job_id JOIN sampledrive_packs p ON p.id=j.post_id WHERE j.state='complete' AND o.sha256!=''").fetch_all(&s.db).await?;
     reconcile_catalog(s).await?;
+    join_stray_packs(s).await?;
     let mut changed = false;
     for row in rows {
         let file: String = row.get("file_id");
@@ -551,11 +552,7 @@ pub async fn merge(
         .bind(&input.source_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE asset_registry SET pack_id=$1 WHERE pack_id=$2")
-        .bind(&target)
-        .bind(&input.source_id)
-        .execute(&mut *tx)
-        .await?;
+    move_files_tx(&mut tx, &input.source_id, &target).await?;
     for row in rows {
         let id: String = row.get("id");
         for table in ["asset_metadata_base", "asset_metadata_effective"] {
@@ -592,6 +589,82 @@ pub async fn merge(
     .await?;
     tx.commit().await?;
     Ok(axum::Json(json!({"ok":true})))
+}
+
+/// Points a pack's presets, extra files and registry rows at `target`.
+/// Samples move separately: each one also needs its metadata and a catalog event.
+async fn move_files_tx(tx: &mut sqlx::Transaction<'_, sqlx::Any>, source: &str, target: &str) -> Result<()> {
+    for table in ["presets", "catalog_extras", "asset_registry"] {
+        sqlx::query(&format!("UPDATE {table} SET pack_id=$1 WHERE pack_id=$2"))
+            .bind(target)
+            .bind(source)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// One upload made two packs when its presets (.fst) or extra files arrived
+/// under the folder's own pack id while its sounds went to the pack named
+/// after it (or the other way round, depending on which came first). A pack
+/// with no sounds whose name matches exactly one pack that has sounds is that
+/// same pack: its presets and files move there, and its id becomes an alias
+/// so later arrivals follow. Nothing is deleted.
+pub async fn join_stray_packs(s: &AppState) -> Result<usize> {
+    let strays = sqlx::query(
+        "SELECT p.id,p.title FROM packs p
+         WHERE NOT EXISTS(SELECT 1 FROM samples x WHERE x.pack_id=p.id)
+           AND NOT EXISTS(SELECT 1 FROM canonical_pack_aliases a WHERE a.target_id=p.id)
+           AND (EXISTS(SELECT 1 FROM presets r WHERE r.pack_id=p.id) OR EXISTS(SELECT 1 FROM catalog_extras e WHERE e.pack_id=p.id))",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    if strays.is_empty() {
+        return Ok(0);
+    }
+    let homes = sqlx::query("SELECT p.id,p.title FROM packs p WHERE EXISTS(SELECT 1 FROM samples x WHERE x.pack_id=p.id AND x.status='published')")
+        .fetch_all(&s.db)
+        .await?;
+    let mut by_name: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in &homes {
+        let key = Layout::canonical(&row.get::<String, _>("title")).key;
+        if !key.is_empty() {
+            by_name.entry(key).or_default().push(row.get("id"));
+        }
+    }
+    let mut joined = 0;
+    for row in strays {
+        let stray: String = row.get("id");
+        let title: String = row.get("title");
+        let key = Layout::canonical(&title).key;
+        // Two packs with sounds under one name: the team must choose.
+        let Some([home]) = by_name.get(&key).map(Vec::as_slice) else { continue };
+        if *home == stray {
+            continue;
+        }
+        let mut tx = s.db.begin().await?;
+        sqlx::query("INSERT INTO canonical_pack_aliases(alias_id,target_id) VALUES($1,$2) ON CONFLICT(alias_id) DO UPDATE SET target_id=excluded.target_id")
+            .bind(&stray)
+            .bind(home)
+            .execute(&mut *tx)
+            .await?;
+        move_files_tx(&mut tx, &stray, home).await?;
+        sqlx::query("UPDATE canonical_pack_files SET pack_id=$1 WHERE pack_id=$2").bind(home).bind(&stray).execute(&mut *tx).await?;
+        crate::metadata::audit_tx(
+            &mut tx,
+            "system",
+            "packs.join",
+            &stray,
+            json!({"packId": stray}),
+            json!({"packId": home}),
+            "Presets and files of one upload joined its sounds' pack",
+        )
+        .await?;
+        tx.commit().await?;
+        tracing::info!(%stray, %home, %title, "joined a pack split by arrival order");
+        joined += 1;
+    }
+    Ok(joined)
 }
 
 /// Repair legacy catalog projections in bounded transactions; no media or IDs change.

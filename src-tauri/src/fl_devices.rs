@@ -219,16 +219,33 @@ pub fn ensure_enabled(path: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Keep the device enabled: check now and whenever FL is closed.
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Keep the device enabled: check now and whenever FL is closed. reg.xml is
+/// read again only after it changes (FL writes it), and FL is looked for only then.
 pub fn watch() {
     let Some(path) = reg_path() else { return };
-    std::thread::spawn(move || loop {
-        match ensure_enabled(&path) {
-            Ok(true) => tracing::info!("Enabled R9 Chords Link in FL Studio's MIDI settings"),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "Could not update FL Studio's MIDI settings"),
+    std::thread::spawn(move || {
+        let mut checked = None;
+        loop {
+            let now = modified(&path);
+            if now.is_some() && now != checked {
+                if fl_running() {
+                    // Check again once FL is closed.
+                } else {
+                    match ensure_enabled(&path) {
+                        Ok(true) => tracing::info!("Enabled R9 Chords Link in FL Studio's MIDI settings"),
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(%error, "Could not update FL Studio's MIDI settings"),
+                    }
+                    // Our own write counts as seen.
+                    checked = modified(&path);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(15));
         }
-        std::thread::sleep(std::time::Duration::from_secs(15));
     });
 }
 
