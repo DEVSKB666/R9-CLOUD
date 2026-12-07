@@ -64,7 +64,10 @@ pub async fn discover(
     ));
     let own = hex::encode(Sha256::digest(context.pack_id.as_bytes()));
     let existing = crate::pack_registry::pack_titles(s, [own.clone(), crate::pack_registry::identity(&context.pack).0]).await?;
-    let pack = crate::pack_registry::arriving_pack(&context.pack, &context.pack_id, false, &existing);
+    let pack = match crate::pack_registry::folder_home(s, &context.pack_id).await? {
+        Some(home) => home,
+        None => crate::pack_registry::arriving_pack(&context.pack, &context.pack_id, false, &existing),
+    };
     let pack = crate::pack_registry::resolve(s, &pack).await?;
     let mut title = context.pack.clone();
     if let Some(row) =

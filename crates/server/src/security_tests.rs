@@ -5045,3 +5045,34 @@ async fn presets_split_from_their_sounds_join_the_pack() {
     assert_eq!(listed, 0);
     assert_eq!(crate::pack_registry::join_stray_packs(&s).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn an_upload_folder_is_one_pack_whatever_the_names() {
+    use sha2::{Digest, Sha256};
+    let (_dir, s) = setup().await;
+    // One top-level Drive folder: a sound in a subfolder and a preset beside it.
+    let folder = "drive:root1:topfolder";
+    let stray = hex::encode(Sha256::digest(folder.as_bytes()));
+    {
+        let db = s.sources.catalog.library.connect().unwrap();
+        db.execute("INSERT INTO drive_watches(id,name) VALUES('root1','Packs')", []).unwrap();
+        for (file, path) in [("f-sound", "Packs/Upload/Drums/kick.wav"), ("f-preset", "Packs/Upload/Presets/bass.fst")] {
+            db.execute(
+                "INSERT INTO drive_nodes(root_id,file_id,parent_id,payload,path,pack,pack_id,generation) VALUES('root1',?1,'p','{\"mimeType\":\"audio/wav\"}',?2,'Upload',?3,'g')",
+                rusqlite::params![file, path, folder],
+            ).unwrap();
+        }
+    }
+    let q = |sql: &'static str| sqlx::query(sql);
+    // Organization renamed the sounds' pack, so the names no longer match.
+    q("INSERT INTO packs(id,title,status,created_at) VALUES('named','Upload (Full Version)','published',1)").execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,'Upload','published',2)").bind(&stray).execute(&s.db).await.unwrap();
+    q("INSERT INTO samples(id,pack_id,name,filename,instrument,genre,kind,bytes,tags,waveform,sha256,rights_accepted,status,created_at) VALUES('s1','named','Kick','kick.wav','Kick','EDM','one-shot',1,'[]','[]','x',1,'published',1)").execute(&s.db).await.unwrap();
+    q("INSERT INTO source_assets(sample_id,root_id,file_id,payload) VALUES('s1','root1','f-sound','{}')").execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO presets(id,pack_id,name,filename,bytes,version,created_at) VALUES('p1',$1,'Bass','bass.fst',1,'1',1)").bind(&stray).execute(&s.db).await.unwrap();
+
+    assert_eq!(crate::pack_registry::folder_home(&s, folder).await.unwrap().as_deref(), Some("named"));
+    assert_eq!(crate::pack_registry::join_stray_packs(&s).await.unwrap(), 1);
+    let pack: String = sqlx::query_scalar("SELECT pack_id FROM presets WHERE id='p1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(pack, "named");
+}
