@@ -31,6 +31,8 @@ import {
   X,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
+import { AiSearchButton, useAiSearch } from "./shell/AiSearch";
+import { setAiResult } from "../lib/search/aiSearch";
 import { useDelivery } from "../hooks/useDelivery";
 import { useWindowLayout } from "../hooks/useWindowLayout";
 import { controlPlayback, usePlayback } from "../hooks/playback";
@@ -73,6 +75,7 @@ export default function App() {
     [notificationsOpen, setNotificationsOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const ai = useAiSearch(w);
   const soundsPage = w.page === "library" || w.page === "favorites";
   const inlineInspector =
     soundsPage && layout.mode === "wide" && inspectorOpen && !!w.selected;
@@ -217,9 +220,17 @@ export default function App() {
               placeholder={t(w.page === "midi" ? "Search MIDI files and packs" : w.page === "presets" ? "Search presets, packs and plugins" : "Search sounds, packs and instruments")}
               value={w.search}
               onChange={(e) => w.searchFor(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter on a sentence asks the AI for filters; short searches already run as you type.
+                if (e.key === "Enter" && ai.ready && w.page !== "midi" && w.page !== "presets") {
+                  e.preventDefault();
+                  void ai.run();
+                }
+              }}
             />
+            {w.page !== "midi" && w.page !== "presets" && <AiSearchButton {...ai} />}
             {w.search ? (
-              <IconButton label="Clear search" onClick={() => w.searchFor("")}>
+              <IconButton label="Clear search" onClick={() => { setAiResult(null); w.searchFor(""); }}>
                 <X size={14} />
               </IconButton>
             ) : (
@@ -366,6 +377,10 @@ export default function App() {
         {w.maintenance?.enabled && <div className="approval-banner" role="status">
           <CircleAlert size={16} />
           <span>{w.maintenance.message || t("Cloud services are temporarily under maintenance.")}</span>
+        </div>}
+        {!w.maintenance?.enabled && w.serviceStatus === "degraded" && <div className="approval-banner" role="status">
+          <CircleAlert size={16} />
+          <span>{t("Some cloud services are having trouble. Your local library keeps working, and the team has been alerted.")}</span>
         </div>}
         <UpdateBanner />
         {w.session.accessStatus === "pending" && (
