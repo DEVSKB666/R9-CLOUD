@@ -12,6 +12,7 @@ mod preview_cache;
 mod playback_issue;
 mod presets;
 mod legacy;
+mod updates;
 mod remote;
 mod chords;
 mod fl_devices;
@@ -711,6 +712,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             analyze_track,
+            updates::update_check,
+            updates::update_install,
+            updates::update_restart,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,

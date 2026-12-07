@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2, Palette, UserRound, Info, Sparkles, ExternalLink } from "lucide-react";
+import { ArrowUpCircle } from "lucide-react";
+import { UpdatesPanel } from "./UpdatesPanel";
 import { isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
@@ -465,6 +467,7 @@ export function SettingsPage({
               </Panel>
             </div>
           )}
+          {tab === "updates" && <UpdatesPanel />}
           {tab === "about" && <AboutPanel isOwner={session.role === "owner"} supportEmail={supportEmail} />}
         </>
       )}
@@ -479,6 +482,7 @@ const SECTIONS = [
   ["storage", "Storage", "DAW library and preview cache", HardDrive],
   ["connections", "Connections", "Server and Google Drive", Cloud],
   ["account", "Account", "Sign-in and access", UserRound],
+  ["updates", "Updates", "Version and release channel", ArrowUpCircle],
   ["about", "About", "Version, AI and support", Info],
 ] as const;
 

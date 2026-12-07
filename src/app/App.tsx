@@ -59,6 +59,7 @@ import { Player } from "./shell/Player";
 import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
 import { UpdateBanner } from "./shell/UpdateBanner";
+import { RequiredUpdate } from "./shell/RequiredUpdate";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ArtistsPage } from "../pages/artists/Artists";
 import {
@@ -389,6 +390,7 @@ export default function App() {
           <span>{t("Some cloud services are having trouble. Your local library keeps working, and the team has been alerted.")}</span>
         </div>}
         <UpdateBanner />
+      <RequiredUpdate />
         {w.session.accessStatus === "pending" && (
           <div className="approval-banner">
             <ShieldCheck size={16} />

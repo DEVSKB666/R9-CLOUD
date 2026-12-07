@@ -42,6 +42,7 @@ pub mod pack_registry;
 pub mod pack_genre;
 pub mod ai_jobs;
 pub mod ai_studio;
+pub mod app_updates;
 pub mod ai_router;
 pub mod presets;
 mod remote_audio;
@@ -465,6 +466,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(routes::health))
         .route("/v1/capabilities", get(routes::health))
+        .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))

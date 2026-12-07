@@ -597,19 +597,6 @@ h1, h2, h3,
 .media-catalog-row[aria-selected="true"], .media-catalog-row.active { box-shadow: inset 3px 0 0 var(--signal); }
 .media-thumb-glare { display: inline-flex; border-radius: 6px; }
 .media-plugin-tabs button[aria-pressed="true"] { color: var(--signal); border-color: color-mix(in srgb, var(--signal) 45%, transparent); background: var(--signal-soft); }
-.update-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 18px 8px;
-  padding: 8px 10px 8px 14px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--signal) 35%, transparent);
-  background: var(--signal-soft);
-  color: var(--text);
-}
-.update-banner > span { flex: 1; min-width: 0; }
-.update-banner > svg { color: var(--signal); flex-shrink: 0; }
 .page-loading { margin: 48px auto; display: block; color: var(--signal); }
 
 /* v4 canvas waveform: the canvas draws the shape; SVG keeps grid, playhead and cursor */

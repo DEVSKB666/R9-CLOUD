@@ -1,0 +1,222 @@
+/* Updates: the banner, the Settings panel and the required-update screen. */
+
+.update-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 18px 8px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--signal) 35%, transparent);
+  background: var(--signal-soft);
+  color: var(--text);
+}
+.update-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.update-banner-row > span {
+  flex: 1;
+  min-width: 0;
+}
+.update-banner-row > svg {
+  color: var(--signal);
+  flex-shrink: 0;
+}
+.update-banner .release-notes {
+  max-height: 180px;
+  overflow: auto;
+  padding: 0 4px 4px 26px;
+}
+.update-banner .flip {
+  transform: rotate(180deg);
+}
+
+.update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+  font-size: calc(12px * var(--font-scale));
+  color: var(--fog);
+  font-variant-numeric: tabular-nums;
+}
+.update-progress-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--paper) 12%, transparent);
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--signal);
+  transition: width 240ms var(--ease);
+}
+.update-progress-fill.indeterminate {
+  width: 35%;
+  animation: update-slide 1.2s var(--ease) infinite;
+}
+@keyframes update-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+.release-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: calc(13px * var(--font-scale));
+  color: var(--fog);
+  line-height: 1.55;
+}
+.release-notes h4 {
+  margin: 8px 0 2px;
+  color: var(--paper);
+  font-size: calc(13px * var(--font-scale));
+}
+.release-notes p {
+  margin: 0;
+}
+.release-note-item {
+  padding-left: 14px;
+  position: relative;
+}
+.release-note-item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.7em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+
+.update-panel,
+.update-options {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.update-panel header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.update-panel header > div {
+  flex: 1;
+  min-width: 200px;
+}
+.update-panel h2 {
+  margin: 0;
+  font-size: calc(18px * var(--font-scale));
+}
+.update-panel header p {
+  margin: 4px 0 0;
+  color: var(--fog);
+  font-size: calc(13px * var(--font-scale));
+}
+.update-panel-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--signal);
+  background: var(--signal-soft);
+}
+.update-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.update-facts dt {
+  color: var(--dim);
+  font-size: calc(11px * var(--font-scale));
+}
+.update-facts dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.update-notes h3 {
+  margin: 0 0 6px;
+  font-size: calc(14px * var(--font-scale));
+}
+.update-options {
+  margin-top: 14px;
+  gap: 0;
+  padding: 0;
+}
+.update-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+.update-option + .update-option {
+  border-top: 1px solid var(--line);
+}
+.update-option > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.update-option small {
+  color: var(--dim);
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* An app older than the Admin's minimum: nothing else until it updates. */
+.update-required {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--surface, #09090b) 92%, transparent);
+  backdrop-filter: blur(18px);
+}
+.update-required-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(480px, 100%);
+  padding: 28px;
+  border-radius: var(--r-shell);
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.update-required-card h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: calc(26px * var(--font-scale));
+  letter-spacing: -0.02em;
+}
+.update-required-card p {
+  margin: 0;
+  color: var(--fog);
+}
+.update-required-card .release-notes {
+  max-height: 200px;
+  overflow: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-progress-fill,
+  .update-progress-fill.indeterminate {
+    transition: none;
+    animation: none;
+  }
+}

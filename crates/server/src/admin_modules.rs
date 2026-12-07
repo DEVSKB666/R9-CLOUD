@@ -792,7 +792,7 @@ fn defaults(key: &str) -> Option<Value> {
         "storage" => json!({"quotaBytes": 0}),
         "notifications" => json!({"failedJobs": true, "serviceDown": true, "backupFailures": true, "storageWarningPercent": 85, "discord": false}),
         "flags" => json!({"plugins": false, "backups": true, "analytics": true, "releases": true, "billing": false}),
-        "updates" => json!({"defaultChannel": "stable"}),
+        "updates" => json!({"defaultChannel": "stable", "minimumVersion": ""}),
         "packs.featured" => json!({"ids": []}),
         // Which jobs the AI may do, and how many AI calls a day at most. The model
         // is chosen from the router's live list in its own endpoint.
@@ -839,6 +839,9 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
         "updates" => {
             if obj.get("defaultChannel").and_then(Value::as_str).is_some_and(|c| c != "stable" && c != "beta") {
                 return bad("Channel must be stable or beta");
+            }
+            if obj.get("minimumVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty() && crate::app_updates::version_of(v).is_none()) {
+                return bad("Minimum version must look like 0.2.0");
             }
         }
         "flags" => {
@@ -906,6 +909,8 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
         "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,
+        "updates": crate::app_updates::status(&s).await,
+        "flags": setting(&s, "flags").await,
     }))))
 }
 
@@ -1265,7 +1270,7 @@ fn asset_platform(name: &str) -> (&'static str, &'static str) {
     (os, arch)
 }
 
-async fn fetch_releases(force: bool) -> ApiResult<Value> {
+pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
     if !force {
         if let Some((at, value)) = RELEASE_CACHE.lock().unwrap().as_ref() {
             if at.elapsed() < Duration::from_secs(300) {

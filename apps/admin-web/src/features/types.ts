@@ -131,7 +131,7 @@ export interface SettingsResponse {
     storage: { quotaBytes: number };
     notifications: { failedJobs: boolean; serviceDown: boolean; backupFailures: boolean; storageWarningPercent: number; discord: boolean };
     flags: { plugins: boolean; backups: boolean; analytics: boolean; releases: boolean; billing: boolean };
-    updates: { defaultChannel: "stable" | "beta" };
+    updates: { defaultChannel: "stable" | "beta"; minimumVersion?: string };
     "packs.featured": { ids: string[] };
     ai: { model: string; genre: boolean; covers: boolean; sounds: boolean; descriptions: boolean; artists: boolean; search: boolean; collections: boolean; digest: boolean; dailyLimit: number };
   };

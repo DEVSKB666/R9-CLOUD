@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "../lib/api";
+import { configureUpdates } from "../lib/updates";
 
 type Announcement = {
   id: string;
@@ -16,6 +17,10 @@ type DesktopStatus = {
   announcements: Announcement[];
   /** How the cloud service is doing: "degraded" when a core service on the server is down. */
   serviceStatus?: "ok" | "degraded" | "maintenance";
+  /** Channel, minimum version and newest release the Admin manages. */
+  updates?: { channel: string; minimumVersion: string; latest: { version: string; notes: string; publishedAt: string } | null };
+  /** Feature switches the Admin turns on and off without a new release. */
+  flags?: Record<string, boolean>;
 };
 
 const READ_UNTIL = "r9.desktop-announcements.read-until";
@@ -37,6 +42,7 @@ export function useDesktopStatus() {
         if (active && Array.isArray(value.announcements) && value.maintenance) {
           latest.current = value.announcements;
           setStatus(value);
+          configureUpdates(value.updates);
         }
       } catch {
         // The last known announcement list remains available during a disconnect.
@@ -66,6 +72,7 @@ export function useDesktopStatus() {
     maintenance: status?.maintenance,
     supportEmail: status?.supportEmail,
     serviceStatus: status?.serviceStatus ?? "ok",
+    flags: status?.flags ?? {},
     announcements: (status?.announcements ?? []).map((announcement) => ({
       ...announcement,
       read: announcement.createdAt <= readUntil,
