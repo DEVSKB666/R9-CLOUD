@@ -12,6 +12,7 @@ import { genreKeys } from "@/features/genres/genre-picker";
 import { api } from "@/lib/api";
 import { formatNumber, formatRelative } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
+import { AiCollections } from "./ai-collections";
 import { Group, type Groups, Toggle } from "./parts";
 
 export const aiKeys = { status: ["ai", "status"] as const, models: ["ai", "models"] as const, activity: ["ai", "activity"] as const };
@@ -31,6 +32,8 @@ const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit">; label: str
   { key: "descriptions", label: "เขียนคำอธิบายและแท็กของแพ็ก", description: "ร่างคำอธิบายสั้นและแท็กให้แพ็กที่ยังว่าง ผู้ใช้เห็นในแอป แก้ทับได้เสมอ" },
   { key: "artists", label: "หาศิลปินของแพ็ก", description: "อ่านชื่อศิลปินจากชื่อแพ็ก ผูกกับหน้าศิลปิน หรือสร้างหน้าร่างให้ตรวจก่อนเผยแพร่" },
   { key: "search", label: "ค้นหาด้วยภาษาธรรมดาในแอป", description: "ผู้ใช้พิมพ์ประโยคธรรมดา AI แปลงเป็นตัวกรองแนว ชนิด BPM และคีย์" },
+  { key: "collections", label: "ร่างคอลเลกชันประจำสัปดาห์", description: "ทุกวันจันทร์ AI จัดชุดเสียงตามธีมให้ทีมตรวจ เผยแพร่เมื่อทีมกดเท่านั้น" },
+  { key: "digest", label: "สรุปประจำวันทาง Discord", description: "ทุกเช้า 8 โมง ส่งสรุปผู้ใช้ใหม่ การฟัง งานของ AI และสิ่งที่ต้องจัดการ" },
 ];
 
 function Connection({ editable }: { editable: boolean }) {
@@ -160,7 +163,7 @@ function AiActivity({ editable }: { editable: boolean }) {
   return (
     <Panel>
       <PanelHeader title="สิ่งที่ AI ทำ" description="ผลล่าสุดของ AI อัปเดตเองเมื่อมีงานใหม่ ยกเลิกผลไหนได้ทันที ค่าเดิมกลับมาเหมือนก่อน AI แก้" />
-      <div className="grid grid-cols-2 gap-px border-b border-border bg-border sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-px border-b border-border bg-border sm:grid-cols-3 lg:grid-cols-6">
         {fields.map((f) => {
           const Icon = KINDS[f].icon;
           const active = kind === f;
@@ -247,6 +250,7 @@ export function AiSection({ value, editable, canEditCatalog }: { value: Groups["
           </>
         )}
       </Group>
+      <AiCollections editable={canEditCatalog} canSendDigest={editable} />
       <AiActivity editable={canEditCatalog} />
     </div>
   );

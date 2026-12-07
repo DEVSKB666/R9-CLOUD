@@ -91,6 +91,8 @@ pub struct SearchQuery {
     pub bpm_max: Option<f64>,
     pub favorites: bool,
     pub collection_id: Option<String>,
+    /// Only these sounds (a featured collection from the server), at most 200.
+    pub ids: Vec<String>,
     pub category_id: Option<String>,
     pub sort: Option<String>,
     pub limit: Option<u32>,

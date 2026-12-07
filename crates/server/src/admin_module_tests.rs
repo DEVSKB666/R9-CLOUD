@@ -399,6 +399,24 @@ async fn draft_pack_can_be_created_edited_and_deleted_without_becoming_public() 
     assert!(!remaining["packs"].as_array().unwrap().iter().any(|pack| pack["id"] == id));
 }
 
+#[test]
+fn one_upload_lands_in_one_pack_while_it_arrives() {
+    use std::collections::HashMap;
+    let title = "MusiCore - LOST Vol.2 Progressive House Sample Pack";
+    let named = crate::pack_registry::identity(title).0;
+    let own = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"drive:folder-lost-2"));
+    let arriving = |existing: &HashMap<String, String>| crate::pack_registry::arriving_pack(title, "drive:folder-lost-2", false, existing);
+    // Before organization runs, the first sounds use the folder's own pack.
+    assert_eq!(arriving(&HashMap::new()), own);
+    assert_eq!(arriving(&HashMap::from([(own.clone(), title.to_owned())])), own);
+    // Once organization made the named pack, every later batch joins it, though
+    // the folder's own pack still exists: this is what split the upload in two.
+    let both = HashMap::from([(own.clone(), title.to_owned()), (named.clone(), title.to_owned())]);
+    assert_eq!(arriving(&both), named);
+    // Archives keep their own identity.
+    assert_eq!(crate::pack_registry::arriving_pack(title, "drive:folder-lost-2", true, &HashMap::new()), own);
+}
+
 #[tokio::test]
 async fn desktop_status_publishes_only_opted_in_announcements_and_maintenance_can_be_reversed() {
     let (_dir, s) = setup().await;
@@ -468,7 +486,9 @@ async fn mock_ai_router() -> String {
                 return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
             }
             let asked = body["messages"].to_string();
-            let content = if asked.contains("into natural, friendly Thai") {
+            let content = if asked.contains("weekly collection of sounds") {
+                "{\"title\":\"House กลองแน่น\",\"description\":\"ชุดกลองแนว House สำหรับเริ่มเพลง\",\"items\":[0,1,2,3,4,5,6,7,8],\"confidence\":0.85}"
+            } else if asked.contains("into natural, friendly Thai") {
                 "{\"th\":\"ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น\"}"
             } else if asked.contains("store descriptions") {
                 "{\"description\":\"Bouncy disco house loops with funky synths and chopped vocals.\",\"tags\":[\"disco\",\"funky\"],\"confidence\":0.9}"
@@ -628,6 +648,36 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let off = json!({"value": {"search": false}, "reason": "Pause AI search in the app"});
     assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
     assert_eq!(call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "dark techno"})).await.0, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Weekly collection: the AI drafts, the team publishes, the app sees only published ones.
+    for i in 0..12 {
+        sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES($1,'lenno',$2,'k.wav',10,'published',$1,$3)")
+            .bind(format!("hk{i}")).bind(format!("House kick {i}")).bind(100 + i).execute(&s.db).await.unwrap();
+    }
+    assert_eq!(call(&s, "POST", "/v1/admin/collections/generate", DAVE, Value::Null).await.0, StatusCode::FORBIDDEN);
+    let (status, made) = call(&s, "POST", "/v1/admin/collections/generate", CAROL, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await.1["collections"], json!([]), "a draft is not shown");
+    let (_, listed) = call(&s, "GET", "/v1/admin/collections", DAVE, Value::Null).await;
+    let draft = &listed["collections"][0];
+    assert_eq!((draft["title"].as_str(), draft["status"].as_str(), draft["samples"].as_array().map(Vec::len)), (Some("House กลองแน่น"), Some("draft"), Some(9)), "{listed}");
+    let rename = json!({"title": "House Drums ประจำสัปดาห์", "description": ""});
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/update"), CAROL, rename).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/publish"), CAROL, json!({})).await.0, StatusCode::OK);
+    let (_, shown) = call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await;
+    assert_eq!((shown["collections"][0]["title"].as_str(), shown["collections"][0]["sampleIds"].as_array().map(Vec::len)), (Some("House Drums ประจำสัปดาห์"), Some(9)), "{shown}");
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/explode"), CAROL, json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/archive"), CAROL, json!({})).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await.1["collections"], json!([]));
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action LIKE 'collection.%'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(audited, 3);
+
+    // The daily summary needs Discord; it is collected from live counts.
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/digest", OWNER, Value::Null).await.0, StatusCode::CONFLICT);
+    let digest = crate::ai_studio::collect_digest(&s).await.unwrap();
+    assert!(digest.ai.iter().any(|(field, n)| field == "aiThai" && *n >= 1), "{digest:?}");
+    assert_eq!(digest.drafts, 0);
 }
 
 #[tokio::test]

@@ -829,6 +829,11 @@ impl Library {
             );
             values.push(Value::Text(id.clone()));
         }
+        if !query.ids.is_empty() {
+            let ids: Vec<&String> = query.ids.iter().take(200).collect();
+            conditions.push(format!("s.id IN ({})", vec!["?"; ids.len()].join(",")));
+            values.extend(ids.into_iter().map(|id| Value::Text(id.clone())));
+        }
         if let Some(path) = query.folder_path.as_ref().filter(|p| !p.is_empty()) {
             conditions.push("(json_extract(s.payload,'$.folderPath')=? OR substr(json_extract(s.payload,'$.folderPath'),1,length(?)+1)=? || '/')".into());
             for _ in 0..3 {

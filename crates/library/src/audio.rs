@@ -22,6 +22,18 @@ impl Audio {
     pub fn duration(&self) -> f64 {
         self.frames() as f64 / self.sample_rate as f64
     }
+    /// Up to `seconds` of audio centred in the track: a song's tempo and key
+    /// read better from its middle than from an intro.
+    pub fn middle(&self, seconds: f64) -> Audio {
+        let channels = self.channels.max(1) as usize;
+        let want = ((seconds * self.sample_rate as f64) as usize).min(self.frames());
+        let start = (self.frames() - want) / 2;
+        Audio {
+            samples: self.samples[start * channels..(start + want) * channels].to_vec(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        }
+    }
     pub fn mono(&self) -> Vec<f32> {
         self.samples
             .chunks_exact(self.channels as usize)
@@ -581,5 +593,18 @@ pub fn validate_audio_extension(path: &Path) -> Result<&str> {
         Ok(ext)
     } else {
         bail!("Supported formats: WAV, AIFF, FLAC and MP3")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_of_a_track_is_taken_whole_frames() {
+        let audio = Audio { samples: (0..200).map(|v| v as f32).collect(), sample_rate: 10, channels: 2 };
+        let mid = audio.middle(4.0);
+        assert_eq!((mid.frames(), mid.samples[0], mid.samples[1]), (40, 60.0, 61.0));
+        assert_eq!(audio.middle(60.0).frames(), 100, "a short track is used whole");
     }
 }

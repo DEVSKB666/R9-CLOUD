@@ -130,7 +130,8 @@ async fn main() -> anyhow::Result<()> {
         samplevault_server::cover_backfill::start(state.clone());
         samplevault_server::cover_search::start(state.clone());
         samplevault_server::pack_genre::start(state.clone());
-        samplevault_server::ai_jobs::start(state);
+        samplevault_server::ai_jobs::start(state.clone());
+        samplevault_server::ai_studio::start(state);
         samplevault_server::hardening::shutdown_signal().await;
         return Ok(());
     }

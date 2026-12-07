@@ -67,10 +67,11 @@ pub fn identity(title: &str) -> (String, String, String) {
     )
 }
 /// Where a sound from a Drive folder (not an archive) goes before pack
-/// organization places it. Its folder's own id, unless that folder has no pack
-/// yet and organization already made the pack of that exact name: then that
-/// pack, so a pack still arriving does not show twice under one name. Two
-/// different folders that share a name still get their own packs.
+/// organization places it: the pack organization made for its name when that
+/// pack exists, otherwise its folder's own id. The named pack wins even when the
+/// folder's own pack exists too. Checking the folder's pack first split one
+/// upload in two: organization moved the first sounds to the named pack while
+/// every later batch kept filling the folder's pack.
 pub fn arriving_pack(
     title: &str,
     source_identity: &str,
@@ -78,7 +79,7 @@ pub fn arriving_pack(
     existing: &std::collections::HashMap<String, String>,
 ) -> String {
     let own = hex::encode(Sha256::digest(source_identity.as_bytes()));
-    if from_archive || existing.contains_key(&own) || Layout::canonical(title).key.is_empty() {
+    if from_archive || Layout::canonical(title).key.is_empty() {
         return own;
     }
     let named = identity(title).0;

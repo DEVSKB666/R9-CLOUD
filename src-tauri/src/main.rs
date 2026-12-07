@@ -410,6 +410,25 @@ fn every_registered_ipc_command_has_a_manifest_and_main_window_permission() {
         assert!(permissions.iter().any(|p| p.as_str() == Some(permission.as_str())), "{command} denied to main window");
     }
 }
+/// Tempo and key of a song the user chose, read on this computer from the
+/// middle of the track. The file is not uploaded anywhere.
+#[tauri::command]
+async fn analyze_track(path: String) -> Response<Value> {
+    blocking(move || {
+        let path = std::path::PathBuf::from(path);
+        anyhow::ensure!(path.is_file(), "Choose an audio file");
+        let audio = samplevault_library::audio::decode_long(&path)?;
+        let duration = audio.duration();
+        let found = samplevault_library::audio::analyze(&audio.middle(30.0));
+        Ok(json!({
+            "bpm": found.bpm.map(|b| (b * 10.0).round() / 10.0),
+            "key": found.key,
+            "duration": duration,
+            "name": path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+        }))
+    })
+    .await
+}
 #[tauri::command]
 async fn warm_preview(_app: tauri::AppHandle,state: tauri::State<'_,State>,id:String)->Response<()> {
     let prefetch = state.inner().clone();
@@ -679,6 +698,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            analyze_track,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,
