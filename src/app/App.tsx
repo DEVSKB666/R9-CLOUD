@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Wand2,
   X,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
@@ -45,6 +46,7 @@ const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m
 const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default: m.SignIn })));
 const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
 const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
+const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -357,6 +359,10 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <ChordsPage notify={w.notify} />
             </Suspense>
+          ) : w.page === "studio" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <StudioPage w={w} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -455,6 +461,7 @@ export default function App() {
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
             { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
+            { label: t("AI Studio"), icon: <Wand2 size={20} />, onClick: () => navigate("studio"), active: w.page === "studio" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
         />
@@ -592,6 +599,12 @@ function Sidebar({
               page: "chords",
               label: "Chords from bass",
               Icon: KeyboardMusic,
+              count: 0,
+            },
+            {
+              page: "studio",
+              label: "AI Studio",
+              Icon: Wand2,
               count: 0,
             },
           ] as const

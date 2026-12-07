@@ -19,6 +19,7 @@ import { EmptyCrate, EqBars, SearchWave, UnpluggedCable } from "../../components
 import { parseSmartQuery } from "../../lib/search/smartQuery";
 import { PackCard } from "../packs/PackCard";
 import { AiBadge, AiSearchChips } from "../../app/shell/AiSearch";
+import { FeaturedChip, FeaturedCollections } from "./FeaturedCollections";
 import { usePackInfo } from "../../hooks/usePackInfo";
 
 /** Shows which filters were understood from a natural-language search. */
@@ -249,6 +250,7 @@ export function LibraryView({
     w.query.tag,
     w.query.folderPath,
     w.query.downloaded,
+    w.query.ids?.length,
   ].filter(Boolean);
   const pack = w.packs.find((p) => p.id === w.pack);
   const info = usePackInfo(pack?.id);
@@ -368,6 +370,7 @@ export function LibraryView({
         </div>
       )}
       <CatalogFilters w={w} />
+      {w.page === "library" && !filtered && !w.search && <FeaturedCollections w={w} />}
       {w.page === "library" && !filtered && w.packs.length > 0 && (
         <section className="pack-strip" aria-label={t("Your sample packs")}>
           <div className="section-caption">
@@ -392,6 +395,7 @@ export function LibraryView({
       {checked.length>0&&<div className="batch-prepare-toolbar"><PackPrepare ids={checked}/><button className="text-button" onClick={()=>setChecked([])}>ยกเลิกการเลือก</button></div>}
       <SmartSearchHint search={w.search} />
       <AiSearchChips w={w} />
+      <FeaturedChip w={w} />
       <div className="library-toolbar">
         <div
           className="type-segments"

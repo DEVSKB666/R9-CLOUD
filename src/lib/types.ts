@@ -63,6 +63,8 @@ export interface Query {
   bpmMax?: number;
   favorites?: boolean;
   collectionId?: string;
+  /** Only these sounds: a featured collection from the server. */
+  ids?: string[];
   categoryId?: string;
   sort?: string;
   limit?: number;
@@ -131,7 +133,7 @@ export interface Session {
   userId?: string;
   error?: string;
 }
-export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "stems" | "chords";
+export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "stems" | "chords" | "studio";
 export interface Preset {
   id: string;
   name: string;
