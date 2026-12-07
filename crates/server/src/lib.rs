@@ -38,6 +38,7 @@ mod pilot_media_cache;
 pub mod taxonomy_admin;
 pub mod pack_registry;
 pub mod pack_genre;
+pub mod ai_router;
 pub mod presets;
 mod remote_audio;
 pub mod routes;
@@ -524,6 +525,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/pack-genres", get(pack_genre::list))
         .route("/v1/admin/pack-genres/lookup", post(pack_genre::lookup_now))
         .route("/v1/admin/packs/{id}/genre", put(pack_genre::set))
+        .route("/v1/admin/pack-genres/retry", post(pack_genre::retry))
+        .route("/v1/admin/ai", get(ai_router::status))
+        .route("/v1/admin/ai/models", get(ai_router::list_models))
+        .route("/v1/admin/ai/key", put(ai_router::set_key))
+        .route("/v1/admin/ai/model", put(ai_router::set_model))
+        .route("/v1/admin/ai/test", post(ai_router::test))
         .route("/v1/admin/packs/{id}/cover", put(covers::select_pack))
         .route(
             "/v1/admin/assets/{id}/cover-candidates",

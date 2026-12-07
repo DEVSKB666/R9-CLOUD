@@ -1,0 +1,292 @@
+//! The owner's AI router (9router on the same host), an OpenAI-compatible API.
+//! Used to name a pack's genre when its title does not say it. The key is sealed
+//! on disk like the Serper key and never leaves the server; the model is chosen
+//! in Admin from the list the router reports.
+use crate::{
+    error::{ApiError, ApiResult},
+    AppState,
+};
+use anyhow::{Context, Result};
+use axum::{extract::State, http::StatusCode, Json};
+use samplevault_library::sound_types::genre_names;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The AI must be at least this sure, else the pack waits for the owner.
+const MIN_CONFIDENCE: f64 = 0.6;
+/// Genres the AI may give one pack.
+const MAX_GENRES: usize = 2;
+/// Sound names sent with the title as context.
+const SAMPLE_NAMES: i64 = 40;
+
+fn base_url() -> String {
+    std::env::var("AI_ROUTER_URL")
+        .unwrap_or_else(|_| "http://host.docker.internal:20129/v1".into())
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn key_path(s: &AppState) -> std::path::PathBuf {
+    s.config.cloud_data_dir.join("ai-router-key.sealed")
+}
+
+pub(crate) async fn key(s: &AppState) -> Result<Option<String>> {
+    if let Ok(v) = std::env::var("AI_ROUTER_KEY") {
+        if !v.trim().is_empty() {
+            return Ok(Some(v));
+        }
+    }
+    match tokio::fs::read_to_string(key_path(s)).await {
+        Ok(v) => Ok(Some(crate::connections::unseal(&s.config, &v)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The model chosen in Admin ("" until one is chosen).
+pub(crate) async fn model(s: &AppState) -> Result<String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key='ai'")
+        .fetch_optional(&s.db)
+        .await?;
+    Ok(raw
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .and_then(|v| v["model"].as_str().map(str::to_owned))
+        .unwrap_or_default())
+}
+
+/// Key and model, when the AI lookup can run.
+pub(crate) async fn ready(s: &AppState) -> Result<Option<(String, String)>> {
+    let model = model(s).await?;
+    if model.is_empty() {
+        return Ok(None);
+    }
+    Ok(key(s).await?.map(|k| (k, model)))
+}
+
+async fn get_json(s: &AppState, api_key: &str, path: &str, body: Option<Value>, timeout: u64) -> Result<Value> {
+    let url = format!("{}{path}", base_url());
+    let request = match &body {
+        Some(body) => s.http.post(url).json(body),
+        None => s.http.get(url),
+    };
+    let response = request
+        .timeout(std::time::Duration::from_secs(timeout))
+        .bearer_auth(api_key)
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub(crate) async fn models(s: &AppState, api_key: &str) -> Result<Vec<String>> {
+    let data = get_json(s, api_key, "/models", None, 15).await?;
+    let mut ids: Vec<String> = data["data"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// What the AI decided about a pack, already checked against the vocabulary.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Verdict {
+    pub genres: Vec<String>,
+    pub reason: String,
+}
+
+/// Read the model's reply: JSON (possibly inside a code fence), genres from the
+/// vocabulary only, and sure enough. Anything else is "not found".
+pub(crate) fn parse_verdict(content: &str) -> Option<Verdict> {
+    let start = content.find('{')?;
+    let end = content.rfind('}')?;
+    let value: Value = serde_json::from_str(content.get(start..=end)?).ok()?;
+    let confidence = value["confidence"].as_f64().unwrap_or(0.0);
+    if confidence < MIN_CONFIDENCE {
+        return None;
+    }
+    let mut genres: Vec<String> = Vec::new();
+    for g in value["genres"].as_array()?.iter().filter_map(Value::as_str) {
+        let known = genre_names().find(|n| n.eq_ignore_ascii_case(g.trim()));
+        if let Some(known) = known {
+            if !genres.iter().any(|x| x == known) && genres.len() < MAX_GENRES {
+                genres.push(known.to_owned());
+            }
+        }
+    }
+    if genres.is_empty() {
+        return None;
+    }
+    let reason: String = value["reason"].as_str().unwrap_or("").chars().take(300).collect();
+    Some(Verdict { genres, reason })
+}
+
+/// Ask the model for a pack's genre from its title and some of its sound names.
+pub(crate) async fn classify_pack(s: &AppState, api_key: &str, model: &str, pack: &str, title: &str) -> Result<Option<Verdict>> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM samples WHERE pack_id=$1 ORDER BY name LIMIT $2")
+        .bind(pack)
+        .bind(SAMPLE_NAMES)
+        .fetch_all(&s.db)
+        .await?;
+    let vocabulary = genre_names().collect::<Vec<_>>().join(", ");
+    let system = format!(
+        "You label music sample packs (as sold on Splice, Loopmasters and similar stores) with their musical genre. \
+         Use what you know about the pack, its label and its artist, and the sound names. \
+         Choose one or two genres ONLY from this list: {vocabulary}. \
+         Reply with JSON only: {{\"genres\": [\"...\"], \"confidence\": 0.0-1.0, \"reason\": \"one short sentence\"}}. \
+         If you do not know, reply {{\"genres\": [], \"confidence\": 0, \"reason\": \"unknown\"}}."
+    );
+    let user = format!("Pack title: {title}\nSome sound names:\n{}", names.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"));
+    let body = json!({
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 200,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    });
+    let data = get_json(s, api_key, "/chat/completions", Some(body), 45).await?;
+    let content = data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?;
+    Ok(parse_verdict(content))
+}
+
+pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
+    let status = error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status);
+    tracing::warn!(?status, "AI router request failed");
+    let (code, message) = match status {
+        Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => ("AI_ROUTER_REJECTED", "9router rejected the key. Create a key in the 9router dashboard and save it again."),
+        Some(_) => ("AI_ROUTER_FAILED", "9router could not answer. Check the model is available in 9router."),
+        None => ("AI_ROUTER_UNREACHABLE", "The server cannot reach 9router. Check that the ai-relay service is running."),
+    };
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, code, message.into())
+}
+
+/// Admin: whether the AI lookup is set up.
+pub async fn status(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({ "configured": key(&s).await?.is_some(), "model": model(&s).await? })))
+}
+
+/// Admin: the models 9router offers, to choose from.
+pub async fn list_models(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::SettingsWrite>) -> ApiResult<Json<Value>> {
+    let api_key = key(&s).await?.ok_or_else(|| ApiError::config("9router"))?;
+    let models = models(&s, &api_key).await.map_err(router_error)?;
+    Ok(Json(json!({ "models": models })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyInput {
+    api_key: String,
+}
+
+/// Admin: save (sealed) or remove the 9router key. The key is never returned.
+pub async fn set_key(
+    State(s): State<AppState>,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
+    Json(input): Json<KeyInput>,
+) -> ApiResult<Json<Value>> {
+    let api_key = input.api_key.trim();
+    let path = key_path(&s);
+    if api_key.is_empty() {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::from(e).into()),
+        }
+    } else {
+        if api_key.len() < 8 || api_key.len() > 512 || api_key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(ApiError::bad("Enter the API key from the 9router dashboard"));
+        }
+        // Check it works before keeping it.
+        models(&s, api_key).await.map_err(router_error)?;
+        crate::cover_search::write_sealed(&s, &path, api_key).await?;
+        crate::pack_genre::retry_waiting(&s).await?;
+    }
+    let mut tx = s.db.begin().await?;
+    crate::metadata::audit_tx(
+        &mut tx,
+        &owner.sub,
+        "ai.router.key",
+        "9router",
+        json!(null),
+        json!({ "configured": !api_key.is_empty() }),
+        "Owner changed the AI router key",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "configured": !api_key.is_empty() })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelInput {
+    model: String,
+}
+
+/// Admin: choose the model, from the router's own list.
+pub async fn set_model(
+    State(s): State<AppState>,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
+    Json(input): Json<ModelInput>,
+) -> ApiResult<Json<Value>> {
+    let api_key = key(&s).await?.ok_or_else(|| ApiError::config("9router"))?;
+    let available = models(&s, &api_key).await.map_err(router_error)?;
+    if !available.iter().any(|m| *m == input.model) {
+        return Err(ApiError::bad("Choose a model 9router offers"));
+    }
+    let before = model(&s).await?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("INSERT INTO app_settings(key,value,updated_by,updated_at) VALUES('ai',$1,$2,$3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind(json!({ "model": input.model }).to_string())
+        .bind(&owner.sub)
+        .bind(crate::routes::now())
+        .execute(&mut *tx)
+        .await?;
+    crate::metadata::audit_tx(&mut tx, &owner.sub, "ai.router.model", "9router", json!({ "model": before }), json!({ "model": input.model }), "Owner chose the AI model")
+        .await?;
+    tx.commit().await?;
+    // Packs that waited for a lookup get one now.
+    crate::pack_genre::retry_waiting(&s).await?;
+    Ok(Json(json!({ "model": input.model })))
+}
+
+/// Admin: one real question, to see the chosen model answer.
+pub async fn test(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::SettingsWrite>) -> ApiResult<Json<Value>> {
+    let (api_key, model) = ready(&s).await?.ok_or_else(|| ApiError::config("9router"))?;
+    let started = std::time::Instant::now();
+    let body = json!({
+        "model": model, "temperature": 0, "max_tokens": 20,
+        "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+    });
+    let data = get_json(&s, &api_key, "/chat/completions", Some(body), 45).await.map_err(router_error)?;
+    let answer = data["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().chars().take(40).collect::<String>();
+    if answer.is_empty() {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI_ROUTER_FAILED", "The model returned an empty answer.".into()));
+    }
+    Ok(Json(json!({ "ok": true, "model": model, "ms": started.elapsed().as_millis() as u64 })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sure_answer_from_the_vocabulary_is_kept() {
+        let v = parse_verdict("```json\n{\"genres\":[\"house\",\"Deep House\",\"Techno\"],\"confidence\":0.8,\"reason\":\"Lenno makes house\"}\n```").unwrap();
+        assert_eq!(v.genres, ["House", "Deep House"]);
+        assert_eq!(v.reason, "Lenno makes house");
+    }
+
+    #[test]
+    fn unsure_unknown_or_broken_answers_are_not_used() {
+        assert_eq!(parse_verdict("{\"genres\":[\"House\"],\"confidence\":0.4}"), None);
+        assert_eq!(parse_verdict("{\"genres\":[\"Polka Fusion\"],\"confidence\":0.9}"), None);
+        assert_eq!(parse_verdict("{\"genres\":[],\"confidence\":0,\"reason\":\"unknown\"}"), None);
+        assert_eq!(parse_verdict("I think it is house music"), None);
+        assert_eq!(parse_verdict("{\"genres\": \"House\", \"confidence\": 1}"), None);
+    }
+}

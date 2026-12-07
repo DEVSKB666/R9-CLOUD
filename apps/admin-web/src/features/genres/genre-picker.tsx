@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 const MAX = 3;
 export const genreKeys = { options: ["genres", "options"] as const, packs: ["genres", "packs"] as const };
 
-export const GENRE_SOURCE: Record<string, string> = { admin: "ตั้งเอง", title: "จากชื่อแพ็ก", web: "จากเว็บ", "": "ยังไม่มีแนว" };
+export const GENRE_SOURCE: Record<string, string> = { admin: "ตั้งเอง", title: "จากชื่อแพ็ก", web: "จากเว็บ", ai: "จาก AI", "": "ยังไม่มีแนว" };
 
 export function useGenreOptions(enabled = true) {
   return useQuery({
@@ -33,8 +33,8 @@ export function GenrePicker({ packId, current, onSaved }: { packId: string; curr
     success: (r) => ((r as { genres: string[] }).genres.length ? "บันทึกแนวแล้ว เสียงทั้งแพ็กจะอัปเดตภายในไม่กี่นาที" : "ล้างแนวแล้ว ระบบจะหาให้อัตโนมัติ"),
     invalidate: [genreKeys.packs, keys.packs, keys.library],
   });
-  const lookup = useAction((id: string) => api<{ state: string; genres?: string[] }>("v1/admin/pack-genres/lookup", { method: "POST", body: { packId: id } }), {
-    success: (r) => (r.state === "found" ? `พบแนว: ${(r.genres ?? []).join(", ")}` : r.state === "admin" ? "แพ็กนี้ตั้งแนวเองไว้แล้ว" : "หาไม่เจอ เลือกแนวเองได้เลย"),
+  const lookup = useAction((id: string) => api<{ state: string; genres?: string[]; reason?: string }>("v1/admin/pack-genres/lookup", { method: "POST", body: { packId: id } }), {
+    success: (r) => (r.state === "found" ? `พบแนว: ${(r.genres ?? []).join(", ")}${r.reason ? ` (${r.reason})` : ""}` : r.state === "admin" ? "แพ็กนี้ตั้งแนวเองไว้แล้ว" : "หาไม่เจอ เลือกแนวเองได้เลย"),
     invalidate: [genreKeys.packs, keys.packs, keys.library],
   });
   const changed = chosen.join("|") !== current.join("|");
