@@ -517,6 +517,22 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let (status, tested) = call(&s, "POST", "/v1/admin/ai/test", OWNER, Value::Null).await;
     assert_eq!((status, tested["ok"].as_bool()), (StatusCode::OK, Some(true)), "{tested}");
 
+    // Settings → AI: a switched-off task or a used-up daily limit stops the AI,
+    // and saving the switches keeps the chosen model.
+    let off = json!({"value": {"genre": false}, "reason": "Pause AI genre lookups"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    let (_, paused) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(paused["state"], "none", "{paused}");
+    let no_model = json!({"value": {"model": "gpt-small"}, "reason": "Sneaking a model change"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, no_model).await.0, StatusCode::BAD_REQUEST);
+    let capped = json!({"value": {"genre": true, "dailyLimit": 0}, "reason": "No AI calls today please"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, capped).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await.1["state"], "none");
+    let back = json!({"value": {"dailyLimit": 500}, "reason": "Back to normal AI use"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, back).await.0, StatusCode::OK);
+    let (_, info) = call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await;
+    assert_eq!((info["model"].as_str(), info["dailyLimit"].as_i64()), (Some("cc/claude-sonnet"), Some(500)), "{info}");
+
     // A title without genre words: the AI names it, only from the vocabulary.
     let (status, found) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
     assert_eq!(status, StatusCode::OK, "{found}");

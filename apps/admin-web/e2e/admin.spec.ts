@@ -145,7 +145,7 @@ test("an audited change reaches another open tab in realtime", async ({ browser 
   await expect(audit.locator("main h1")).toHaveText("Audit Logs");
 
   const settings = await context.newPage();
-  await settings.goto("/settings");
+  await settings.goto("/settings?section=app");
   const panel = settings.locator("section, div").filter({ has: settings.getByRole("heading", { name: "ปิดปรับปรุง" }) }).first();
   await settings.getByLabel("ข้อความถึงผู้ใช้").fill("ปิดปรับปรุงทดสอบ e2e");
   await panel.getByRole("button", { name: "บันทึก" }).first().click();

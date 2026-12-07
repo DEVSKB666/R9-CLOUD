@@ -386,7 +386,7 @@ async fn run_lookup(s: &AppState, pack: &str, title: &str) -> Result<Value> {
         spawn_resync(s, pack);
         return Ok(json!({ "state": "found", "source": "title", "genres": from_title }));
     }
-    let ai = crate::ai_router::ready(s).await?;
+    let ai = crate::ai_router::task_ready(s, "genre").await?;
     if let Some((api_key, model)) = &ai {
         if let Some(verdict) = crate::ai_router::classify_pack(s, api_key, model, pack, title).await? {
             let lookup = json!({ "state": "found", "source": "ai", "model": model, "reason": verdict.reason, "at": crate::routes::now() });

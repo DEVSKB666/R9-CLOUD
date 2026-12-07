@@ -794,10 +794,13 @@ fn defaults(key: &str) -> Option<Value> {
         "flags" => json!({"plugins": false, "backups": true, "analytics": true, "releases": true, "billing": false}),
         "updates" => json!({"defaultChannel": "stable"}),
         "packs.featured" => json!({"ids": []}),
+        // Which jobs the AI may do, and how many AI calls a day at most. The model
+        // is chosen from the router's live list in its own endpoint.
+        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "dailyLimit": 500}),
         _ => return None,
     })
 }
-const SETTING_KEYS: &[&str] = &["general", "branding", "maintenance", "storage", "notifications", "flags", "updates", "packs.featured"];
+const SETTING_KEYS: &[&str] = &["general", "branding", "maintenance", "storage", "notifications", "flags", "updates", "packs.featured", "ai"];
 
 fn validate(key: &str, value: &Value) -> ApiResult<()> {
     let obj = value.as_object().ok_or_else(|| ApiError::bad("Settings must be an object"))?;
@@ -842,6 +845,14 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
             // A flag can only switch on a module whose backend exists in this server.
             if obj.get("billing").and_then(Value::as_bool) == Some(true) {
                 return bad("Billing is controlled by ENABLE_BILLING on the server");
+            }
+        }
+        "ai" => {
+            if obj.contains_key("model") {
+                return bad("Choose the model in the AI section");
+            }
+            if obj.get("dailyLimit").and_then(Value::as_i64).is_some_and(|n| !(0..=20_000).contains(&n)) {
+                return bad("Daily AI limit must be 0–20000");
             }
         }
         "packs.featured" => {

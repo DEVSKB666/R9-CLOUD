@@ -133,6 +133,7 @@ export interface SettingsResponse {
     flags: { plugins: boolean; backups: boolean; analytics: boolean; releases: boolean; billing: boolean };
     updates: { defaultChannel: "stable" | "beta" };
     "packs.featured": { ids: string[] };
+    ai: { model: string; genre: boolean; covers: boolean; sounds: boolean; descriptions: boolean; artists: boolean; search: boolean; dailyLimit: number };
   };
   server: {
     authentication: { provider: string; adminWebSignIn: boolean; publicSignUp: boolean; accessTokenSeconds: number; adminSessionHours: number };

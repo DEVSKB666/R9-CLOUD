@@ -143,15 +143,56 @@ pub(crate) async fn classify_pack(s: &AppState, api_key: &str, model: &str, pack
          If you do not know, reply {{\"genres\": [], \"confidence\": 0, \"reason\": \"unknown\"}}."
     );
     let user = format!("Pack title: {title}\nSome sound names:\n{}", names.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"));
+    let content = chat(s, api_key, model, &system, &user, 200).await?;
+    Ok(parse_verdict(&content))
+}
+
+/// One AI question and its text answer. Every call counts toward the daily limit.
+pub(crate) async fn chat(s: &AppState, api_key: &str, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String> {
+    record_call(s).await?;
     let body = json!({
         "model": model,
         "temperature": 0,
-        "max_tokens": 200,
+        "max_tokens": max_tokens,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     });
     let data = get_json(s, api_key, "/chat/completions", Some(body), 45).await?;
-    let content = data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?;
-    Ok(parse_verdict(content))
+    Ok(data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?.to_owned())
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// AI calls made today (UTC).
+pub(crate) async fn calls_today(s: &AppState) -> Result<i64> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key='ai.usage'").fetch_optional(&s.db).await?;
+    let usage = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok()).unwrap_or(Value::Null);
+    let today = crate::routes::now() / DAY_MS;
+    Ok(if usage["day"].as_i64() == Some(today) { usage["calls"].as_i64().unwrap_or(0) } else { 0 })
+}
+
+async fn record_call(s: &AppState) -> Result<()> {
+    let calls = calls_today(s).await? + 1;
+    let value = json!({"day": crate::routes::now() / DAY_MS, "calls": calls}).to_string();
+    sqlx::query("INSERT INTO app_settings(key,value,updated_by,updated_at) VALUES('ai.usage',$1,'system',$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+        .bind(value)
+        .bind(crate::routes::now())
+        .execute(&s.db)
+        .await?;
+    Ok(())
+}
+
+/// Key and model when the AI may do `task` now: the task is switched on in
+/// Settings and today's limit is not used up.
+pub(crate) async fn task_ready(s: &AppState, task: &str) -> Result<Option<(String, String)>> {
+    let settings = crate::admin_modules::setting(s, "ai").await;
+    if settings[task].as_bool() == Some(false) {
+        return Ok(None);
+    }
+    let limit = settings["dailyLimit"].as_i64().unwrap_or(500);
+    if calls_today(s).await? >= limit {
+        return Ok(None);
+    }
+    ready(s).await
 }
 
 pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
@@ -167,7 +208,8 @@ pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
 
 /// Admin: whether the AI lookup is set up.
 pub async fn status(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({ "configured": key(&s).await?.is_some(), "model": model(&s).await? })))
+    let limit = crate::admin_modules::setting(&s, "ai").await["dailyLimit"].as_i64().unwrap_or(500);
+    Ok(Json(json!({ "configured": key(&s).await?.is_some(), "model": model(&s).await?, "callsToday": calls_today(&s).await?, "dailyLimit": limit })))
 }
 
 /// Admin: the models 9router offers, to choose from.
@@ -240,8 +282,11 @@ pub async fn set_model(
     }
     let before = model(&s).await?;
     let mut tx = s.db.begin().await?;
+    // Keep the task switches and limit stored alongside the model.
+    let mut value = crate::admin_modules::setting(&s, "ai").await;
+    value["model"] = json!(input.model);
     sqlx::query("INSERT INTO app_settings(key,value,updated_by,updated_at) VALUES('ai',$1,$2,$3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
-        .bind(json!({ "model": input.model }).to_string())
+        .bind(value.to_string())
         .bind(&owner.sub)
         .bind(crate::routes::now())
         .execute(&mut *tx)
