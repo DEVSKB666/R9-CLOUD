@@ -76,8 +76,48 @@ async fn get_json(s: &AppState, api_key: &str, path: &str, body: Option<Value>, 
         .await?
         .error_for_status()?;
     let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    parse_answer(&bytes)
 }
+
+/// A JSON reply, or a streamed one (server-sent events) folded into the same
+/// shape: some 9router combos stream even when asked not to.
+pub(crate) fn parse_answer(bytes: &[u8]) -> Result<Value> {
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
+        return Ok(value);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| anyhow::anyhow!(BadAnswer))?;
+    let mut content = String::new();
+    let mut seen = false;
+    for line in text.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+        seen = true;
+        let choice = &chunk["choices"][0];
+        if let Some(part) = choice["delta"]["content"].as_str().or(choice["message"]["content"].as_str()) {
+            content.push_str(part);
+        }
+    }
+    if !seen {
+        return Err(anyhow::anyhow!(BadAnswer));
+    }
+    Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }))
+}
+
+/// 9router answered, but not with something we can read.
+#[derive(Debug)]
+pub(crate) struct BadAnswer;
+
+impl std::fmt::Display for BadAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("9router answered in a format the server cannot read")
+    }
+}
+
+impl std::error::Error for BadAnswer {}
 
 pub(crate) async fn models(s: &AppState, api_key: &str) -> Result<Vec<String>> {
     let data = get_json(s, api_key, "/models", None, 15).await?;
@@ -152,6 +192,7 @@ pub(crate) async fn chat(s: &AppState, api_key: &str, model: &str, system: &str,
     record_call(s).await?;
     let body = json!({
         "model": model,
+        "stream": false,
         "temperature": 0,
         "max_tokens": max_tokens,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -197,7 +238,12 @@ pub(crate) async fn task_ready(s: &AppState, task: &str) -> Result<Option<(Strin
 
 pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
     let status = error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status);
-    tracing::warn!(?status, "AI router request failed");
+    tracing::warn!(?status, %error, "AI router request failed");
+    // Only a failed connection or a timeout means 9router is out of reach.
+    let unreachable = error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() || e.is_timeout());
+    if status.is_none() && !unreachable {
+        return ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI_ROUTER_FAILED", format!("9router answered but the server could not use the answer: {error}"));
+    }
     let (code, message) = match status {
         Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => ("AI_ROUTER_REJECTED", "9router rejected the key. Create a key in the 9router dashboard and save it again."),
         Some(_) => ("AI_ROUTER_FAILED", "9router could not answer. Check the model is available in 9router."),
@@ -304,7 +350,7 @@ pub async fn test(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::r
     let (api_key, model) = ready(&s).await?.ok_or_else(|| ApiError::config("9router"))?;
     let started = std::time::Instant::now();
     let body = json!({
-        "model": model, "temperature": 0, "max_tokens": 20,
+        "model": model, "stream": false, "temperature": 0, "max_tokens": 20,
         "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
     });
     let data = get_json(&s, &api_key, "/chat/completions", Some(body), 45).await.map_err(router_error)?;
@@ -318,6 +364,21 @@ pub async fn test(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::r
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streamed_answer_reads_like_a_plain_one() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"genres\\\":\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" [\\\"House\\\"]}\"}}]}\n\n",
+            "data: [DONE]\n"
+        );
+        let v = parse_answer(sse.as_bytes()).unwrap();
+        assert_eq!(v["choices"][0]["message"]["content"], "{\"genres\": [\"House\"]}");
+        let plain = parse_answer(br#"{"choices":[{"message":{"content":"ok"}}]}"#).unwrap();
+        assert_eq!(plain["choices"][0]["message"]["content"], "ok");
+        assert!(parse_answer(b"<html>gateway</html>").is_err());
+    }
 
     #[test]
     fn a_sure_answer_from_the_vocabulary_is_kept() {
