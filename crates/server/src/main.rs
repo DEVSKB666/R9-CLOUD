@@ -5,6 +5,10 @@ async fn main() -> anyhow::Result<()> {
         print!("{}", samplevault_server::admin_postgres_sql());
         return Ok(());
     }
+    // The host agent container: the only R9 process with the Docker socket (see host_agent.rs).
+    if std::env::args().nth(1).as_deref() == Some("--host-agent") {
+        return samplevault_server::host_agent::run().await;
+    }
     // Docker healthcheck: `samplevault-server --healthcheck [url]` (the slim image has no curl).
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         let url = std::env::args().nth(2).unwrap_or_else(|| "http://127.0.0.1:8787/health".into());
@@ -156,6 +160,7 @@ async fn main() -> anyhow::Result<()> {
     samplevault_server::pack_registry::start(state.clone());
     samplevault_server::similar::start(state.clone());
     samplevault_server::monitor::start(state.clone());
+    samplevault_server::server_ops::start(state.clone());
     let app = samplevault_server::router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind,"SampleVault API running");

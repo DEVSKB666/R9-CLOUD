@@ -1,19 +1,25 @@
 "use client";
 
 import { AlertTriangle, Lock, RefreshCw } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { ApiError } from "@/lib/api";
 import { change, formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "./ui/button";
+import { PageGlyph } from "./system-icons";
 import { Skeleton } from "./ui/panel";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+  const pathname = usePathname();
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div className="min-w-0">
-        <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.01em] text-fg">{title}</h1>
-        {description ? <p className="mt-1 max-w-[70ch] text-sm text-muted">{description}</p> : null}
+      <div className="flex min-w-0 items-center gap-3.5">
+        <PageGlyph pathname={pathname} size={42} />
+        <div className="min-w-0">
+          <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.01em] text-fg">{title}</h1>
+          {description ? <p className="mt-1 max-w-[70ch] text-sm text-muted">{description}</p> : null}
+        </div>
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
