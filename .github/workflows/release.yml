@@ -1,7 +1,9 @@
 name: Release
 # Builds macOS (universal) and Windows installers, signs the update bundles,
-# and publishes them with latest.json to the public DEVSKB666/R9-CLOUD-releases
-# repo (the source repo stays private).
+# and publishes them with latest.json as releases of this (public) repo, using
+# the workflow's own token: no personal token to create, rotate or leak.
+# (AI model downloads stay in DEVSKB666/R9-CLOUD-releases.) Tags made with the
+# workflow token do not start workflows, so a beta tag does not loop back here.
 #
 # - A tag like v0.2.0 publishes a stable release (v0.3.0-beta.1 / -rc.1: beta).
 # - Every merge to main that changes the app publishes a beta build
@@ -24,7 +26,7 @@ on:
       - '.github/workflows/release.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 concurrency:
   group: release-${{ github.ref }}
@@ -104,11 +106,8 @@ jobs:
         run: node scripts/set-version.mjs "${{ needs.version.outputs.version }}"
       - uses: tauri-apps/tauri-action@v0
         env:
-          # Token with contents:write on the public releases repo.
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          owner: DEVSKB666
-          repo: R9-CLOUD-releases
           tagName: ${{ needs.version.outputs.tag }}
           releaseName: R9 CLOUD ${{ needs.version.outputs.version }}
           releaseDraft: false

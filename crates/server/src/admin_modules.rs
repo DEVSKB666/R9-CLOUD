@@ -1246,7 +1246,7 @@ pub async fn restore_request(State(s): State<AppState>, Staff(actor, ..): Staff<
 // ------------------------------------------------------------ releases (GitHub)
 
 fn releases_repo() -> String {
-    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD-releases".into())
+    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD".into())
 }
 
 fn github() -> reqwest::Client {
