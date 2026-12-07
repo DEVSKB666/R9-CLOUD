@@ -18,7 +18,7 @@ import {
   Maximize2,
   Megaphone,
   Menu,
-  Minimize2,
+  PictureInPicture2,
   Music2,
   Package,
   PanelLeft,
@@ -176,10 +176,14 @@ export default function App() {
               <PanelLeft size={18} />
             )}
           </IconButton>
+          {/* macOS: centred over the window; Windows: beside the app icon, left. */}
+          <span className="window-label" data-tauri-drag-region>
+            <img className="window-icon" src={brand.mark} alt="" draggable={false} data-tauri-drag-region />
+            <GradientText>R9-CLOUD</GradientText>
+          </span>
         </div>
-        <span className="window-label" data-tauri-drag-region>
-          <GradientText>R9-CLOUD</GradientText>
-        </span>
+        {/* The empty middle of the bar drags the window (double-click maximizes). */}
+        <div className="window-drag-fill" data-tauri-drag-region aria-hidden="true" />
         <div className="window-chrome-right">
           {isUiPreview && <span className="preview-label">UI Preview</span>}
           <IconButton
@@ -190,7 +194,7 @@ export default function App() {
             {layout.companion ? (
               <Maximize2 size={16} />
             ) : (
-              <Minimize2 size={16} />
+              <PictureInPicture2 size={16} />
             )}
           </IconButton>
           <WindowControls />

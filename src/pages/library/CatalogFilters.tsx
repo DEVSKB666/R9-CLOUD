@@ -37,7 +37,10 @@ export function CatalogFilters({ w }: { w: Workspace }) {
   });
   useEffect(() => {
     let active = true;
-    const timer = window.setTimeout(() => void call<Facets>("library_facets", { query: JSON.parse(facetQuery) })
+    let timer = 0;
+    // A busy library (first sync, classification) can fail a read: try again
+    // a few times so the sound types do not stay empty until the next change.
+    const load = (attempt: number) => void call<Facets>("library_facets", { query: JSON.parse(facetQuery) })
       .then((v) => {
         if (
           active &&
@@ -48,7 +51,10 @@ export function CatalogFilters({ w }: { w: Workspace }) {
         )
           setFacets(v);
       })
-      .catch(() => {}), 150);
+      .catch(() => {
+        if (active && attempt < 3) timer = window.setTimeout(() => load(attempt + 1), 2000 * (attempt + 1));
+      });
+    timer = window.setTimeout(() => load(0), 150);
     return () => {
       active = false;
       window.clearTimeout(timer);

@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::Emitter;
 use tauri_plugin_updater::UpdaterExt;
 
-const FALLBACK: &str = "https://github.com/DEVSKB666/R9-CLOUD-releases/releases/latest/download/latest.json";
+const FALLBACK: &str = "https://github.com/DEVSKB666/R9-CLOUD/releases/latest/download/latest.json";
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]

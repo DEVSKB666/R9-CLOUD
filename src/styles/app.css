@@ -261,6 +261,13 @@ a {
   width: 80px;
   height: 36px;
 }
+.window-drag-fill {
+  flex: 1;
+  align-self: stretch;
+}
+.window-icon {
+  display: none;
+}
 .window-label {
   position: absolute;
   left: 50%;
@@ -3458,7 +3465,8 @@ a {
   .catalog-filter-area {gap:8px;margin-bottom:10px;}
   .catalog-filter-bar {gap:6px;}
   .catalog-filter {min-height:34px;padding:6px 9px;font-size:11px;}
-  .catalog-tags {display:none;}
+  .catalog-tags {flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:thin;}
+  .catalog-tags button {flex-shrink:0;}
   .pack-detail-hero {padding:12px;gap:12px;border-radius:16px;}
   .pack-detail-hero > .pack-art {width:80px;height:80px;flex-basis:80px;}
   .pack-detail-hero h2 {font-size:18px;}
@@ -3470,7 +3478,9 @@ a {
   .pack-detail-hero > .pack-art {width:64px;height:64px;flex-basis:64px;}
   .pack-detail-hero .art-label,.pack-detail-hero .art-number,.pack-detail-hero span {display:none;}
   .pack-detail-hero h2 {font-size:17px;margin:2px 0;}
-  .catalog-tags {display:none;}
+  /* Sound types stay on short screens (Windows at 125-150% scale): one scrolling row. */
+  .catalog-tags {flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:thin;}
+  .catalog-tags button {flex-shrink:0;}
   .catalog-filter-area {gap:6px;margin-bottom:8px;}
   .catalog-filter {min-height:30px;padding:4px 9px;}
 }
@@ -4614,17 +4624,39 @@ body { line-height:1.6; }
 }
 :root[data-platform="windows"] .window-chrome {
   padding-right: 0;
+  min-height: 40px;
+}
+/* Windows title bar: app icon and name on the left, controls flush right. */
+:root[data-platform="windows"] .window-label {
+  position: static;
+  transform: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  pointer-events: auto;
+}
+:root[data-platform="windows"] .window-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+:root[data-platform="windows"] .window-chrome-right {
+  align-self: stretch;
 }
 .win-controls {
   display: flex;
   align-self: stretch;
   margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
 }
 .win-controls button {
   display: grid;
   place-items: center;
   width: 46px;
-  min-height: 36px;
+  min-height: 40px;
   border: 0;
   border-radius: 0;
   background: transparent;

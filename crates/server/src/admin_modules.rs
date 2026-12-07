@@ -1246,7 +1246,7 @@ pub async fn restore_request(State(s): State<AppState>, Staff(actor, ..): Staff<
 // ------------------------------------------------------------ releases (GitHub)
 
 fn releases_repo() -> String {
-    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD-releases".into())
+    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD".into())
 }
 
 fn github() -> reqwest::Client {
@@ -1270,6 +1270,10 @@ fn asset_platform(name: &str) -> (&'static str, &'static str) {
     (os, arch)
 }
 
+fn is_app_release(tag: &str) -> bool {
+    tag.strip_prefix('v').and_then(|rest| rest.chars().next()).is_some_and(|c| c.is_ascii_digit())
+}
+
 pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
     if !force {
         if let Some((at, value)) = RELEASE_CACHE.lock().unwrap().as_ref() {
@@ -1288,7 +1292,9 @@ pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
         return Err(ApiError(StatusCode::BAD_GATEWAY, "UPSTREAM", format!("GitHub returned {}", response.status())));
     }
     let raw: Vec<Value> = response.json().await.map_err(|_| ApiError::config("GitHub releases"))?;
-    let releases: Vec<Value> = raw.iter().map(|r| {
+    // The releases repo also holds AI model downloads (stems-v1, chords-v1):
+    // only app versions (v0.2.0, v0.1.1-beta.3) belong in the version list.
+    let releases: Vec<Value> = raw.iter().filter(|r| is_app_release(r["tag_name"].as_str().unwrap_or_default())).map(|r| {
         let assets: Vec<Value> = r["assets"].as_array().into_iter().flatten().map(|a| {
             let name = a["name"].as_str().unwrap_or_default();
             let (os, arch) = asset_platform(name);
@@ -1562,6 +1568,14 @@ pub async fn rule_backups(s: &AppState, since: &mut i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_app_versions_are_listed_as_releases() {
+        assert!(is_app_release("v0.2.0"));
+        assert!(is_app_release("v0.1.1-beta.7"));
+        assert!(!is_app_release("stems-v1"));
+        assert!(!is_app_release("chords-v1"));
+        assert!(!is_app_release("v"));
+    }
     #[test]
     fn platforms_and_release_assets_are_classified() {
         assert_eq!(platform_of("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit"), "macos");
