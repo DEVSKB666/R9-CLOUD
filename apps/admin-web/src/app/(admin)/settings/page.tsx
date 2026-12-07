@@ -99,7 +99,8 @@ function DiscordPanel({ configured, source, editable }: { configured: boolean; s
         }
         description={configured ? (source === "env" ? "ใช้ webhook จาก env บนเซิร์ฟเวอร์ (ตั้งค่าใหม่จากที่นี่เพื่อแทนที่ได้)" : "เชื่อมแล้ว webhook ถูกเข้ารหัสเก็บบนเซิร์ฟเวอร์ และไม่แสดงกลับมา") : "ยังไม่ได้เชื่อม"}
       />
-      <form
+      {editable ? (
+        <form
         className="grid gap-3 p-4"
         onSubmit={(e) => {
           e.preventDefault();
@@ -122,7 +123,8 @@ function DiscordPanel({ configured, source, editable }: { configured: boolean; s
             บันทึก
           </Button>
         </div>
-      </form>
+        </form>
+      ) : null}
     </Panel>
   );
 }
