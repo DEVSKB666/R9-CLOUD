@@ -14,6 +14,8 @@ type DesktopStatus = {
   maintenance: { enabled: boolean; message: string };
   supportEmail: string;
   announcements: Announcement[];
+  /** How the cloud service is doing: "degraded" when a core service on the server is down. */
+  serviceStatus?: "ok" | "degraded" | "maintenance";
 };
 
 const READ_UNTIL = "r9.desktop-announcements.read-until";
@@ -63,6 +65,7 @@ export function useDesktopStatus() {
   return {
     maintenance: status?.maintenance,
     supportEmail: status?.supportEmail,
+    serviceStatus: status?.serviceStatus ?? "ok",
     announcements: (status?.announcements ?? []).map((announcement) => ({
       ...announcement,
       read: announcement.createdAt <= readUntil,

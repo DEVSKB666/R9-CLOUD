@@ -576,6 +576,7 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
     let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap().clone();
     assert_eq!((&listed["tags"], &listed["artist"]["name"]), (&json!(["disco", "funky"]), &json!("Lenno")));
+    assert_eq!(listed["ai"], json!({"description": true, "artist": true}));
 
     let other = json!({"name": "LN Thump 01", "instrument": "Other", "genre": "House", "tags": []}).to_string();
     sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES('ln1','sample','drive:r:ln1','lenno',5)").execute(&s.db).await.unwrap();

@@ -65,7 +65,7 @@ const emptySession: Session = {
 };
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
-  const { maintenance, supportEmail, announcements, markAnnouncementsRead } = useDesktopStatus();
+  const { maintenance, supportEmail, serviceStatus, announcements, markAnnouncementsRead } = useDesktopStatus();
   const openPackRef = useRef<(id: string) => void>(() => {});
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
@@ -402,6 +402,7 @@ export function useWorkspace() {
     notifications: notifications.concat(announcements).sort((a, b) => b.createdAt - a.createdAt),
     maintenance,
     supportEmail,
+    serviceStatus,
     catalogRevision,
     syncing,
     connection,

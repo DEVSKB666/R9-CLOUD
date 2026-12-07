@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2 } from "lucide-react";
+import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2, Palette, UserRound, Info, Sparkles, ExternalLink } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
 import { GlassButton } from "../../components/glassyui/glass-button";
 import { t, applyPreferences } from "../../lib/i18n";
-import { call, bytes, errorMessage } from "../../lib/api";
+import { call, bytes, errorMessage, openAdminWeb } from "../../lib/api";
 import type { Settings, Session, Stats } from "../../lib/types";
 import { Heading, Panel, TabUnderline, Toggle } from "../../components/ui/PageSections";
 
@@ -108,23 +110,27 @@ export function SettingsPage({
         title="Your workspace"
         subtitle="A thoughtful home for your sounds, your storage, and your account."
       />
-      <div className="tab-bar">
-        {[
-          ["appearance", "Appearance"],
-          ["storage", "Storage"],
-          ["connections", "Connections"],
-          ["account", "Account"],
-        ].filter(([id]) => id !== "connections" || session.role === "owner").map(([id, label]) => (
+      <div className="settings-layout">
+      <nav className="settings-nav" aria-label={t("Settings sections")}>
+        {SECTIONS.filter(([id]) => id !== "connections" || session.role === "owner").map(([id, label, hint, Icon]) => (
           <button
+            type="button"
             className={tab === id ? "active" : ""}
+            aria-current={tab === id ? "page" : undefined}
+            aria-label={t(label)}
             key={id}
             onClick={() => setTab(id)}
           >
-            {t(label)}
+            <span className="settings-nav-icon" aria-hidden><Icon size={17} /></span>
+            <span className="settings-nav-text" aria-hidden>
+              <strong>{t(label)}</strong>
+              <small>{t(hint)}</small>
+            </span>
             <TabUnderline active={tab === id} id="settings-tab" />
           </button>
         ))}
-      </div>
+      </nav>
+      <div className="settings-content">
       {!settings ? (
         <LoaderCircle className="spin" />
       ) : (
@@ -459,8 +465,50 @@ export function SettingsPage({
               </Panel>
             </div>
           )}
+          {tab === "about" && <AboutPanel isOwner={session.role === "owner"} supportEmail={supportEmail} />}
         </>
       )}
+      </div>
+      </div>
     </>
+  );
+}
+
+const SECTIONS = [
+  ["appearance", "Appearance", "Theme, language and motion", Palette],
+  ["storage", "Storage", "DAW library and preview cache", HardDrive],
+  ["connections", "Connections", "Server and Google Drive", Cloud],
+  ["account", "Account", "Sign-in and access", UserRound],
+  ["about", "About", "Version, AI and support", Info],
+] as const;
+
+/** Version, what the AI does for the user, and where to get help. */
+function AboutPanel({ isOwner, supportEmail }: { isOwner: boolean; supportEmail?: string }) {
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    if (isTauri()) void getVersion().then(setVersion).catch(() => {});
+  }, []);
+  return (
+    <div className="settings-panel">
+      <Panel icon={<Info size={20} />} title="About R9-CLOUD" subtitle="Your sounds, ready in your DAW.">
+        {version && <div className="detail-row"><span>{t("Version")}</span><strong>{version}</strong></div>}
+        {supportEmail && <div className="detail-row"><span>{t("Support email")}</span><strong>{supportEmail}</strong></div>}
+        {isOwner && (
+          <div className="panel-footer">
+            <span className="muted-text">{t("Service settings, AI and the server live in Admin Web.")}</span>
+            <GlassButton className="button secondary" lens={false} onClick={() => void openAdminWeb()}>
+              <ExternalLink size={15} /> {t("Open Admin Web")}
+            </GlassButton>
+          </div>
+        )}
+      </Panel>
+      <Panel icon={<Sparkles size={20} />} title="AI in R9-CLOUD" subtitle="What the AI does for you, and how to tell.">
+        <ul className="about-ai-list">
+          <li>{t("Type a sentence such as \"warm afro house loops 122 bpm in A minor\" and press Enter: the AI turns it into filters you can remove.")}</li>
+          <li>{t("Pack descriptions, tags and artists written by the AI carry a small AI mark.")}</li>
+          <li>{t("The AI runs on the R9-CLOUD server. Your files and your account details are never sent to it.")}</li>
+        </ul>
+      </Panel>
+    </div>
   );
 }

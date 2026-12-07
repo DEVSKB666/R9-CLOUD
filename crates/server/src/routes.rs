@@ -220,6 +220,8 @@ pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     for pack in &mut packs {
         let id = pack["id"].as_str().unwrap_or_default().to_owned();
         let (tags, artist) = ai.get(&id).cloned().unwrap_or((Value::Null, Value::Null));
+        // Which parts the AI wrote, so the app can say so.
+        pack["ai"] = json!({ "description": tags.is_array(), "artist": !artist.is_null() });
         pack["tags"] = if tags.is_array() { tags } else { json!([]) };
         pack["artist"] = artist;
     }
