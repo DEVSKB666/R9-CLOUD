@@ -678,10 +678,12 @@ fn main() {
             std::thread::spawn(move || {
                 match drive::retire_legacy_previews(&cleanup){Ok(bytes) if bytes>0=>tracing::info!(bytes,"Retired legacy cloud listening cache"),Err(_)=>tracing::warn!("Legacy listening cache cleanup deferred"),_=>{}}
             });
-            std::fs::write(
-                data.join("drag-icon.png"),
-                include_bytes!("../icons/drag.png"),
-            )?;
+            // Written once, not on every launch.
+            let drag_icon = data.join("drag-icon.png");
+            let drag_png: &[u8] = include_bytes!("../icons/drag.png");
+            if std::fs::metadata(&drag_icon).map(|m| m.len() != drag_png.len() as u64).unwrap_or(true) {
+                std::fs::write(&drag_icon, drag_png)?;
+            }
             let state = State {
                 library: library.clone(),
                 player: playback::Player::new(),

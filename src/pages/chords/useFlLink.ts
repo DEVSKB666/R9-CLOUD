@@ -187,7 +187,10 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
       }),
     );
     // FL may open after this page: look again now and then.
-    const timer = window.setInterval(() => void refresh(), 5000);
+    // Only while the window is on screen; a hidden window has nothing to show.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 5000);
     return () => {
       alive = false;
       off?.();

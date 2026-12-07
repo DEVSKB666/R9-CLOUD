@@ -22,9 +22,12 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return;
-          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react';
+          // node_modules may be a symlink to node_modules.nosync (kept out of iCloud).
+          const pkg = /[\\/]node_modules(?:\.nosync)?[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(id)?.[1] ?? '';
+          if (['react', 'react-dom', 'scheduler'].includes(pkg)) return 'react';
           if (id.includes('@radix-ui')) return 'radix';
-          if (/[\\/]node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/.test(id)) return 'motion';
+          if (['motion', 'framer-motion', 'motion-dom', 'motion-utils'].includes(pkg)) return 'motion';
+          if (pkg === 'lucide-react') return 'icons';
           if (id.includes('/ogl/')) return 'ogl';
           if (id.includes('@tanstack')) return 'virtual';
           if (id.includes('@fontsource')) return 'fonts';
