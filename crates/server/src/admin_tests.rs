@@ -366,3 +366,112 @@ async fn system_status_needs_fresh_heartbeats() {
     add_customer(&s).await;
     assert_eq!(call(&s, "GET", "/v1/admin/system", Some(&token(CUSTOMER)), Value::Null).await.0, StatusCode::FORBIDDEN);
 }
+
+/// A pretend Docker Engine on a unix socket, recording the actions it receives.
+#[cfg(unix)]
+async fn fake_docker(socket: std::path::PathBuf) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    use axum::routing::{get, post};
+    let actions = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let ids = [("aaaaaaaaaaaa1111", "api"), ("bbbbbbbbbbbb2222", "covers")];
+    let list = json!(ids.iter().map(|(id, service)| json!({
+        "Id": id, "Names": [format!("/samplevault-owner-{service}-1")], "Image": "ghcr.io/devskb666/r9-cloud-server:abc", "ImageID": "sha256:1",
+        "State": "running", "Status": "Up 5 minutes",
+        "Labels": {"com.docker.compose.project": "samplevault-owner", "com.docker.compose.service": service, "token": "hunter2-secret"}
+    })).collect::<Vec<_>>());
+    let recorded = actions.clone();
+    let app = axum::Router::new()
+        .route("/v1.47/containers/json", get(move || { let list = list.clone(); async move { axum::Json(list) } }))
+        .route("/v1.47/containers/{id}/json", get(|| async {
+            axum::Json(json!({"RestartCount": 0, "State": {"Running": true, "StartedAt": "2026-12-07T10:00:00Z"}, "HostConfig": {"Memory": 1073741824i64, "NanoCpus": 1000000000i64}, "Config": {"Env": [format!("DATABASE_URL={}://u:{}@db/r9", "postgres", "hunter2-secret")]}}))
+        }))
+        .route("/v1.47/containers/{id}/stats", get(|| async {
+            axum::Json(json!({"cpu_stats": {"cpu_usage": {"total_usage": 1000}}, "memory_stats": {"usage": 2048, "stats": {"inactive_file": 0}}, "networks": {"eth0": {"rx_bytes": 10, "tx_bytes": 20}}}))
+        }))
+        .route("/v1.47/images/json", get(|| async { axum::Json(json!([])) }))
+        .route("/v1.47/system/df", get(|| async { axum::Json(json!({})) }))
+        .route("/v1.47/containers/{id}/{action}", post(move |axum::extract::Path((id, action)): axum::extract::Path<(String, String)>| {
+            let recorded = recorded.clone();
+            async move {
+                recorded.lock().unwrap().push(format!("{action} {id}"));
+                StatusCode::NO_CONTENT
+            }
+        }));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    actions
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_server_page_controls_containers_only_through_the_signed_agent() {
+    let (dir, s) = staff_setup().await;
+    let run = dir.path().join("agent");
+    std::fs::create_dir_all(&run).unwrap();
+    std::env::set_var("R9_AGENT_DIR", &run);
+    std::env::set_var("DOCKER_SOCKET", dir.path().join("docker.sock"));
+    std::env::set_var("HOST_CGROUP", dir.path().join("no-cgroup"));
+    let actions = fake_docker(dir.path().join("docker.sock")).await;
+    tokio::spawn(crate::host_agent::run());
+    let mut snapshot = Value::Null;
+    for _ in 0..50 {
+        if let Ok(v) = crate::host_agent::call("GET", "/snapshot").await {
+            if v["containers"].as_array().is_some_and(|c| c.len() == 2) {
+                snapshot = v;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(snapshot["containers"][0]["service"], "api", "{snapshot}");
+    assert!(!snapshot.to_string().contains("hunter2"), "no environment or labels leave the agent");
+
+    // Unsigned, mis-signed and replayed requests are refused by the agent itself.
+    let socket = run.join("agent.sock");
+    let unsigned = crate::host_agent::unix_request(&socket, "GET", "/snapshot", &[], 1 << 20, std::time::Duration::from_secs(5)).await.unwrap();
+    assert_eq!(unsigned.0, 401);
+    let key = std::fs::read_to_string(run.join("key")).unwrap();
+    let time = chrono::Utc::now().timestamp_millis();
+    let nonce = "0123456789abcdef0123";
+    let signed = vec![("x-r9-time", time.to_string()), ("x-r9-nonce", nonce.to_owned()), ("x-r9-sign", crate::host_agent::sign(key.trim().as_bytes(), "GET", "/snapshot", time, nonce))];
+    assert_eq!(crate::host_agent::unix_request(&socket, "GET", "/snapshot", &signed, 1 << 20, std::time::Duration::from_secs(5)).await.unwrap().0, 200);
+    assert_eq!(crate::host_agent::unix_request(&socket, "GET", "/snapshot", &signed, 1 << 20, std::time::Duration::from_secs(5)).await.unwrap().0, 401, "a replay");
+    let wrong = vec![("x-r9-time", time.to_string()), ("x-r9-nonce", "abcdefabcdefabcdef".to_owned()), ("x-r9-sign", crate::host_agent::sign(key.trim().as_bytes(), "POST", "/containers/bbbbbbbbbbbb/stop", time, "abcdefabcdefabcdef"))];
+    assert_eq!(crate::host_agent::unix_request(&socket, "POST", "/containers/bbbbbbbbbbbb/restart", &wrong, 1 << 20, std::time::Duration::from_secs(5)).await.unwrap().0, 401, "signed for another action");
+
+    // Every staff member sees the page; nothing secret reaches it.
+    crate::server_ops::tick(&s, false).await;
+    let (status, page) = call(&s, "GET", "/v1/admin/server", Some(&token(DAVE)), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!((page["agent"]["connected"].as_bool(), page["snapshot"]["containers"].as_array().map(Vec::len)), (Some(true), Some(2)), "{page}");
+    assert!(!page.to_string().contains("hunter2"));
+
+    // Only the Owner, with a second factor and a reason, acts on containers.
+    let restart = "/v1/admin/server/containers/bbbbbbbbbbbb/restart";
+    let why = json!({"reason": "Covers worker is stuck on a pack"});
+    assert_eq!(call(&s, "POST", restart, Some(&token_with(ALICE, "mfa")), why.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "POST", restart, Some(&token(OWNER)), why.clone()).await.0, StatusCode::FORBIDDEN, "no second factor");
+    let owner = token_with(OWNER, "mfa");
+    assert_eq!(call(&s, "POST", restart, Some(&owner), json!({"reason": "stuck"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "POST", "/v1/admin/server/containers/aaaaaaaaaaaa/stop", Some(&owner), why.clone()).await.0, StatusCode::CONFLICT, "stopping the API would lock the Owner out");
+    assert_eq!(call(&s, "POST", "/v1/admin/server/containers/aaaaaaaaaaaa/restart", Some(&owner), why.clone()).await.0, StatusCode::PRECONDITION_REQUIRED, "critical: type the name");
+    assert_eq!(call(&s, "POST", "/v1/admin/server/containers/bbbbbbbbbbbb/exec", Some(&owner), why.clone()).await.0, StatusCode::BAD_REQUEST);
+    let (status, body) = call(&s, "POST", restart, Some(&owner), why.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(call(&s, "POST", restart, Some(&owner), why).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let confirmed = json!({"reason": "Deploying a config change", "confirm": "api"});
+    assert_eq!(call(&s, "POST", "/v1/admin/server/containers/aaaaaaaaaaaa/restart", Some(&owner), confirmed).await.0, StatusCode::OK);
+    assert_eq!(*actions.lock().unwrap(), ["restart bbbbbbbbbbbb", "restart aaaaaaaaaaaa"]);
+    let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action='server.container.restart'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(audited, 2);
+
+    // The Cloudflare token is checked, sealed and never shown back.
+    let cf = json!({"token": "t".repeat(40), "zoneId": "a".repeat(32)});
+    assert_eq!(call(&s, "PUT", "/v1/admin/connections/cloudflare", Some(&token(DAVE)), cf.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "PUT", "/v1/admin/connections/cloudflare", Some(&token(ALICE)), json!({"token": "x", "zoneId": "y"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "PUT", "/v1/admin/connections/cloudflare", Some(&token(ALICE)), cf).await.0, StatusCode::OK);
+    let sealed = std::fs::read_to_string(s.config.cloud_data_dir.join("cloudflare.sealed")).unwrap();
+    assert!(!sealed.contains(&"t".repeat(40)));
+    let (_, page) = call(&s, "GET", "/v1/admin/server", Some(&token(DAVE)), Value::Null).await;
+    assert_eq!(page["cloudflare"]["configured"], true);
+    assert!(!page.to_string().contains(&"t".repeat(40)));
+}

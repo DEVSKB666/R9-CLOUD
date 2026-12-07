@@ -14,6 +14,7 @@ import {
   Package,
   Rocket,
   ScrollText,
+  Server,
   Settings,
   ShieldCheck,
   Users,
@@ -52,6 +53,7 @@ export const NAV: NavGroup[] = [
     label: "ระบบ",
     items: [
       { href: "/jobs", label: "Jobs", icon: ListChecks, perm: "admin.read", keywords: "queue งาน retry" },
+      { href: "/server", label: "Server", icon: Server, perm: "admin.read", keywords: "docker container cdn network ram cpu restart เซิร์ฟเวอร์" },
       { href: "/monitoring", label: "Monitoring", icon: Activity, perm: "admin.read", keywords: "health cpu memory service" },
       { href: "/storage", label: "Storage & CDN", icon: HardDrive, perm: "admin.read", keywords: "r2 bucket quota" },
       { href: "/backups", label: "Backup & Recovery", icon: DatabaseBackup, perm: "admin.read", when: (me) => me.features?.backups !== false, keywords: "restore สำรอง" },
