@@ -468,7 +468,9 @@ async fn mock_ai_router() -> String {
                 return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
             }
             let asked = body["messages"].to_string();
-            let content = if asked.contains("store descriptions") {
+            let content = if asked.contains("into natural, friendly Thai") {
+                "{\"th\":\"ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น\"}"
+            } else if asked.contains("store descriptions") {
                 "{\"description\":\"Bouncy disco house loops with funky synths and chopped vocals.\",\"tags\":[\"disco\",\"funky\"],\"confidence\":0.9}"
             } else if asked.contains("which artist") {
                 "{\"artist\":\"Lenno\",\"confidence\":0.95,\"tagline\":\"Sunny disco house\",\"style\":\"Bright filtered loops.\"}"
@@ -576,7 +578,20 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
     let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap().clone();
     assert_eq!((&listed["tags"], &listed["artist"]["name"]), (&json!(["disco", "funky"]), &json!("Lenno")));
-    assert_eq!(listed["ai"], json!({"description": true, "artist": true}));
+    assert_eq!(listed["ai"], json!({"description": true, "artist": true, "descriptionTh": false}));
+
+    // The description gets a Thai translation beside it, once, until the text changes.
+    assert!(crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap());
+    assert!(!crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap(), "translated once");
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == "lenno").unwrap().clone();
+    assert_eq!(listed["descriptionTh"], "ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น");
+    assert_eq!(listed["ai"]["descriptionTh"], true);
+    sqlx::query("UPDATE packs SET description='Edited by the team.' WHERE id='lenno'").execute(&s.db).await.unwrap();
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == "lenno").unwrap().clone();
+    assert!(listed["descriptionTh"].is_null(), "an old translation never shows beside a new text");
+    assert!(crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap(), "the new text is translated again");
 
     let other = json!({"name": "LN Thump 01", "instrument": "Other", "genre": "House", "tags": []}).to_string();
     sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES('ln1','sample','drive:r:ln1','lenno',5)").execute(&s.db).await.unwrap();
@@ -590,7 +605,7 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     // Settings → AI lists what it did; undo takes a result back.
     let (_, activity) = call(&s, "GET", "/v1/admin/ai/activity", DAVE, Value::Null).await;
     let fields: Vec<&str> = activity["items"].as_array().unwrap().iter().filter_map(|i| i["field"].as_str()).collect();
-    for field in ["aiDescribe", "aiArtist", "aiSound"] {
+    for field in ["aiDescribe", "aiThai", "aiArtist", "aiSound"] {
         assert!(fields.contains(&field), "{activity}");
     }
     let undo = json!({"logicalKey": "drive:r:ln1", "field": "aiSound"});

@@ -2,7 +2,7 @@ import { PackPrepare } from "./PackPrepare";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
-import { t } from "../../lib/i18n";
+import { currentLanguage, t } from "../../lib/i18n";
 import { time, remote } from "../../lib/api";
 import { useSamplePlayback, warmSample, cancelWarmSample } from "../../hooks/playback";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -316,10 +316,17 @@ export function LibraryView({
               </p>
             )}
             {info?.description ? (
-              <p className="pack-description">
-                {info.description}
-                {info.ai.description && <AiBadge />}
-              </p>
+              currentLanguage() === "th" && info.descriptionTh ? (
+                <p className="pack-description" title={info.description}>
+                  {info.descriptionTh}
+                  <AiBadge title="Translated by AI" />
+                </p>
+              ) : (
+                <p className="pack-description">
+                  {info.description}
+                  {info.ai.description && <AiBadge />}
+                </p>
+              )
             ) : (
               <span>{t("Explore every sound in this pack")}</span>
             )}

@@ -74,6 +74,8 @@ pub async fn configure(
         return Err(ApiError::bad("Enter a valid Serper API key"));
     }
     write_sealed(&s, &key_path(&s), input.api_key.trim()).await?;
+    // A new key: search again now, including packs a refused key held back.
+    KEY_REFUSED_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
     sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state='failed'")
         .execute(&s.db)
         .await?;
@@ -183,8 +185,20 @@ pub(crate) async fn attach_verified(
         .bind(pack).fetch_optional(&s.db).await? else { return Ok(0); };
     publish_missing(s, pack, &approved).await
 }
+/// Until when the image search rests after Serper refused the key (ms).
+static KEY_REFUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Serper refuses a wrong key, or one out of credits, with 401/403 (429 when rate limited).
+fn refused(error: &anyhow::Error) -> Option<u16> {
+    let status = error.downcast_ref::<reqwest::Error>()?.status()?.as_u16();
+    matches!(status, 401 | 403 | 429).then_some(status)
+}
+
 pub async fn work_one(s: &AppState) -> Result<()> {
     if !crate::covers::configured(s) {
+        return Ok(());
+    }
+    if crate::routes::now() < KEY_REFUSED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
     }
     let Some(api_key) = key(s).await? else {
@@ -287,6 +301,28 @@ pub async fn work_one(s: &AppState) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     }.await;
     if let Err(e) = result {
+        if let Some(status) = refused(&e) {
+            // Not this pack's fault: rest, retry it with the others, and tell the team once.
+            KEY_REFUSED_UNTIL.store(now + 6 * 3600 * 1000, std::sync::atomic::Ordering::Relaxed);
+            let why = if status == 429 { "ส่งคำขอถี่เกินไป (429)" } else { "ปฏิเสธ key (อาจผิด หมดอายุ หรือเครดิตหมด)" };
+            sqlx::query("UPDATE pack_web_covers SET state='failed',error=$1,next_attempt=0 WHERE pack_id=$2 AND state='searching'")
+                .bind(format!("Serper refused the request ({status})"))
+                .bind(&pack)
+                .execute(&s.db)
+                .await?;
+            let _ = crate::admin_modules::raise(
+                s,
+                "covers",
+                "warning",
+                "หาปกจากเว็บไม่ได้: Serper ปฏิเสธคำขอ",
+                &format!("Serper {why} ระบบจะลองใหม่ทุก 6 ชั่วโมง หรือทันทีเมื่อใส่ key ใหม่ใน Settings → การเชื่อมต่อ → Serper"),
+                ("covers", "serper"),
+                crate::rbac::Perm::Read,
+                "covers.serper.refused",
+            )
+            .await;
+            return Ok(());
+        }
         sqlx::query(
             "UPDATE pack_web_covers SET state='failed',error=$1,next_attempt=$2 WHERE pack_id=$3 AND state='searching'",
         )

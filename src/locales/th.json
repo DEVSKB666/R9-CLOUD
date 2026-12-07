@@ -1330,5 +1330,6 @@
   "What the AI does for you, and how to tell.": "AI ช่วยอะไรคุณบ้าง และดูอย่างไรว่าส่วนไหน AI ทำ",
   "Type a sentence such as \"warm afro house loops 122 bpm in A minor\" and press Enter: the AI turns it into filters you can remove.": "พิมพ์ประโยค เช่น \"warm afro house loops 122 bpm in A minor\" แล้วกด Enter AI จะแปลงเป็นตัวกรองที่ลบออกได้",
   "Pack descriptions, tags and artists written by the AI carry a small AI mark.": "คำอธิบายแพ็ก แท็ก และศิลปินที่ AI เขียน จะมีป้าย AI เล็กๆ กำกับ",
-  "The AI runs on the R9-CLOUD server. Your files and your account details are never sent to it.": "AI ทำงานบนเซิร์ฟเวอร์ R9-CLOUD ไฟล์และข้อมูลบัญชีของคุณไม่ถูกส่งไปให้ AI"
+  "The AI runs on the R9-CLOUD server. Your files and your account details are never sent to it.": "AI ทำงานบนเซิร์ฟเวอร์ R9-CLOUD ไฟล์และข้อมูลบัญชีของคุณไม่ถูกส่งไปให้ AI",
+  "Translated by AI": "แปลโดย AI"
 }

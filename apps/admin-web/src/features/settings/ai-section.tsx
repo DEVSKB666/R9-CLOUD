@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Disc3, FileText, ImageIcon, MicVocal, RotateCcw, Sparkles, Tags, Undo2 } from "lucide-react";
+import { Disc3, FileText, ImageIcon, Languages, MicVocal, RotateCcw, Sparkles, Tags, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { Meter } from "@/components/charts";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -118,7 +118,7 @@ function Connection({ editable }: { editable: boolean }) {
   );
 }
 
-type ActivityField = "genreLookup" | "aiDescribe" | "aiArtist" | "aiSound" | "aiCover";
+type ActivityField = "genreLookup" | "aiDescribe" | "aiThai" | "aiArtist" | "aiSound" | "aiCover";
 
 interface ActivityItem {
   logicalKey: string;
@@ -143,6 +143,7 @@ const KINDS: Record<ActivityField, { label: string; icon: typeof Sparkles }> = {
   aiCover: { label: "ปกแพ็ก", icon: ImageIcon },
   aiSound: { label: "หมวดเสียง", icon: Tags },
   aiDescribe: { label: "คำอธิบาย", icon: FileText },
+  aiThai: { label: "แปลไทย", icon: Languages },
   aiArtist: { label: "ศิลปิน", icon: MicVocal },
 };
 

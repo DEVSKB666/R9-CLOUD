@@ -32,7 +32,7 @@ const ARTIST_CONFIDENCE: f64 = 0.75;
 const COVER_CONFIDENCE: f64 = 0.8;
 const SOUND_BATCH: usize = 40;
 /// Lookup rows that stand for one AI decision each.
-const RECORDS: &[&str] = &["genreLookup", "aiDescribe", "aiArtist", "aiSound", "aiCover"];
+const RECORDS: &[&str] = &["genreLookup", "aiDescribe", "aiThai", "aiArtist", "aiSound", "aiCover"];
 
 /// Stores, labels and sample-library brands, never an artist.
 const NOT_ARTISTS: &[&str] = &[
@@ -162,6 +162,69 @@ pub(crate) async fn describe_next(s: &AppState, key: &str, model: &str) -> Resul
             announce(s, "descriptions");
         }
         None => record(s, &logical, "aiDescribe", json!({"state": "none", "at": now})).await?,
+    }
+    Ok(true)
+}
+
+// ------------------------------------------------------------ Thai text
+
+/// Whether the text is already Thai (any character from the Thai block).
+pub(crate) fn is_thai(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
+}
+
+pub(crate) fn parse_thai(content: &str) -> Option<String> {
+    let v = json_in(content)?;
+    let th = clean(v["th"].as_str()?, 700)?;
+    (th.chars().count() >= 10 && is_thai(&th)).then_some(th)
+}
+
+/// A translation is due when there is none yet, when the description changed
+/// since, or when an empty answer is old enough to try again.
+pub(crate) fn translation_due(lookup: &Value, description: &str, now: i64) -> bool {
+    match lookup["state"].as_str() {
+        None => true,
+        _ if lookup["source"].as_str() != Some(description) => true,
+        Some("none") => due(lookup, now),
+        _ => false,
+    }
+}
+
+/// Thai for a pack description, so the app reads naturally in Thai. The
+/// English description stays as it is; the translation sits beside it.
+pub(crate) async fn translate_next(s: &AppState, key: &str, model: &str) -> Result<bool> {
+    let now = crate::routes::now();
+    let rows = sqlx::query(&format!(
+        "SELECT p.id,p.description,l.value AS lookup FROM packs p
+         LEFT JOIN metadata_overrides l ON l.logical_key='pack:'||p.id AND l.field='aiThai'
+         WHERE p.status='published' AND p.description<>'' AND p.id<>'{leftover}'
+         AND EXISTS(SELECT 1 FROM samples x WHERE x.pack_id=p.id AND x.status='published')
+         ORDER BY p.created_at DESC LIMIT 500",
+        leftover = crate::pack_registry::LEFTOVER_PACK,
+    ))
+    .fetch_all(&s.db)
+    .await?;
+    let next = rows.iter().find_map(|r| {
+        let description: String = r.get("description");
+        let lookup = parse(r.try_get::<Option<String>, _>("lookup").ok().flatten());
+        translation_due(&lookup, &description, now).then(|| (r.get::<String, _>("id"), description))
+    });
+    let Some((pack, description)) = next else { return Ok(false) };
+    let logical = format!("pack:{pack}");
+    if is_thai(&description) {
+        record(s, &logical, "aiThai", json!({"state": "same", "source": description, "at": now})).await?;
+        return Ok(true);
+    }
+    let system = "You translate short store descriptions of music sample packs from English into natural, friendly Thai for music producers. \
+        Keep genre names, instrument and sound names, technical terms (BPM, loop, one-shot, kick, 808, synth, DAW) and any brand or artist name in English, as Thai producers say them. \
+        Translate only; do not add or drop facts. Reply with JSON only: {\"th\": \"...\"}.";
+    let content = chat(s, key, model, system, &description, 900).await?;
+    match parse_thai(&content) {
+        Some(th) => {
+            record(s, &logical, "aiThai", json!({"state": "found", "th": th, "source": description, "model": model, "at": now})).await?;
+            announce(s, "descriptions");
+        }
+        None => record(s, &logical, "aiThai", json!({"state": "none", "source": description, "at": now})).await?,
     }
     Ok(true)
 }
@@ -436,7 +499,7 @@ async fn step(s: &AppState) -> Result<bool> {
         let Some((key, model)) = task_ready(s, task).await? else { continue };
         let did = match task {
             "covers" => covers_next(s, &key, &model).await?,
-            "descriptions" => describe_next(s, &key, &model).await?,
+            "descriptions" => describe_next(s, &key, &model).await? || translate_next(s, &key, &model).await?,
             "artists" => artists_next(s, &key, &model).await?,
             _ => sounds_next(s, &key, &model).await?,
         };
@@ -588,7 +651,7 @@ async fn label(s: &AppState, logical: &str, names: &mut HashMap<String, String>)
 
 /// `GET /v1/admin/ai/activity`: what the AI decided lately, newest first.
 pub async fn activity(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiResult<Json<Value>> {
-    let rows = sqlx::query("SELECT logical_key,field,value,updated_at FROM metadata_overrides WHERE updated_by=$1 AND field IN ('genreLookup','aiDescribe','aiArtist','aiSound','aiCover') ORDER BY updated_at DESC LIMIT 1000")
+    let rows = sqlx::query("SELECT logical_key,field,value,updated_at FROM metadata_overrides WHERE updated_by=$1 AND field IN ('genreLookup','aiDescribe','aiThai','aiArtist','aiSound','aiCover') ORDER BY updated_at DESC LIMIT 1000")
         .bind(AUTO_AI)
         .fetch_all(&s.db)
         .await?;
@@ -609,6 +672,7 @@ pub async fn activity(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiRes
         let detail = match field.as_str() {
             "genreLookup" => value["genres"].as_array().map(|g| g.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
             "aiDescribe" => value["description"].as_str().unwrap_or_default().to_owned(),
+            "aiThai" => value["th"].as_str().unwrap_or_default().to_owned(),
             "aiArtist" => format!("{}{}", value["artist"].as_str().unwrap_or_default(), if value["created"] == true { " (หน้าร่างใหม่)" } else { "" }),
             "aiSound" => format!("{} / {}", value["instrument"].as_str().unwrap_or_default(), value["type"].as_str().unwrap_or_default()),
             _ => value["image"].as_str().unwrap_or_default().to_owned(),
@@ -667,6 +731,8 @@ pub async fn undo(State(s): State<AppState>, Staff(actor, ..): Staff<perm::Catal
         "aiDescribe" => {
             sqlx::query("UPDATE packs SET description='' WHERE id=$1 AND description=$2").bind(pack).bind(value["description"].as_str().unwrap_or_default()).execute(&s.db).await?;
         }
+        // The pack goes back to its own (English) description.
+        "aiThai" => {}
         "aiArtist" => {
             let slug = value["slug"].as_str().unwrap_or_default();
             if let Some(row) = sqlx::query("SELECT pack_ids,published FROM artists WHERE slug=$1").bind(slug).fetch_optional(&s.db).await? {
@@ -716,6 +782,21 @@ pub async fn redo(State(s): State<AppState>, Staff(actor, ..): Staff<perm::Catal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thai_translation_is_checked_and_kept_in_step_with_its_source() {
+        assert_eq!(parse_thai(r#"{"th": "ลูปกลองแนว Afro House อบอุ่น เหมาะกับเพลงจังหวะ 122 BPM"}"#).as_deref(), Some("ลูปกลองแนว Afro House อบอุ่น เหมาะกับเพลงจังหวะ 122 BPM"));
+        assert_eq!(parse_thai(r#"{"th": "Warm afro house drum loops"}"#), None, "not Thai");
+        assert_eq!(parse_thai(r#"{"th": "ดูที่ http://x.example"}"#), None, "no links");
+        assert_eq!(parse_thai("not json"), None);
+        let now = 1_000_000_000_000;
+        assert!(translation_due(&Value::Null, "A", now));
+        assert!(!translation_due(&json!({"state": "found", "source": "A"}), "A", now));
+        assert!(translation_due(&json!({"state": "found", "source": "A"}), "B", now), "the description changed");
+        assert!(!translation_due(&json!({"state": "undone", "source": "A"}), "A", now));
+        assert!(!translation_due(&json!({"state": "none", "source": "A", "at": now}), "A", now));
+        assert!(is_thai("เสียง") && !is_thai("sound"));
+    }
 
     #[test]
     fn descriptions_must_be_sure_short_and_plain() {
