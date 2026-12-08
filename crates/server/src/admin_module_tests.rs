@@ -718,3 +718,28 @@ async fn a_discord_webhook_is_only_a_discord_url_and_never_shown_back() {
     assert_eq!(settings["server"]["discord"]["configured"], false);
     assert!(!settings.to_string().contains("webhooks/"));
 }
+
+
+#[tokio::test]
+async fn tamper_reports_need_an_install_id_and_show_on_the_integrity_page() {
+    let (_dir, s) = setup().await;
+    let install = "11111111-1111-4111-8111-111111111111";
+    // Without an install id the report is accepted but nothing is stored.
+    let (status, _) = raw(&s, "POST", "/v1/desktop/tamper", CUSTOMER, json!({"kind":"debugger","version":"1.1.0","os":"macos"}), &[]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // With an install id the event is stored.
+    let (status, _) = raw(&s, "POST", "/v1/desktop/tamper", CUSTOMER, json!({"kind":"tool:x64dbg","version":"1.1.0","os":"windows"}), &[("x-r9-install", install)]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Staff see the event; the raw IP is never stored.
+    let (status, body) = call(&s, "GET", "/v1/admin/integrity", ALICE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = body["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "tool:x64dbg");
+    assert_eq!(events[0]["installId"], install);
+    assert!(events[0].get("ip").is_none(), "no raw IP is exposed");
+    assert_eq!(body["kinds"][0]["kind"], "tool:x64dbg");
+    assert_eq!(body["kinds"][0]["count"], 1);
+    // An ordinary customer cannot read the integrity page.
+    assert_eq!(call(&s, "GET", "/v1/admin/integrity", CUSTOMER, Value::Null).await.0, StatusCode::FORBIDDEN);
+}

@@ -45,7 +45,7 @@ pub fn endpoints(api: &str, channel: &str) -> Vec<url::Url> {
 /// A random id for this installation, made once. The server counts how many
 /// installations run each version (Admin > Desktop Releases); it names no
 /// account or person.
-fn install_id(app: &tauri::AppHandle) -> Option<String> {
+pub(crate) fn install_id(app: &tauri::AppHandle) -> Option<String> {
     use tauri::Manager;
     let file = app.path().app_data_dir().ok()?.join("install-id");
     if let Some(id) = std::fs::read_to_string(&file).ok().and_then(|s| uuid::Uuid::parse_str(s.trim()).ok()) {

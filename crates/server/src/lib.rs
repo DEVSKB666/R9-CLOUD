@@ -339,6 +339,15 @@ impl AppState {
                 sqlx::query(&format!("ALTER TABLE users ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
         }
+        // Anti-tamper events from the desktop app (a debugger attached, a known
+        // RE tool running). No raw IP: only the keyed hash the rest of the
+        // server uses, plus the coarse country from Cloudflare.
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS tamper_events(id TEXT PRIMARY KEY,install_id TEXT,version TEXT,os TEXT,kind TEXT NOT NULL,ip_hash TEXT,country TEXT,created_at BIGINT NOT NULL);\
+             CREATE INDEX IF NOT EXISTS tamper_events_recent ON tamper_events(created_at);",
+        )
+        .execute(&db)
+        .await?;
         for column in ["attempts", "next_attempt"] {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM cover_candidates LIMIT 0")).execute(&db).await)?
             {
@@ -478,6 +487,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/capabilities", get(routes::health))
         .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
+        .route("/v1/desktop/tamper", post(app_updates::tamper).layer(DefaultBodyLimit::max(4096)))
+        .route("/v1/admin/integrity", get(app_updates::integrity))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
         .route("/v1/admin/waveforms", get(waveforms::status))

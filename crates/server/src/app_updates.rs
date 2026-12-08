@@ -6,7 +6,12 @@
 //! Signatures are made by the release workflow (minisign) and only passed
 //! along here; the server holds no signing key.
 
-use crate::{admin_modules::setting, error::ApiResult, AppState};
+use crate::{
+    admin_modules::setting,
+    error::ApiResult,
+    rbac::{perm, Staff},
+    AppState,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -327,4 +332,115 @@ mod tests {
         assert!(!below_minimum("0.1.0", ""));
         assert!(below_minimum("0.2.0-beta.1", "0.2.0"));
     }
+}
+
+
+// ---------------------------------------------------------- anti-tamper
+
+/// One short, printable field, length-bounded, for a tamper report.
+fn field(value: &str, max: usize) -> String {
+    value.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+}
+
+#[derive(Deserialize)]
+pub struct TamperReport {
+    kind: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    os: String,
+}
+
+/// `POST /v1/desktop/tamper`: the desktop app reports that a debugger is
+/// attached or a known reverse-engineering tool is running. Best effort, no
+/// account needed; the row carries only the install id, version, OS, kind, the
+/// keyed IP hash (never the raw IP) and the coarse country. Shown on the
+/// Admin's App Integrity page.
+pub async fn tamper(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<TamperReport>,
+) -> ApiResult<StatusCode> {
+    let kind = field(&input.kind, 64);
+    if kind.is_empty() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let Some(install) = install_id(&headers) else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let info = crate::vps_auth::client_info(&s, &headers);
+    let country: String = headers
+        .get("cf-ipcountry")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let now = crate::routes::now();
+    sqlx::query(
+        "INSERT INTO tamper_events(id,install_id,version,os,kind,ip_hash,country,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(install)
+    .bind(field(&input.version, 32))
+    .bind(field(&input.os, 16))
+    .bind(kind)
+    .bind(info.ip_hash)
+    .bind(country)
+    .bind(now)
+    .execute(&s.db)
+    .await?;
+    // Keep the table small: events older than 180 days are gone.
+    sqlx::query("DELETE FROM tamper_events WHERE created_at < $1")
+        .bind(now - 180 * 86_400_000)
+        .execute(&s.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/admin/integrity`: recent tamper events and a per-kind summary over
+/// the last 30 days, for the Admin's App Integrity page.
+pub async fn integrity(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiResult<Json<Value>> {
+    use sqlx::Row;
+    let since = crate::routes::now() - 30 * 86_400_000;
+    let rows = sqlx::query(
+        "SELECT id,install_id,version,os,kind,ip_hash,country,created_at FROM tamper_events ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let events: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String, _>("id"),
+                "installId": r.get::<Option<String>, _>("install_id"),
+                "version": r.get::<Option<String>, _>("version"),
+                "os": r.get::<Option<String>, _>("os"),
+                "kind": r.get::<String, _>("kind"),
+                "ipHash": r.get::<Option<String>, _>("ip_hash"),
+                "country": r.get::<Option<String>, _>("country"),
+                "at": r.get::<i64, _>("created_at"),
+            })
+        })
+        .collect();
+    let summary = sqlx::query(
+        "SELECT kind,COUNT(*) AS n,COUNT(DISTINCT install_id) AS installs,MAX(created_at) AS last FROM tamper_events WHERE created_at>=$1 GROUP BY kind ORDER BY n DESC",
+    )
+    .bind(since)
+    .fetch_all(&s.db)
+    .await?;
+    let kinds: Vec<Value> = summary
+        .iter()
+        .map(|r| {
+            json!({
+                "kind": r.get::<String, _>("kind"),
+                "count": r.get::<i64, _>("n"),
+                "installs": r.get::<i64, _>("installs"),
+                "last": r.get::<Option<i64>, _>("last"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({"events": events, "kinds": kinds})))
 }

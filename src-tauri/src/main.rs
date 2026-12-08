@@ -3,6 +3,7 @@ mod listen_source;
 mod stream_player;
 mod appearance;
 mod artwork;
+mod integrity;
 mod accounts;
 mod waveform_store;
 mod catalog_transfer;
@@ -802,6 +803,9 @@ fn main() {
                 tauri::async_runtime::spawn(async move { preview_cache::preconnect(&warm).await });
             }
             app.manage(state.clone());
+            // Anti-tamper watch (shipped builds only): report a debugger or a
+            // known reverse-engineering tool, and close under a live debugger.
+            integrity::start(app.handle().clone(), state.clone());
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;
