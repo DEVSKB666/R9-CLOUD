@@ -109,6 +109,35 @@ fn build_event(
     }
 }
 
+/// จับ screenshot ทุกจอ + ส่ง event + อัปโหลด + ลบ temp file
+async fn capture_and_upload(app: &tauri::AppHandle, event: &SecurityEvent) {
+    let screenshots = detection::capture_all_screens().await;
+    if screenshots.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<State>() {
+        if send_event(&state, event).await {
+            for ss in &screenshots {
+                if let Some(ref path) = ss.file_path {
+                    let uploaded = upload_screenshot(&state, &event.id, path, ss.monitor_index).await;
+                    // ลบ temp file หลังอัปโหลด (สำเร็จหรือไม่ก็ลบ ป้องกัน disk เต็ม)
+                    let _ = std::fs::remove_file(path);
+                    if uploaded {
+                        tracing::debug!(event_id = %event.id, monitor = ss.monitor_index, "screenshot uploaded");
+                    }
+                }
+            }
+        } else {
+            // ส่ง event ไม่ได้ (ไม่ได้ sign-in / server ไม่ตอบ) — ลบ temp files ไม่ให้ค้าง
+            for ss in &screenshots {
+                if let Some(ref path) = ss.file_path {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+
 /// Background loop หลัก
 pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
     // รอบแรก: ส่ง ApplicationStart
@@ -129,7 +158,8 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
             json!({"detection": "startup_check"}),
             &sys,
         );
-        monitor.add_event(ev);
+        monitor.add_event(ev.clone());
+        capture_and_upload(&app, &ev).await;
     }
 
     // ตรวจ process ทันที
@@ -146,11 +176,20 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
             json!({"processes": names, "count": suspicious.len()}),
             &sys,
         );
-        monitor.add_event(ev);
+        monitor.add_event(ev.clone());
+        capture_and_upload(&app, &ev).await;
     }
 
-    // จับ screenshot ตอนเริ่ม (ทุกจอ)
-    let startup_screenshots = detection::capture_all_screens().await;
+    // จับ screenshot ตอนเริ่ม (ทุกจอ) + อัปโหลด
+    {
+        let ev = build_event(
+            SecurityEventType::ApplicationStart,
+            SecuritySeverity::Low,
+            json!({"action": "startup_screenshot"}),
+            &sys,
+        );
+        capture_and_upload(&app, &ev).await;
+    }
 
     // Periodic loop: ทุก 30 วินาที (+jitter 0–5 วินาที เพื่อไม่ให้ทำนาย timing ได้)
     let mut check_count: u64 = 0;
@@ -160,7 +199,7 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
     loop {
         // ลอง flush pending events ขึ้น server
         if let Some(state) = app.try_state::<State>() {
-            flush_pending(&state, &monitor, &startup_screenshots).await;
+            flush_pending(&state, &monitor).await;
         }
 
         // รอ 30 วินาที + random jitter
@@ -178,9 +217,8 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
                 json!({"detection": "periodic", "check": check_count}),
                 &sys,
             );
-            monitor.add_event(ev);
-            // จับ screenshot ทันทีตอนเจอ debugger
-            let _ = detection::capture_all_screens().await;
+            monitor.add_event(ev.clone());
+            capture_and_upload(&app, &ev).await;
         }
 
         // ตรวจ process
@@ -197,12 +235,11 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
                 json!({"processes": names, "count": suspicious.len(), "check": check_count}),
                 &sys,
             );
-            monitor.add_event(ev);
-            // จับ screenshot เมื่อเจอ process น่าสงสัย
-            let _ = detection::capture_all_screens().await;
+            monitor.add_event(ev.clone());
+            capture_and_upload(&app, &ev).await;
         }
 
-        // จับ screenshot ตามรอบ (ทุก ~5 นาที)
+        // จับ screenshot ตามรอบ (ทุก ~5 นาที) — ทุกจอ
         if check_count % SCREENSHOT_INTERVAL == 0 {
             let ev = build_event(
                 SecurityEventType::PeriodicCheck,
@@ -210,50 +247,19 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
                 json!({"check": check_count, "type": "periodic_screenshot"}),
                 &sys,
             );
-            monitor.add_event(ev.clone());
-            let screenshots = detection::capture_all_screens().await;
-            // อัปโหลด screenshot ทันที (ถ้า signed-in)
-            if let Some(state) = app.try_state::<State>() {
-                if send_event(&state, &ev).await {
-                    for ss in &screenshots {
-                        if let Some(ref path) = ss.file_path {
-                            upload_screenshot(&state, &ev.id, path, ss.monitor_index).await;
-                        }
-                    }
-                }
-            }
+            capture_and_upload(&app, &ev).await;
         }
     }
 }
 
 /// พยายามส่ง event ที่ค้างใน buffer ขึ้น server
-async fn flush_pending(
-    state: &State,
-    monitor: &SecurityMonitor,
-    startup_screenshots: &[crate::security::ScreenshotInfo],
-) {
+async fn flush_pending(state: &State, monitor: &SecurityMonitor) {
     let events = monitor.get_events();
     let mut sent_ids = Vec::new();
 
     for event in &events {
         if send_event(state, event).await {
             sent_ids.push(event.id.clone());
-
-            // อัปโหลด screenshot ที่ผูกกับ event นี้
-            for ss in &event.screenshots {
-                if let Some(ref path) = ss.file_path {
-                    upload_screenshot(state, &event.id, path, ss.monitor_index).await;
-                }
-            }
-
-            // ถ้าเป็น ApplicationStart ส่ง startup screenshots ด้วย
-            if matches!(event.event_type, SecurityEventType::ApplicationStart) {
-                for ss in startup_screenshots {
-                    if let Some(ref path) = ss.file_path {
-                        upload_screenshot(state, &event.id, path, ss.monitor_index).await;
-                    }
-                }
-            }
         } else {
             // server ไม่ตอบ — หยุด flush เพื่อรักษาลำดับ
             break;
