@@ -105,6 +105,29 @@ fn allowed(url: &url::Url) -> bool {
     }
 }
 
+/// An address a public image can live at (not this computer, not the local
+/// network).
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)),
+        std::net::IpAddr::V6(ip) => !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80)
+            && ip.to_ipv4_mapped().is_none_or(|v4| public_ip(v4.into())),
+    }
+}
+
+/// The host name must resolve to public addresses only: a name pointing at
+/// this computer or the local network would get past `allowed`.
+async fn resolves_publicly(url: &url::Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    match tokio::net::lookup_host((host, 443)).await {
+        Ok(addresses) => {
+            let addresses: Vec<_> = addresses.collect();
+            !addresses.is_empty() && addresses.iter().all(|a| public_ip(a.ip()))
+        }
+        Err(_) => false,
+    }
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("R9-CLOUD/", env!("CARGO_PKG_VERSION")))
@@ -149,6 +172,9 @@ pub async fn remote_image(state: tauri::State<'_, State>, url: String) -> Respon
             return Ok(data_url(mime, &data));
         }
     }
+    if !resolves_publicly(&parsed).await {
+        return Err("Images must be public https addresses".into());
+    }
     let mut response = client().get(parsed).send().await.map_err(err)?.error_for_status().map_err(err)?;
     let mime = response
         .headers()
@@ -190,6 +216,14 @@ mod tests {
         assert!(!ok("https://192.168.1.10/a.jpg"));
         assert!(!ok("https://[::1]/a.jpg"));
         assert!(!ok("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_not_public() {
+        for ip in ["127.0.0.1", "10.0.0.2", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public_ip("104.16.0.1".parse().unwrap()));
     }
 
     #[test]

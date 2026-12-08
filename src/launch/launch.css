@@ -92,6 +92,54 @@
   font-variant-numeric: tabular-nums;
 }
 
+.preload-skip { margin-top: 10px; color: var(--muted); font-size: 12px; }
+
+/* What's new: every launch, between the preload and the app. */
+.news-card {
+  width: min(760px, 100%);
+  display: grid;
+  gap: 20px;
+  padding: 26px;
+  border-radius: var(--r-shell);
+  border: 1px solid var(--glass-border, var(--border));
+  background: var(--popover, var(--panel));
+  box-shadow: var(--glass-shadow, none);
+  text-align: left;
+  animation: preload-in 320ms var(--ease);
+}
+.news-head { display: flex; align-items: center; gap: 14px; }
+.news-logo { width: 52px; height: 52px; flex: none; }
+.news-head h1 { margin: 0; font-family: var(--font-display); font-size: 22px; letter-spacing: -0.02em; }
+.news-head p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.news-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+}
+.news-pack {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+.news-pack .pack-art { width: 56px; height: 56px; border-radius: 10px; overflow: hidden; }
+.news-pack strong { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.news-pack span { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.news-pack em {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--ink);
+  background: var(--signal);
+  font-size: 11px;
+  font-weight: 600;
+}
+.news-foot { display: flex; justify-content: flex-end; }
+
 /* Readiness */
 .ready-screen {
   overflow-y: auto;
@@ -134,7 +182,7 @@
   color: var(--muted);
   font-size: 13px;
 }
-.ready-logo { width: 64px; height: auto; object-fit: contain; }
+.ready-logo { width: 64px; height: 64px; object-fit: contain; flex: none; }
 .ready-list {
   list-style: none;
   margin: 0;
@@ -206,5 +254,6 @@
 @media (prefers-reduced-motion: reduce) {
   .preload-logo img,
   .preload-step,
+  .news-card,
   .ready-progress i.indeterminate { animation: none; }
 }

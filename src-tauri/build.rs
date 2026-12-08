@@ -21,6 +21,8 @@ fn main() {
             "refresh_catalog",
             "notifications",
             "prepare_sample",
+            "catalog_sync_progress",
+            "whats_new",
             "warm_sample",
             "start_sample_drag",
             "cancel_sample_drag",

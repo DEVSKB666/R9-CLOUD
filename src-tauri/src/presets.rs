@@ -492,11 +492,14 @@ async fn cover_response(state: &State, id: &str) -> Result<(reqwest::Response, S
     if manifest.status() == reqwest::StatusCode::NOT_FOUND {
         // Installations with covers stored on the API serve them through the
         // authenticated image route, which also works in a packaged app.
-        let token = remote::access_token(&settings, &state.http)
-            .await?.context("Sign in to load artwork")?;
+        // Public for published packs; a signed-in session is sent along for
+        // servers that still ask for one.
         let url = remote::api_url(&settings, &format!("{route}/image"))?;
-        let response = state.http.get(url).bearer_auth(token)
-            .timeout(TIMEOUT).send().await?.error_for_status()?;
+        let mut request = state.http.get(url).timeout(TIMEOUT);
+        if let Ok(Some(token)) = remote::access_token(&settings, &state.http).await {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await?.error_for_status()?;
         ensure!(
             response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
                 == Some("image/webp"),

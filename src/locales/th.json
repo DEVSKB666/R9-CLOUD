@@ -1479,5 +1479,16 @@
   "Not enough disk space: {free} free, {needed} needed. Free up space or choose another folder in Settings.": "พื้นที่ดิสก์ไม่พอ: เหลือ {free} ต้องใช้ {needed} ลบไฟล์ให้มีที่ว่างมากขึ้น หรือเลือกโฟลเดอร์บนไดรฟ์อื่นในหน้าตั้งค่า",
   "Keep 1–100 GB of free space": "เว้นพื้นที่ว่างได้ 1–100 GB",
   "Download stalled; resuming from the saved position": "การโหลดหยุดชะงัก กำลังโหลดต่อจากจุดเดิม",
-  "Download interrupted. Retry to resume from the saved position.": "การโหลดถูกขัดจังหวะ ลองอีกครั้งเพื่อโหลดต่อจากจุดเดิม"
+  "Download interrupted. Retry to resume from the saved position.": "การโหลดถูกขัดจังหวะ ลองอีกครั้งเพื่อโหลดต่อจากจุดเดิม",
+  "Getting the newest sounds": "กำลังอัปเดตเสียงล่าสุด",
+  "Open now; the update finishes in the background": "เข้าใช้งานเลย อัปเดตต่อเบื้องหลัง",
+  "Your library is ready": "คลังเสียงของคุณพร้อมแล้ว",
+  "New since your last visit": "มาใหม่ตั้งแต่ครั้งก่อน",
+  "Latest packs": "แพ็กล่าสุด",
+  "The newest packs in R9 CLOUD. Every sound is ready to play.": "แพ็กล่าสุดใน R9 CLOUD ทุกเสียงพร้อมฟังแล้ว",
+  "sounds arrived since you last opened R9 CLOUD.": "เสียงเข้ามาใหม่ตั้งแต่เปิด R9 CLOUD ครั้งก่อน",
+  "Nothing new since your last visit. These are the latest packs.": "ยังไม่มีอะไรใหม่ตั้งแต่ครั้งก่อน นี่คือแพ็กล่าสุด",
+  "New": "ใหม่",
+  "Open R9 CLOUD": "เข้าใช้งาน R9 CLOUD",
+  "Only {free} free on this drive. Keep at least {keep} GB free or choose another drive.": "เหลือเพียง {free} ในไดรฟ์นี้ ควรมีพื้นที่ว่างอย่างน้อย {keep} GB หรือเลือกไดรฟ์อื่น"
 }

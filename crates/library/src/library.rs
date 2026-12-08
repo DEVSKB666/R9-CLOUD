@@ -1423,7 +1423,7 @@ impl Library {
     }
 
     /// Sounds saved into the library: keeps the free space the user chose in
-    /// Settings (default 10 GB), so a big download never fills the disk.
+    /// Settings (default 2 GB), so a big download never fills the disk.
     pub fn ensure_space(&self, directory: &Path, bytes: u64) -> Result<()> {
         let minimum = if self.config.min_free_bytes == 0 {
             0
@@ -1471,7 +1471,7 @@ impl Library {
             vault_bytes,
             cache_bytes: dir_size(&self.cache_dir()),
             staging_bytes: dir_size(&root.join(".incoming")),
-            free_bytes: fs2::available_space(&root).unwrap_or(0),
+            free_bytes: free_space_near(&root),
             vault_path: root.to_string_lossy().into_owned(),
             demo_samples,
         })
@@ -1988,6 +1988,15 @@ const APP_DATA_RESERVE: u64 = GB;
 /// `bytes` fit with `reserve` left over, or an error with the numbers. The
 /// app shows this text translated (see errorMessage in src/lib/api.ts), so
 /// keep its shape: "Not enough disk space: X GB free, Y GB needed".
+/// Free space on the drive of `path`, read at the nearest folder that exists
+/// (the DAW folder is created on first use; a missing one read as 0 B).
+pub fn free_space_near(path: &Path) -> u64 {
+    path.ancestors()
+        .find(|dir| dir.is_dir())
+        .and_then(|dir| fs2::available_space(dir).ok())
+        .unwrap_or(0)
+}
+
 fn enough_space(free: u64, bytes: u64, reserve: u64) -> Result<()> {
     if free.saturating_sub(bytes) >= reserve {
         return Ok(());

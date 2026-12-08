@@ -503,6 +503,43 @@ async fn receive_preview(state: &State, id: &str, url: &str) -> Result<PathBuf> 
     state.library.trim_cache(Some(&path))?;
     Ok(path)
 }
+/// How far a running catalog sync is, for the preload screen.
+#[derive(Clone, Copy, Default)]
+struct SyncProgress {
+    start: u64,
+    cursor: u64,
+    latest: u64,
+    added: usize,
+}
+static SYNC_PROGRESS: std::sync::Mutex<Option<SyncProgress>> = std::sync::Mutex::new(None);
+
+fn set_progress(value: Option<SyncProgress>) {
+    *SYNC_PROGRESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+}
+
+/// Clears the progress when a sync ends, also on an error.
+struct ProgressGuard;
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        set_progress(None);
+    }
+}
+
+/// `{active, percent, added}` of the catalog sync running now. The percent
+/// counts catalog events between where this computer started and the newest
+/// one on the server.
+pub fn sync_progress() -> Value {
+    let progress = *SYNC_PROGRESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match progress {
+        Some(p) => {
+            let span = p.latest.saturating_sub(p.start);
+            let percent = if span == 0 { 0 } else { (p.cursor.saturating_sub(p.start) * 100 / span).min(100) };
+            json!({"active": true, "percent": percent, "added": p.added, "known": p.latest > 0})
+        }
+        None => json!({"active": false, "percent": 100, "added": 0, "known": false}),
+    }
+}
+
 pub async fn sync_catalog(state: &State) -> Result<Value> {
     let _guard = state.catalog_gate.lock().await;
     let initial = state.library.get_value("remote_catalog_cursor")?.is_none();
@@ -510,6 +547,9 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
         .library
         .get_value("remote_catalog_cursor")?
         .unwrap_or_default();
+    let start = cursor.parse::<u64>().unwrap_or(0);
+    set_progress(Some(SyncProgress { start, cursor: start, ..Default::default() }));
+    let _progress = ProgressGuard;
     let mut added = 0usize;
     let mut changed = 0usize;
     // Sounds that arrived (new, or back after being removed), by pack.
@@ -671,6 +711,12 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             .into();
         tx.execute("INSERT INTO settings VALUES('remote_catalog_cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&cursor])?;
         tx.commit()?;
+        set_progress(Some(SyncProgress {
+            start,
+            cursor: cursor.parse().unwrap_or(start),
+            latest: result["latest"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0),
+            added,
+        }));
         if result["hasMore"] != true {
             break;
         }
@@ -704,7 +750,12 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
         }
     }
     if changed > 0 {
-        refresh_facets(&state.library).await;
+        // In the background: it can retry for several seconds, and the
+        // preload screen waits for this sync.
+        let library = state.library.clone();
+        tauri::async_runtime::spawn(async move {
+            refresh_facets(&library).await;
+        });
     }
     Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs,"notified":notified}))
 }

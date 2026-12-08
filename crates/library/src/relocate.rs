@@ -69,7 +69,18 @@ impl Library {
             };
             for path in rows {
                 if let Some(next) = moved(&path, &old, &new) {
-                    changed += tx.execute(&format!("UPDATE {table} SET {column}=?1 WHERE {column}=?2"), [&next, &path])?;
+                    // A unique path can already exist under the new name (the
+                    // library registers the new DAW folder as soon as it opens).
+                    // That row stands for the same folder: keep it and drop the
+                    // old one where the row is only the path, otherwise leave
+                    // the old row. One taken path used to roll back the whole
+                    // move, leaving the library pointed at a folder that no
+                    // longer exists.
+                    let updated = tx.execute(&format!("UPDATE OR IGNORE {table} SET {column}=?1 WHERE {column}=?2"), [&next, &path])?;
+                    if updated == 0 && table == "storage_roots" {
+                        tx.execute("DELETE FROM storage_roots WHERE path=?1", [&path])?;
+                    }
+                    changed += updated;
                 }
             }
         }
@@ -123,6 +134,25 @@ mod tests {
         assert_eq!(moved("/m/SampleVault", "/m/SampleVault", "/m/R9 CLOUD").as_deref(), Some("/m/R9 CLOUD"));
         assert_eq!(moved("C:\\Music\\SampleVault\\a.wav", "C:\\Music\\SampleVault", "C:\\Music\\R9 CLOUD").as_deref(), Some("C:\\Music\\R9 CLOUD\\a.wav"));
         assert_eq!(moved("/m/SampleVault Extra/a.wav", "/m/SampleVault", "/m/R9 CLOUD"), None, "a sibling with a longer name stays");
+    }
+
+    #[test]
+    fn a_path_already_registered_under_the_new_name_does_not_stop_the_move() {
+        let t = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryConfig { data_dir: t.path().join("data"), music_dir: t.path().join("music"), min_free_bytes: 0 }).unwrap();
+        let music = t.path().join("music").canonicalize().unwrap();
+        let (old, new) = (music.join("SampleVault"), music.join("R9 CLOUD"));
+        let db = library.connect().unwrap();
+        for root in [&old, &new] {
+            db.execute("INSERT OR IGNORE INTO storage_roots VALUES(?1)", [root.to_string_lossy().as_ref()]).unwrap();
+        }
+        library.set_value("vault_root", &old.join("Library").to_string_lossy()).unwrap();
+        library.relocate(&old, &new).unwrap();
+        assert_eq!(library.vault_root().unwrap(), new.join("Library"));
+        let roots: Vec<String> = db.prepare("SELECT path FROM storage_roots").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(!roots.contains(&old.to_string_lossy().into_owned()), "the old folder's row is gone");
+        assert!(roots.contains(&new.to_string_lossy().into_owned()));
     }
 
     #[test]

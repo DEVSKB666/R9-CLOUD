@@ -1140,7 +1140,12 @@ pub async fn changes(
             },
         );
     }
-    routes::catalog_response(json!({"cursor":cursor,"hasMore":events.len()==CATALOG_PAGE,"events":events}), &headers)
+    // The newest event, so a client can show how far its sync is.
+    let latest: Option<String> = sqlx::query("SELECT MAX(id) AS id FROM catalog_events")
+        .fetch_one(&s.db)
+        .await?
+        .try_get("id")?;
+    routes::catalog_response(json!({"cursor":cursor,"hasMore":events.len()==CATALOG_PAGE,"latest":latest.unwrap_or_default(),"events":events}), &headers)
 }
 #[derive(Deserialize)]
 pub struct MediaQuery {

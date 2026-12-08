@@ -4694,8 +4694,10 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
     let app = crate::router(state.clone());
     let owner = vps_jwt(&state, OWNER);
     let customer = vps_jwt(&state, ALICE);
-    for (token, expected) in [(None, StatusCode::UNAUTHORIZED),
-        (Some(&customer), StatusCode::FORBIDDEN), (Some(&owner), StatusCode::OK)] {
+    // Published pack covers are public like the catalog: the app shows them
+    // before sign-in.
+    for (token, expected) in [(None, StatusCode::OK),
+        (Some(&customer), StatusCode::OK), (Some(&owner), StatusCode::OK)] {
         let mut builder = Request::builder().uri(&path);
         if let Some(token) = token {
             builder = builder.header("Authorization", format!("Bearer {token}"));
@@ -4726,6 +4728,8 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
     assert_eq!(library["covers"][0]["packCount"], 0);
     let (status, _) = request(&state, "GET", &format!("/v1/covers/{uploaded}/image"), Some(&owner), Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "desktop must only read published artwork");
+    let (status, _) = request(&state, "GET", &format!("/v1/covers/{uploaded}/image"), None, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unassigned uploads stay private");
     let image = Request::get(format!("/v1/admin/covers/{uploaded}/image"))
         .header("Authorization", format!("Bearer {owner}"))
         .body(Body::empty()).unwrap();

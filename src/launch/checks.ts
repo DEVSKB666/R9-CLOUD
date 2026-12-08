@@ -10,7 +10,8 @@ import type { Transfer } from "../hooks/useDelivery";
 /** Version the readiness check last ran for; it runs again after an update. */
 const READY_KEY = "r9.readyVersion";
 /** Less than this on the library drive and saving originals soon fails. */
-export const MIN_FREE_BYTES = 10 * 1024 ** 3;
+/** The default free space kept on the library's drive (Settings can change it). */
+export const MIN_FREE_BYTES = 2 * 1024 ** 3;
 
 export function needsReadiness() {
   if (!isTauri()) return false;
@@ -87,14 +88,16 @@ export function readinessItems(f: Facts, on: Handlers, work: Work = {}, errors: 
 
   if (f.stats === undefined) items.push({ id: "storage", title: t("Library folder"), detail: t("Checking…"), state: "checking", actions: [] });
   else {
-    const low = !!f.stats && f.stats.freeBytes < MIN_FREE_BYTES;
+    // The same reserve the app keeps when it saves sounds (Settings → Storage).
+    const keepGb = f.settings?.minFreeGb ?? MIN_FREE_BYTES / 1024 ** 3;
+    const low = !!f.stats && f.stats.freeBytes < keepGb * 1024 ** 3;
     items.push({
       id: "storage",
       title: t("Library folder"),
       detail: !f.stats
         ? t("The library could not be read. Choose a folder to keep sounds in.")
         : low
-          ? `${t("Only")} ${bytes(f.stats.freeBytes)} ${t("free on this drive. Keep at least 10 GB free or choose another drive.")}`
+          ? t("Only {free} free on this drive. Keep at least {keep} GB free or choose another drive.").replace("{free}", bytes(f.stats.freeBytes)).replace("{keep}", String(keepGb))
           : `${bytes(f.stats.freeBytes)} ${t("free in")} ${f.stats.vaultPath}`,
       state: !f.stats || low ? "attention" : "ready",
       actions: [{ label: t("Choose folder"), run: on.chooseFolder }],
@@ -223,7 +226,11 @@ export function useReadiness() {
 
   const checkServer = useCallback(() => {
     patch({ server: undefined });
-    void withTimeout(call<{ serviceStatus?: string }>("remote_request", { method: "GET", path: "/v1/desktop-status", body: null }), 8000)
+    const ask = () => withTimeout(call<{ serviceStatus?: string }>("remote_request", { method: "GET", path: "/v1/desktop-status", body: null }), 8000);
+    // One more try before saying "not reachable": a single dropped request
+    // (Wi-Fi waking up, a busy start) is not an outage.
+    void ask()
+      .catch(() => new Promise((r) => setTimeout(r, 1500)).then(ask))
       .then((s) => patch({ server: s?.serviceStatus === "degraded" ? "degraded" : "ok" }))
       .catch(() => patch({ server: "offline" }));
   }, [patch]);

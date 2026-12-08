@@ -186,6 +186,51 @@ fn notifications(state: tauri::State<'_, State>, mark_read: bool) -> Response<Va
         .notifications(mark_read)
         .map_err(err)
 }
+/// How far the catalog sync running now is (preload screen).
+#[tauri::command]
+fn catalog_sync_progress() -> Value {
+    drive::sync_progress()
+}
+/// The newest packs on this computer, which of them arrived since the last
+/// launch, and how many sounds arrived since then (preload screen).
+#[tauri::command]
+async fn whats_new(state: tauri::State<'_, State>) -> Response<Value> {
+    let library = state.library.clone();
+    blocking(move || {
+        let since: i64 = library.get_value("whats_new_seen")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        let demo = library.settings()?.show_demo_sounds;
+        let db = library.connect()?;
+        // The same list as the Packs page (newest first, on its index).
+        let mut list = db.prepare(r9_cloud_library::library::PACK_LIST_SQL)?;
+        let rows = list
+            .query_map([demo], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<String>>(5)?))
+            })?
+            .take(6)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut packs = Vec::with_capacity(rows.len());
+        for (key, name, color, count, cover) in rows {
+            let newest: i64 = db.query_row(
+                "SELECT COALESCE(MAX(json_extract(payload,'$.createdAt')),0) FROM samples WHERE COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack'))=?1",
+                [&key],
+                |r| r.get(0),
+            )?;
+            packs.push(json!({"id": key, "name": name, "count": count, "coverAssetId": cover, "color": color, "new": since > 0 && newest > since}));
+        }
+        let new_sounds: i64 = if since > 0 {
+            db.query_row(
+                "SELECT count(*) FROM samples WHERE json_extract(payload,'$.createdAt')>?1 AND COALESCE(json_extract(payload,'$.ownerHidden'),0)=0 AND COALESCE(json_extract(payload,'$.cloudState'),'online')!='removed'",
+                [since],
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
+        library.set_value("whats_new_seen", &chrono::Utc::now().timestamp_millis().to_string())?;
+        Ok(json!({"packs": packs, "newSounds": new_sounds, "firstVisit": since == 0}))
+    })
+    .await
+}
 #[tauri::command]
 async fn prepare_sample(
     app: tauri::AppHandle,
@@ -660,12 +705,11 @@ fn main() {
                 data = data.join("owner-pilot");
             }
             // ~/Music on macOS, %USERPROFILE%\Music on Windows.
-            let (music, moved_music) = legacy::adopt_music_dir(
-                &app.path()
-                    .audio_dir()
-                    .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
-                    .unwrap_or_else(|_| PathBuf::from(".")),
-            );
+            let music_parent = app.path()
+                .audio_dir()
+                .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let (music, moved_music) = legacy::adopt_music_dir(&music_parent);
             let library = Library::open(LibraryConfig {
                 data_dir: data.clone(),
                 music_dir: music,
@@ -675,6 +719,12 @@ fn main() {
                 match library.relocate(&moved.from, &moved.to) {
                     Ok(paths) => tracing::info!(paths, from=%moved.from.display(), to=%moved.to.display(), "Moved a SampleVault folder to its R9 CLOUD name"),
                     Err(error) => tracing::warn!(%error, "Stored paths could not follow a moved folder"),
+                }
+            }
+            if let Some((from, to)) = library.vault_root().ok().and_then(|root| legacy::stale_music_dir(&music_parent, &root)) {
+                match library.relocate(&from, &to) {
+                    Ok(paths) => tracing::info!(paths, "The library now points at ~/Music/R9 CLOUD"),
+                    Err(error) => tracing::warn!(%error, "Stored paths still point at ~/Music/SampleVault"),
                 }
             }
             if let Err(error) = library.adopt_vault_name() {
@@ -770,6 +820,8 @@ fn main() {
             refresh_catalog,
             notifications,
             prepare_sample,
+            catalog_sync_progress,
+            whats_new,
             warm_sample,
             start_sample_drag,
             cancel_sample_drag,

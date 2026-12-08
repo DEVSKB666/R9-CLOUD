@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { isUiPreview } from "../lib/api";
-import { LaunchScreen } from "./LaunchScreen";
+import { LaunchScreen, WhatsNew } from "./LaunchScreen";
 import { Onboarding, needsOnboarding } from "./Onboarding";
 import { needsReadiness } from "./checks";
 import { useBootTasks } from "./useBootTasks";
@@ -38,16 +38,17 @@ function markIntroSeen() {
 }
 
 /**
- * Intro → (only if start-up work is still running) preload → (first run) setup
- * → (first run and after an update) readiness check → app. The start-up work
- * begins immediately and runs during the intro.
+ * Intro → preload (start-up work and the catalog update) → (first run) setup
+ * → (first run and after an update) readiness check → what's new → app. The
+ * start-up work begins immediately and runs during the intro.
  */
 export function Boot({ children, intro = shouldPlayIntro() }: { children: ReactNode; intro?: boolean }) {
-  const { steps, result } = useBootTasks();
+  const { steps, result, sync, canSkip, skip } = useBootTasks();
+  const [newsDone, setNewsDone] = useState(false);
   const [introDone, setIntroDone] = useState(!intro);
   const [setupDone, setSetupDone] = useState(false);
   const [readyDone, setReadyDone] = useState(() => !needsReadiness());
-  const preload = <LaunchScreen steps={steps} />;
+  const preload = <LaunchScreen steps={steps} sync={sync} canSkip={canSkip} onSkip={skip} />;
   if (!introDone)
     return (
       <Suspense fallback={preload}>
@@ -68,5 +69,7 @@ export function Boot({ children, intro = shouldPlayIntro() }: { children: ReactN
         <ReadinessScreen onDone={() => setReadyDone(true)} />
       </Suspense>
     );
+  if (!newsDone && result.news && result.news.packs.length > 0)
+    return <WhatsNew news={result.news} onDone={() => setNewsDone(true)} />;
   return <>{children}</>;
 }

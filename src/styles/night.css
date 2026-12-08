@@ -939,7 +939,7 @@ h1, h2, h3,
 /* ---- New R9CLOUD logo in the sidebar ---- */
 .brand.brand-logo { display: grid; gap: 4px; justify-items: start; padding-bottom: 18px; position: relative; overflow: hidden; }
 .brand-wordmark { width: min(100%, 178px); height: auto; filter: drop-shadow(0 4px 14px #ff7a3c33); }
-.brand-r9 { display: none; width: 48px; height: auto; }
+.brand-r9 { display: none; width: 40px; height: 40px; }
 .brand.brand-logo small { color: var(--dim); font-size: 11px; padding-left: 4px; }
 .brand.brand-logo::after {
   content: ""; position: absolute; inset: 0 auto 14px -60%; width: 40%;

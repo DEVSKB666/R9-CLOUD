@@ -69,6 +69,14 @@ pub fn adopt_music_dir(music_parent: &Path) -> (PathBuf, Option<Moved>) {
     }
 }
 
+/// The old ~/Music/SampleVault folder when the library still points into it
+/// although it was renamed to ~/Music/R9 CLOUD (an earlier move that could
+/// not update the stored paths). Returns (old, new) to relocate.
+pub fn stale_music_dir(music_parent: &Path, vault_root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (old, new) = (music_parent.join(OLD_MUSIC), music_parent.join(NEW_MUSIC));
+    (vault_root.starts_with(&old) && !old.exists() && new.is_dir()).then_some((old, new))
+}
+
 /// Caches and preferences the SampleVault app left under its old names
 /// (relative to the home folder). Their content moved or was rebuilt under
 /// R9 CLOUD's names; only these exact paths are removed.
@@ -152,6 +160,18 @@ mod tests {
         assert!(new.join("optional-features/stems/model.pt").is_file(), "AI models come along");
         assert!(!old.exists(), "the emptied old folder is removed");
         assert!(adopt_data_dir(&new).1.is_none(), "a second launch does nothing");
+    }
+
+    #[test]
+    fn a_library_left_pointing_at_the_old_music_folder_is_found() {
+        let t = tempfile::tempdir().unwrap();
+        let music = t.path();
+        std::fs::create_dir_all(music.join(NEW_MUSIC).join("Library")).unwrap();
+        let stale = music.join(OLD_MUSIC).join("Library");
+        assert_eq!(stale_music_dir(music, &stale), Some((music.join(OLD_MUSIC), music.join(NEW_MUSIC))));
+        assert_eq!(stale_music_dir(music, &music.join(NEW_MUSIC).join("Library")), None);
+        std::fs::create_dir_all(music.join(OLD_MUSIC)).unwrap();
+        assert_eq!(stale_music_dir(music, &stale), None, "both exist: nothing is guessed");
     }
 
     #[test]

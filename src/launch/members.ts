@@ -1,5 +1,6 @@
 import logo from "../assets/brand/r9cloud-logo.webp";
-import mark from "../assets/brand/r9-mark.webp";
+/** The square R9 tile (the app icon): the logo wherever one small mark is shown. */
+import mark from "../assets/brand/r9-app.webp";
 import nop from "../assets/brand/member-nop.webp";
 import oat from "../assets/brand/member-oat.webp";
 import loy from "../assets/brand/member-loy.webp";
