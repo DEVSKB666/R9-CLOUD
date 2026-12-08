@@ -215,40 +215,34 @@ pub async fn events(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
 
-    // Build dynamic WHERE with positional params.
+    // Build dynamic WHERE with positional params. Each text filter binds the next
+    // positional parameter (${n} where n = binds.len() after the push).
     let mut conditions: Vec<String> = Vec::new();
-    let mut idx = 1usize;
     let mut binds: Vec<String> = Vec::new();
 
     if let Some(ref user_id) = q.user_id {
-        conditions.push(format!("e.user_id = ${idx}"));
+        conditions.push(format!("e.user_id = ${}", binds.len() + 1));
         binds.push(user_id.clone());
-        idx += 1;
     }
     if let Some(ref event_type) = q.event_type {
-        conditions.push(format!("e.event_type = ${idx}"));
+        conditions.push(format!("e.event_type = ${}", binds.len() + 1));
         binds.push(event_type.clone());
-        idx += 1;
     }
     if let Some(ref severity) = q.severity {
-        conditions.push(format!("e.severity = ${idx}"));
+        conditions.push(format!("e.severity = ${}", binds.len() + 1));
         binds.push(severity.clone());
-        idx += 1;
     }
     if let Some(ref machine_id) = q.machine_id {
-        conditions.push(format!("e.machine_id = ${idx}"));
+        conditions.push(format!("e.machine_id = ${}", binds.len() + 1));
         binds.push(machine_id.clone());
-        idx += 1;
     }
+    // created_at bounds are i64; inline them so the comparison stays bigint on
+    // Postgres (a text-bound parameter errors: bigint >= text has no operator).
     if let Some(start) = q.start {
-        conditions.push(format!("e.created_at >= ${idx}"));
-        binds.push(start.to_string());
-        idx += 1;
+        conditions.push(format!("e.created_at >= {start}"));
     }
     if let Some(end) = q.end {
-        conditions.push(format!("e.created_at <= ${idx}"));
-        binds.push(end.to_string());
-        idx += 1;
+        conditions.push(format!("e.created_at <= {end}"));
     }
 
     let where_clause = if conditions.is_empty() {
@@ -257,6 +251,8 @@ pub async fn events(
         format!("WHERE {}", conditions.join(" AND "))
     };
 
+    // limit and offset are clamped integers; inline them. Postgres rejects a
+    // text-bound LIMIT/OFFSET ("argument of LIMIT must be type bigint").
     let sql = format!(
         "SELECT e.id, e.user_id, e.event_type, e.severity, e.details, e.machine_id, \
          e.ip_address, e.created_at, \
@@ -265,15 +261,13 @@ pub async fn events(
          LEFT JOIN users u ON u.id = e.user_id \
          {where_clause} \
          ORDER BY e.created_at DESC \
-         LIMIT ${idx} OFFSET ${}",
-        idx + 1
+         LIMIT {limit} OFFSET {offset}"
     );
 
     let mut query = sqlx::query(&sql);
     for b in &binds {
         query = query.bind(b);
     }
-    query = query.bind(limit.to_string()).bind(offset.to_string());
     let rows = query.fetch_all(&s.db).await?;
 
     let mut events = Vec::with_capacity(rows.len());
