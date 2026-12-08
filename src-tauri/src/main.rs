@@ -2,6 +2,8 @@
 mod listen_source;
 mod stream_player;
 mod appearance;
+mod artwork;
+mod waveform_store;
 mod catalog_transfer;
 mod drive;
 #[cfg(all(dev, debug_assertions))]
@@ -739,6 +741,9 @@ fn main() {
             presets::reveal_preset,
             presets::open_google_auth,
             presets::cover_preview,
+            artwork::remote_image,
+            waveform_store::waveform_load,
+            waveform_store::waveform_save,
             library_search,
             samples_by_ids,
             library_stats,

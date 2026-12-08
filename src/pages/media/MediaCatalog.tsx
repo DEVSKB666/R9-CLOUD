@@ -3,6 +3,7 @@ import { BlurText, CountUp, GlareHover } from "../../components/reactbits";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, ChevronLeft, ChevronRight, Download, FileMusic, FolderOpen, GripVertical, ListMusic, Music2, Pin, SlidersHorizontal, X } from "lucide-react";
 import { bytes, errorMessage, remote } from "../../lib/api";
+import { readCached } from "../../lib/remoteCache";
 import { useDelivery } from "../../hooks/useDelivery";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { t } from "../../lib/i18n";
@@ -129,16 +130,23 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
   const refresh=useCallback(async()=>{
     const request=++generation.current;
     setLoading(true);
-    try {
-      const params=new URLSearchParams({kind,q:search,packId:pack,plugin,cursor});
-      const data=await remote<{items:Asset[];nextCursor:string|null}>("GET",`/v1/catalog/assets?${params}`);
-      if(generation.current!==request)return;
+    const params=new URLSearchParams({kind,q:search,packId:pack,plugin,cursor});
+    const path=`/v1/catalog/assets?${params}`;
+    const show=(data:{items:Asset[];nextCursor:string|null})=>{
       setAssets(data.items);
       setNext(data.nextCursor);
       setSelected(old => data.items.find(item => item.id === old?.id) ?? data.items[0] ?? null);
+    };
+    // The last list seen for this view shows at once (and offline); the server's answer replaces it.
+    const cached=readCached<{items:Asset[];nextCursor:string|null}>(path);
+    if(cached) show(cached.data);
+    try {
+      const data=await remote<{items:Asset[];nextCursor:string|null}>("GET",path);
+      if(generation.current!==request)return;
+      show(data);
       setError("");
     } catch(failure) {
-      if(generation.current===request) setError(errorMessage(failure));
+      if(generation.current===request && !cached) setError(errorMessage(failure));
     } finally {if(generation.current===request)setLoading(false);}
   },[kind,search,pack,plugin,cursor]);
   useEffect(()=>{

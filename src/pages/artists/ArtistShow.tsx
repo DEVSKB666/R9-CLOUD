@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { useLocalImage, useLocalImages } from "../../lib/localImage";
 import { useEffects } from "../../motion/EffectsProvider";
 import { TiltedCard } from "../../components/reactbits";
 
@@ -31,7 +32,9 @@ export function cardImage(url: string) {
 }
 
 /** Full-bleed photo slides behind the artist hero. */
-export function HeroCarousel({ images, name }: { images: string[]; name: string }) {
+export function HeroCarousel({ images: photos, name }: { images: string[]; name: string }) {
+  // Kept on this computer by the app; each appears once it is ready.
+  const images = useLocalImages(photos);
   const calm = useCalm();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -214,7 +217,7 @@ export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpe
           transition={{ duration: 0.8, ease: [0.2, 0.8, 0.2, 1] }}
         >
           <motion.div className="artist-showcase-art" animate={{ x: tilt.x * -28, y: tilt.y * -18, scale: calm ? 1 : 1.08 }} transition={{ type: "spring", stiffness: 60, damping: 18 }}>
-            {item.image ? <img src={item.image} alt="" draggable={false} /> : <span className="artist-card-art" aria-hidden="true" />}
+            <ShowcaseArt url={item.image} />
           </motion.div>
           <motion.div className="artist-showcase-text" animate={{ x: tilt.x * 14, y: tilt.y * 8 }} transition={{ type: "spring", stiffness: 60, damping: 18 }}>
             <small>{t(item.kind === "official" ? "Featured artist" : "Featured collection")}{item.genres.length ? ` · ${item.genres.slice(0, 3).join(" · ")}` : ""}</small>
@@ -235,4 +238,10 @@ export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpe
       )}
     </section>
   );
+}
+
+/** The featured photo, from the app's local copy; the art placeholder until then. */
+function ShowcaseArt({ url }: { url?: string }) {
+  const src = useLocalImage(url);
+  return src ? <img src={src} alt="" draggable={false} /> : <span className="artist-card-art" aria-hidden="true" />;
 }

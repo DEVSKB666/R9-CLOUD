@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { remote } from "../../lib/api";
+import { readCached } from "../../lib/remoteCache";
 import { t } from "../../lib/i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { AiBadge } from "../../app/shell/AiSearch";
@@ -17,15 +18,19 @@ export interface FeaturedCollection {
 /** The collection whose sounds the library is showing, for its chip. */
 let open: { id: string; title: string } | null = null;
 
-/** Collections the team published, newest first. Nothing shows while offline or signed out. */
+/** Collections the team published, newest first. The last known list shows at once and offline. */
 export function useFeatured() {
-  const [list, setList] = useState<FeaturedCollection[]>([]);
+  const [list, setList] = useState<FeaturedCollection[]>(
+    () => readCached<{ collections: FeaturedCollection[] }>("/v1/collections/featured")?.data.collections ?? [],
+  );
   useEffect(() => {
     let alive = true;
     Promise.resolve()
       .then(() => remote<{ collections: FeaturedCollection[] }>("GET", "/v1/collections/featured"))
       .then((r) => alive && setList(r?.collections ?? []))
-      .catch(() => alive && setList([]));
+      .catch(() => {
+        // Offline or signed out: keep what was shown.
+      });
     return () => {
       alive = false;
     };
