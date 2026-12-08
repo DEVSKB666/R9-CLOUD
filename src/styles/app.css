@@ -2134,6 +2134,59 @@ a {
   flex-shrink: 0;
   --lg-accent: var(--primary);
 }
+/* Language choice: flag buttons (settings and onboarding). */
+.language-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.language-row-label {
+  font-size: calc(12px * var(--font-scale));
+  color: var(--muted);
+}
+.language-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 420px;
+}
+.language-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  text-align: left;
+  font-size: calc(13px * var(--font-scale));
+  transition:
+    border-color 0.16s,
+    background 0.16s;
+}
+.language-option:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.language-option.selected {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.language-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.language-option > svg:last-child {
+  margin-left: auto;
+  color: var(--accent);
+}
+.language-flag {
+  flex-shrink: 0;
+  width: 24px;
+  height: 16px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+}
 .theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4680,4 +4733,51 @@ body { line-height:1.6; }
 :root[data-platform="windows"] * {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text) 24%, transparent) transparent;
+}
+
+/* Release builds: the window is an app, not a page. Nothing is selectable
+   except text fields and text meant to be copied (.selectable). */
+html[data-production="true"] body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-production="true"] :is(input, textarea, [contenteditable=""], [contenteditable="true"], .selectable, .selectable *) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+html[data-production="true"] :is(img, a, svg) {
+  -webkit-user-drag: none;
+}
+
+/* Shown when a screen fails to draw (ErrorBoundary). */
+.app-crash {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 12px;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 40px 28px;
+}
+.app-crash h1 {
+  font-size: calc(22px * var(--font-scale, 1));
+  margin: 0;
+}
+.app-crash p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.app-crash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.app-crash-actions .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

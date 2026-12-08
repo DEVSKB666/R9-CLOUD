@@ -74,6 +74,7 @@ fn main() {
             "fl_link_setup",
             "open_help_link",
             "open_logs_folder",
+            "log_client_error",
             "fl_link_ping",
             "fl_link_run",
             "fl_link_import",

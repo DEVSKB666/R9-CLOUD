@@ -162,7 +162,7 @@ async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuer
         Ok(result)
     }).await.inspect_err(|error| tracing::warn!(%error, "Category filters could not be read"))
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool> {
     state.library.favorite(&id).map_err(err)
 }
@@ -177,7 +177,7 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
     let _ = app.emit("library-changed", ());
     Ok(result)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn notifications(state: tauri::State<'_, State>, mark_read: bool) -> Response<Value> {
     r9_cloud_library::cloud::Catalog::new(state.library.clone())
         .map_err(err)?
@@ -262,7 +262,7 @@ async fn play_sample(
     use playback_issue::PlaybackIssue;
     use std::sync::atomic::Ordering;
     let request = {
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let client = request_id.unwrap_or(0);
         if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
         if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
@@ -274,7 +274,7 @@ async fn play_sample(
     let result = async {
         let sample = state.library.record(&id).map_err(|_| PlaybackIssue::Media)?.sample;
         if sample.source == "cloud" {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if PLAY_REQUEST.load(Ordering::SeqCst) != request {
                 return Ok(json!({"superseded":true}));
             }
@@ -288,7 +288,7 @@ async fn play_sample(
                 .map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Media))?,
         };
         let decoded = blocking(move || audio::decode(&source)).await.map_err(|_| PlaybackIssue::Media)?;
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if PLAY_REQUEST.load(Ordering::SeqCst) != request {
             return Ok(json!({"superseded":true}));
         }
@@ -296,7 +296,7 @@ async fn play_sample(
         Ok(json!({"playing":true,"id":id}))
     }.await;
     if let Err(issue) = result {
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if PLAY_REQUEST.load(Ordering::SeqCst) == request && !state.player.streaming.active() {
             state.player.fail_selection(id, issue);
         }
@@ -306,7 +306,7 @@ async fn play_sample(
 #[tauri::command]
 async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Option<u64>) -> Response<Value> {
     use std::sync::atomic::Ordering;
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let client = request_id.unwrap_or(0);
     if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
     if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
@@ -327,7 +327,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
     // 1. Disk cache: no network at all.
     if let Some((path, _)) = preview_cache::cached(&state, &id) {
         if let Ok(Ok(audio)) = tauri::async_runtime::spawn_blocking(move || preview_cache::decode(&path)).await {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !current() || state.player.load(audio, id.clone()).is_ok() {
                 return;
             }
@@ -347,7 +347,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
     }
     impl preview_cache::Sink for PlayerSink {
         fn start(&self, audio: r9_cloud_library::audio::Audio, total: f64) -> Option<u64> {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !self.wanted() {
                 return None;
             }
@@ -382,7 +382,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
     }
 
     // 3. No preview yet (or the CDN failed): stream the original.
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     sink.abandoned.store(true, Ordering::Release);
     if current() && !sink.started.load(Ordering::Acquire) {
         if let Err(error) = state.player.streaming.start(state.clone(), id.clone(), 0.) {
@@ -454,7 +454,7 @@ fn playback_control(
     request_id: Option<u64>,
     seek_id: Option<u64>,
 ) -> Response<()> {
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if request_id.is_some_and(|id| id > 0 && id != CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst)) {
         return Ok(());
     }
@@ -466,12 +466,12 @@ fn playback_control(
     if action=="stop" {PLAY_REQUEST.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}
     state.player.control(&action, value).map_err(err)
 }
-#[tauri::command]
-fn playback_status(state: tauri::State<'_, State>) -> playback::Status {
-    let _guard = PLAY_COMMIT.lock().unwrap();
+#[tauri::command(async)]
+fn playback_status(state: tauri::State<'_, State>) -> Response<playback::Status> {
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut status = state.player.status();
     status.request_id = CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst);
-    status
+    Ok(status)
 }
 #[tauri::command]
 async fn clear_preview_cache(state: tauri::State<'_, State>) -> Response<u64> {
@@ -479,7 +479,7 @@ async fn clear_preview_cache(state: tauri::State<'_, State>) -> Response<u64> {
     let lib = state.library.clone();
     blocking(move || lib.clear_cache()).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(state: tauri::State<'_, State>) -> Response<Settings> {
     let mut s = state.library.settings().map_err(err)?;
     s.drive_client_secret.clear();
@@ -799,6 +799,7 @@ fn main() {
             fl_link::fl_link_setup,
             open_help_link,
             logs::open_logs_folder,
+            logs::log_client_error,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
             fl_link::fl_link_import,
