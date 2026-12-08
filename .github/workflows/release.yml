@@ -118,11 +118,20 @@ jobs:
             ${{ needs.version.outputs.notes }}
 
             ---
-            **ติดตั้งครั้งแรก**
+            **ติดตั้งครั้งแรก (คำสั่งเดียว ได้เวอร์ชันล่าสุดเสมอ)**
 
-            **Windows:** ดาวน์โหลดไฟล์ `-setup.exe` แล้วติดตั้ง ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
+            **macOS** (Terminal):
+            ```
+            curl -fsSL https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-mac.sh | bash
+            ```
 
-            **macOS:** ดาวน์โหลดไฟล์ `.dmg` แล้วลากแอปไปไว้ใน Applications ครั้งแรกให้คลิกขวาที่แอปแล้วเลือก **Open**
-            ถ้า macOS แจ้งว่าแอปเสีย ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"`
+            **Windows** (PowerShell):
+            ```
+            irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-windows.ps1 | iex
+            ```
+
+            หรือดาวน์โหลดไฟล์จากด้านล่างเอง:
+            - **Windows:** `-setup.exe` ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
+            - **macOS:** `.dmg` ลากแอปไปไว้ใน Applications แล้วรัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง เพราะแอปไม่ได้เซ็นกับ Apple
 
             เมื่อติดตั้งแล้ว แอปจะแจ้งและอัปเดตตัวเองเมื่อมีเวอร์ชันใหม่
