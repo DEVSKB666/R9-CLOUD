@@ -715,7 +715,7 @@ function SecurityPage() {
   const unlocked = canNow(me, "security.manage");
   const tabs = [{ value: "mfa", label: "MFA" }, { value: "sessions", label: "เซสชัน" }, ...(manage ? [{ value: "members", label: "ทีมงาน" }, { value: "events", label: "ประวัติการเข้าสู่ระบบ" }, { value: "monitoring", label: "การตรวจสอบ" }] : [])];
   const tab = tabs.some((t) => t.value === url.get("tab")) ? url.get("tab") : manage ? "members" : "mfa";
-  const needsMfa = (tab === "members" || tab === "events") && !unlocked;
+  const needsMfa = (tab === "members" || tab === "events" || tab === "monitoring") && !unlocked;
 
   return (
     <>
