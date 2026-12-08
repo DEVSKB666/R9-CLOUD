@@ -9,6 +9,7 @@ import type { Workspace } from "../../hooks/useWorkspace";
 import { t } from "../../lib/i18n";
 import { IconButton } from "../../components/ui/Primitives";
 import { MidiRoll } from "./MidiRoll";
+import { PluginIcon } from "./PluginIcon";
 import type { MidiPreview } from "./midiTimeline";
 
 interface Asset {
@@ -186,7 +187,7 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
     </header>
     {kind==="preset"&&<div className="media-plugin-tabs" role="group" aria-label={t("Plugin")}>
       {Object.entries(plugins).map(([value,label])=><button type="button" key={value} aria-pressed={plugin===value}
-        onClick={()=>setPlugin(value)}>{t(label)}</button>)}
+        onClick={()=>setPlugin(value)}>{value&&<PluginIcon plugin={value} size={18}/>}{t(label)}</button>)}
     </div>}
     <div className="media-catalog-grid">
       <div className="media-catalog-index">
@@ -212,7 +213,8 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
                 ref={rows.measureElement} data-index={row.index}
                 onClick={()=>setSelected(asset)} style={{transform:`translateY(${row.start}px)`}}>
                 {kind==="midi"&&asset.thumbnail?.length?<GlareHover className="media-thumb-glare"><Thumbnail notes={asset.thumbnail}/></GlareHover>:
-                  <span className="media-file-icon" aria-hidden="true">{kind==="midi"?<FileMusic size={20}/>:<SlidersHorizontal size={20}/>}</span>}
+                  kind==="preset"?<PluginIcon plugin={asset.plugin} size={34}/>:
+                  <span className="media-file-icon" aria-hidden="true"><FileMusic size={20}/></span>}
                 <span className="media-row-text">
                   <strong>{asset.filename}</strong>
                   {location && <small><FolderOpen size={13} aria-hidden="true" /><span>{location}</span></small>}
@@ -233,7 +235,7 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
       <div className="media-catalog-detail">
         {selected?<div className="media-detail-selection" key={selected.id}><header className="media-detail-heading">
           <div className="media-detail-title">
-            <span className="media-file-icon" aria-hidden="true">{kind === "midi" ? <FileMusic size={22} /> : <SlidersHorizontal size={22} />}</span>
+            {kind==="preset"?<PluginIcon plugin={selected.plugin} size={40}/>:<span className="media-file-icon" aria-hidden="true"><FileMusic size={22} /></span>}
             <div>
               <h2>{selected.filename}</h2>
               <div className="media-detail-location">
@@ -256,7 +258,7 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
           kind==="midi"?midi?<MidiRoll key={selected.id} a={midi} b={other} label={selected.filename} reference={other?reference?.filename:undefined}/>:
             <p className="media-index-message">{t("MIDI preview unavailable")}</p>:
             <section className="media-preset-detail">
-              <h3>{t(plugins[selected.plugin]??"Other presets")}</h3>
+              <h3><PluginIcon plugin={selected.plugin} size={22}/>{t(plugins[selected.plugin]??"Other presets")}</h3>
               <dl className="media-preset-facts">
                 {preset?.format&&<div><dt>{t("Format")}</dt><dd>{preset.format.toUpperCase()}</dd></div>}
                 {preset?.pluginId&&<div><dt>{t("Plugin ID")}</dt><dd>{preset.pluginId}</dd></div>}

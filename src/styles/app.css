@@ -4364,6 +4364,10 @@ body { line-height:1.6; }
   min-height: 40px; padding: 8px 14px; border-radius: 10px; color: var(--muted);
   border: 1px solid transparent; background: transparent; cursor: pointer;
 }
+.media-plugin-tabs button { display: inline-flex; align-items: center; gap: 8px; }
+.plugin-icon { flex: none; display: block; }
+.media-preset-detail h3 { display: flex; align-items: center; gap: 10px; }
+.media-preset-detail h3 .plugin-icon { flex: none; }
 .media-pack-tabs button[aria-current], .media-plugin-tabs button[aria-pressed="true"] {
   background: var(--selected); color: var(--text); border-color: color-mix(in srgb,var(--accent) 40%,transparent);
 }
