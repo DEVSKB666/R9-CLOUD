@@ -1094,6 +1094,8 @@ pub async fn update(
     s.sources.wake.notify_one();
     Ok(Json(json!({"ok":true})))
 }
+/// Catalog events per page of `/v1/catalog/changes`.
+const CATALOG_PAGE: usize = 500;
 #[derive(Deserialize, Default)]
 pub struct DeltaQuery {
     #[serde(default)]
@@ -1109,11 +1111,16 @@ pub async fn changes(
     }
     // One database round trip per page, including removals. A per-event SELECT
     // multiplied hosted database latency by up to 200 on every catalog sync.
+    // Only the newest event of each sound is sent: an event carries the sound's
+    // current state, so older ones are superseded. Re-analysis and metadata
+    // passes wrote ~6 events per sound, and a new install paged through all of
+    // them before its packs were complete. A newer event is always after the
+    // cursor, so the check only looks there (1 ms once a client is current).
     let columns = routes::CATALOG_SAMPLE_COLUMNS;
     let waveform_columns = routes::CATALOG_WAVEFORM_COLUMNS;
     let waveform_join = routes::CATALOG_WAVEFORM_JOIN;
     let rows = sqlx::query(&format!(
-        "SELECT e.id AS event_id,e.sample_id,{columns},{waveform_columns},m.payload,p.title AS pack_name,l.state AS lifecycle_state FROM (SELECT id,sample_id FROM catalog_events WHERE id>$1 ORDER BY id LIMIT 200) e LEFT JOIN samples s ON s.id=e.sample_id AND s.status='published' LEFT JOIN packs p ON p.id=s.pack_id AND p.status='published' LEFT JOIN asset_metadata_effective m ON m.asset_id=s.id LEFT JOIN pack_lifecycle l ON l.pack_id=s.pack_id {waveform_join} ORDER BY e.id",
+        "SELECT e.id AS event_id,e.sample_id,{columns},{waveform_columns},m.payload,p.title AS pack_name,l.state AS lifecycle_state FROM (SELECT c.id,c.sample_id FROM catalog_events c WHERE c.id>$1 AND NOT EXISTS (SELECT 1 FROM catalog_events n WHERE n.id>$1 AND n.sample_id=c.sample_id AND n.id>c.id) ORDER BY c.id LIMIT {CATALOG_PAGE}) e LEFT JOIN samples s ON s.id=e.sample_id AND s.status='published' LEFT JOIN packs p ON p.id=s.pack_id AND p.status='published' LEFT JOIN asset_metadata_effective m ON m.asset_id=s.id LEFT JOIN pack_lifecycle l ON l.pack_id=s.pack_id {waveform_join} ORDER BY e.id",
     ))
     .bind(&q.cursor)
     .fetch_all(&s.db)
@@ -1133,7 +1140,7 @@ pub async fn changes(
             },
         );
     }
-    routes::catalog_response(json!({"cursor":cursor,"hasMore":events.len()==200,"events":events}), &headers)
+    routes::catalog_response(json!({"cursor":cursor,"hasMore":events.len()==CATALOG_PAGE,"events":events}), &headers)
 }
 #[derive(Deserialize)]
 pub struct MediaQuery {

@@ -269,7 +269,7 @@ impl Library {
 
     pub fn connect(&self) -> Result<Connection> {
         let db = Connection::open(&self.db_path)?;
-        db.busy_timeout(std::time::Duration::from_secs(8))?;
+        db.busy_timeout(std::time::Duration::from_secs(20))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
         )?;
@@ -309,7 +309,7 @@ impl Library {
     /// Several key/value writes in one transaction (one connection, one fsync).
     pub fn set_values(&self, pairs: &[(String, String)]) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (key, value) in pairs {
             tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
         }
@@ -339,11 +339,18 @@ impl Library {
         Ok(())
     }
     pub fn settings(&self) -> Result<Settings> {
-        Ok(self
+        let mut settings: Settings = self
             .get_value("app_settings")?
             .map(|v| serde_json::from_str(&v))
             .transpose()?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        // 10 GB was the old default and stopped downloads on computers with a
+        // few GB free. Until the user saves a reserve of their own, read the
+        // old default as the new one.
+        if settings.min_free_gb == 10 && self.get_value(RESERVE_CHOSEN)?.is_none() {
+            settings.min_free_gb = Settings::default().min_free_gb;
+        }
+        Ok(settings)
     }
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
         ensure!(
@@ -367,10 +374,11 @@ impl Library {
             "Cache limit must be 1–256 GB"
         );
         ensure!(
-            (5..=100).contains(&settings.min_free_gb),
-            "Keep at least 5 GB of free space"
+            (1..=100).contains(&settings.min_free_gb),
+            "Keep 1–100 GB of free space"
         );
-        self.set_value("app_settings", &serde_json::to_string(settings)?)
+        self.set_value("app_settings", &serde_json::to_string(settings)?)?;
+        self.set_value(RESERVE_CHOSEN, "1")
     }
     pub fn choose_vault(&self, path: &Path) -> Result<String> {
         let path = path.canonicalize()?;
@@ -1414,15 +1422,23 @@ impl Library {
         })
     }
 
+    /// Sounds saved into the library: keeps the free space the user chose in
+    /// Settings (default 10 GB), so a big download never fills the disk.
     pub fn ensure_space(&self, directory: &Path, bytes: u64) -> Result<()> {
-        let free = fs2::available_space(directory)?;
         let minimum = if self.config.min_free_bytes == 0 {
             0
         } else {
-            self.settings()?.min_free_gb as u64 * 1024 * 1024 * 1024
+            self.settings()?.min_free_gb as u64 * GB
         };
-        ensure!(free.saturating_sub(bytes) >= minimum, "Not enough disk space. Keep the free-space reserve or choose an external library folder.");
-        Ok(())
+        enough_space(fs2::available_space(directory)?, bytes, minimum)
+    }
+    /// The app's own small files (AI models, preview cache): only a small
+    /// margin is kept. The library reserve is about big downloads; applying it
+    /// here made a computer with a few GB free unable to install a model or
+    /// cache a preview at all.
+    pub fn ensure_room(&self, directory: &Path, bytes: u64) -> Result<()> {
+        let minimum = if self.config.min_free_bytes == 0 { 0 } else { APP_DATA_RESERVE };
+        enough_space(fs2::available_space(directory)?, bytes, minimum)
     }
     pub fn clear_cache(&self) -> Result<u64> {
         let root = self.cache_dir();
@@ -1960,5 +1976,41 @@ mod pack_list_index_tests {
             .query_map([true], |r| r.get::<_, String>(3)).unwrap()
             .collect::<rusqlite::Result<_>>().unwrap();
         assert!(plan.iter().any(|p| p.contains("USING INDEX sample_pack_list_idx")), "{plan:?}");
+    }
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+/// Set once settings were saved with the new free-space default in place.
+const RESERVE_CHOSEN: &str = "min_free_gb_v2";
+/// Free space always left for the app's own small files.
+const APP_DATA_RESERVE: u64 = GB;
+
+/// `bytes` fit with `reserve` left over, or an error with the numbers. The
+/// app shows this text translated (see errorMessage in src/lib/api.ts), so
+/// keep its shape: "Not enough disk space: X GB free, Y GB needed".
+fn enough_space(free: u64, bytes: u64, reserve: u64) -> Result<()> {
+    if free.saturating_sub(bytes) >= reserve {
+        return Ok(());
+    }
+    let gb = |n: u64| format!("{:.1} GB", n as f64 / GB as f64);
+    anyhow::bail!(
+        "Not enough disk space: {} free, {} needed (the download plus {} kept free). Free up space or choose another folder.",
+        gb(free),
+        gb(bytes.saturating_add(reserve)),
+        gb(reserve)
+    )
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn small_files_fit_where_the_library_reserve_would_not() {
+        let free = 7 * GB;
+        assert!(enough_space(free, 300 * 1024 * 1024, 10 * GB).is_err());
+        assert!(enough_space(free, 300 * 1024 * 1024, APP_DATA_RESERVE).is_ok());
+        let message = enough_space(free, GB, 10 * GB).unwrap_err().to_string();
+        assert!(message.starts_with("Not enough disk space: 7.0 GB free, 11.0 GB needed"), "{message}");
     }
 }

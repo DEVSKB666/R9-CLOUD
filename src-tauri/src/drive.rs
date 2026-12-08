@@ -165,7 +165,15 @@ async fn transfer_verified(
             .await?;
         ensure!(file.metadata().await?.len() == offset, "Saved download size changed");
         let mut last = std::time::Instant::now();
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.without_url())? {
+        loop {
+            let chunk = match tokio::time::timeout(STALL, response.chunk()).await {
+                Ok(chunk) => chunk.map_err(|error| error.without_url())?,
+                Err(_) => {
+                    file.sync_all().await.ok();
+                    anyhow::bail!("Download stalled; resuming from the saved position");
+                }
+            };
+            let Some(chunk) = chunk else { break };
             offset += chunk.len() as u64;
             ensure!(offset <= total, "Download exceeded its expected size");
             digest.update(&chunk);
@@ -205,8 +213,38 @@ async fn transfer_verified(
     }
     Ok(expected)
 }
+/// No data for this long means the connection stalled: stop and resume.
+const STALL: Duration = Duration::from_secs(20);
+/// Download attempts per drag; each resumes where the last one stopped.
+const ATTEMPTS: u64 = 5;
+
 pub async fn prepare_original(app: &tauri::AppHandle, state: &State, id: &str) -> Result<PreparedSample> {
     prepare_selected_original(Some(app), state, id).await
+}
+
+/// Largest original fetched ahead of a drag.
+const WARM_MAX: u64 = 64 * 1024 * 1024;
+/// Downloaded-ahead originals that were never dragged are trimmed to this.
+const WARM_KEEP: u64 = 512 * 1024 * 1024;
+
+/// Fetches the original of the sound the user selected, ahead of a drag, into
+/// the library's transfer folder (not into a pack folder: nothing appears in
+/// the library until the user drags it). A drag then only verifies and moves
+/// the file, so it starts at once instead of needing a second try. Skips
+/// quietly when another download is running or the file is large.
+pub async fn warm_original(state: &State, id: &str) -> Result<()> {
+    ensure!(valid_id(id), "Invalid sound ID");
+    if ready_original(state, id).await?.is_some() {
+        return Ok(());
+    }
+    let Ok(_guard) = state.download_gate.try_lock() else { return Ok(()) };
+    let record = state.library.record(id)?;
+    if record.sample.source != "cloud" || record.vault_path.as_ref().is_some_and(|path| path.is_file()) {
+        return Ok(());
+    }
+    let root = state.library.vault_root()?.canonicalize()?;
+    receive(None, state, id, &root, false).await?;
+    Ok(())
 }
 
 async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State, id: &str) -> Result<PreparedSample> {
@@ -244,25 +282,31 @@ async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State
     }
 
     let job = format!("download:{id}");
-    state.library.connect()?.execute(
+    // The jobs row is bookkeeping (resume after a restart): a busy database
+    // must never stop the drag itself.
+    if let Err(error) = state.library.connect().and_then(|db| Ok(db.execute(
         "INSERT INTO jobs(id,kind,sample_id,payload,state) VALUES(?1,'store_download',?2,?3,'running')
         ON CONFLICT(id) DO UPDATE SET state='running',error=NULL",
         rusqlite::params![job,id,json!({"id":id}).to_string()],
-    )?;
+    )?)) {
+        tracing::warn!(%error, "could not record the download job");
+    }
     let result = receive_original(app, state, id, &root).await;
     match &result {
         Ok(prepared) => {
-            state.library.connect()?.execute("UPDATE jobs SET state='complete',error=NULL WHERE id=?1", [&job])?;
+            if let Err(error) = state.library.connect().and_then(|db| Ok(db.execute("UPDATE jobs SET state='complete',error=NULL WHERE id=?1", [&job])?)) {
+                tracing::warn!(%error, "could not record the finished download");
+            }
             emit_transfer(app, id, "ready", prepared.bytes, prepared.bytes);
             if let Some(app) = app { let _ = app.emit("library-changed", ()); }
             tracing::debug!(elapsed_ms=started.elapsed().as_millis(), bytes=prepared.bytes, "DAW download ready");
         }
         Err(error) => {
             let status = if error.is::<r9_cloud_library::daw::DawConflict>() { "failed" } else { "retry" };
-            state.library.connect()?.execute(
+            let _ = state.library.connect().and_then(|db| Ok(db.execute(
                 "UPDATE jobs SET state=?1,attempts=attempts+1,error=?2 WHERE id=?3",
                 rusqlite::params![status, error.to_string(), job],
-            )?;
+            )?));
             if let Some(app) = app {
                 let _ = app.emit("transfer-progress", json!({"id":id,"state":"error","error":error.to_string()}));
             }
@@ -304,9 +348,18 @@ fn delivery_layout(manifest: &Value, sample: &Sample) -> Result<DawLayout> {
 async fn receive_original(
     app: Option<&tauri::AppHandle>, state: &State, id: &str, root: &Path,
 ) -> Result<PreparedSample> {
+    receive(app, state, id, root, true).await?.context("Could not download original audio")
+}
+
+/// Downloads (resuming) and verifies an original. With `finish`, it is then
+/// placed in its pack folder; without, it stays verified in the transfer
+/// folder for the next drag (`warm_original`).
+async fn receive(
+    app: Option<&tauri::AppHandle>, state: &State, id: &str, root: &Path, finish: bool,
+) -> Result<Option<PreparedSample>> {
     let sample = state.library.record(id)?.sample;
     let mut failure = None;
-    for attempt in 0..3 {
+    for attempt in 0..ATTEMPTS {
         emit_transfer(app, id, "requesting", 0, 0);
         let manifest = original_manifest(state, id).await?;
         let hash = manifest["sha256"].as_str().filter(|hash| r9_cloud_library::cloud::valid_sha(hash));
@@ -331,7 +384,7 @@ async fn receive_original(
             if let Some(prepared) = tauri::async_runtime::spawn_blocking(move || {
                 library.reuse_daw_destination(&id, &root, &layout, &expected, size)
             }).await?? {
-                return Ok(prepared);
+                return Ok(Some(prepared));
             }
         }
         let partial_key = if let Some(hash) = hash {
@@ -340,6 +393,9 @@ async fn receive_original(
             hex::encode(Sha256::digest(format!("{id}:{}", version.context("Original version is missing")?)))
         };
         let partial = incoming.join(format!("{partial_key}.part"));
+        if !finish && size > WARM_MAX {
+            return Ok(None);
+        }
         let value = manifest["url"].as_str().context("Original URL is missing")?;
         let scoped = version.is_some();
         let url = if scoped { original_url(value, id, false)? } else { media_url(state, value)? };
@@ -349,10 +405,15 @@ async fn receive_original(
             || emit_transfer(app, id, "verifying", size, size),
         ).await {
             Err(error) => {
+                tracing::info!(%error, attempt, "original download attempt failed; the next one resumes");
                 failure = Some(error);
-                if attempt < 2 {
+                if attempt + 1 < ATTEMPTS {
                     tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
                 }
+            }
+            Ok(_) if !finish => {
+                crate::artwork::trim(&incoming, WARM_KEEP, &partial);
+                return Ok(None);
             }
             Ok(hash) => {
                 emit_transfer(app, id, "preparing", size, size);
@@ -360,7 +421,7 @@ async fn receive_original(
                 let (root, id) = (root.to_path_buf(), id.to_owned());
                 return tauri::async_runtime::spawn_blocking(move || {
                     library.finish_daw_original(&id, &root, &layout, &partial, &hash, size)
-                }).await?;
+                }).await?.map(Some);
             }
         }
     }
@@ -416,7 +477,7 @@ async fn receive_preview(state: &State, id: &str, url: &str) -> Result<PathBuf> 
     );
     state
         .library
-        .ensure_space(&state.library.cache_dir(), 24 * 1024 * 1024)?;
+        .ensure_room(&state.library.cache_dir(), 24 * 1024 * 1024)?;
     struct PreviewStaging(PathBuf);
     impl Drop for PreviewStaging {
         fn drop(&mut self) {
@@ -468,7 +529,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             .as_array()
             .context("Catalog change list is missing")?;
         let mut db = state.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for event in events {
             if event["action"] == "remove" {
                 if let Some(id) = event["id"].as_str() {

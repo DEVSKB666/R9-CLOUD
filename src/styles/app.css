@@ -4691,8 +4691,9 @@ body { line-height:1.6; }
 }
 :root[data-platform="windows"] .window-icon {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: auto;
+  height: 14px;
+  object-fit: contain;
   pointer-events: none;
 }
 :root[data-platform="windows"] .window-chrome-right {

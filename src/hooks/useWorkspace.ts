@@ -94,6 +94,15 @@ export function useWorkspace() {
     tracks = useRef(new Map<string, Sample>()),
     mounted = useRef(true);
   selection.current = selected;
+  // Fetch the selected sound's original ahead of a drag (into the library's
+  // transfer folder), so dragging it into a DAW starts at once instead of
+  // needing a second try while the download runs.
+  const warmId = selected?.source === "cloud" && !selected.localAvailable ? selected.id : "";
+  useEffect(() => {
+    if (!warmId || !isTauri()) return;
+    const timer = setTimeout(() => void call("warm_sample", { id: warmId }).catch(() => {}), 600);
+    return () => clearTimeout(timer);
+  }, [warmId]);
   const notify = useCallback(
     (message: string, error = false) =>
       void toast(t(message), error ? "error" : "success"),

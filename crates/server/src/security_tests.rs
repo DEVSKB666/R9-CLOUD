@@ -483,13 +483,31 @@ fn webhook_signatures_reject_replay_and_tampering() {
 }
 
 #[tokio::test]
-async fn new_accounts_require_owner_approval_before_original_downloads() {
+async fn new_accounts_can_use_the_app_at_once_and_suspension_still_blocks() {
     let (_dir, s) = setup().await;
     let newcomer = "00000000-0000-4000-8000-000000000009";
     let jwt = token(newcomer, "aal1");
     let (status, me) = request(&s, "GET", "/v1/me", Some(&jwt), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me["accessStatus"], "pending");
+    // No approval step: a new account is active from its first request.
+    assert_eq!(me["accessStatus"], "active");
+    let owner = token(OWNER, "aal2");
+    assert_eq!(
+        request(
+            &s,
+            "PUT",
+            &format!("/v1/admin/users/{newcomer}/status"),
+            Some(&owner),
+            json!({"status":"suspended","reason":"Abuse report"})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&s, "GET", "/v1/me", Some(&jwt), Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         request(
             &s,
@@ -501,25 +519,6 @@ async fn new_accounts_require_owner_approval_before_original_downloads() {
         .await
         .0,
         StatusCode::FORBIDDEN
-    );
-    let owner = token(OWNER, "aal2");
-    assert_eq!(
-        request(
-            &s,
-            "PUT",
-            &format!("/v1/admin/users/{newcomer}/status"),
-            Some(&owner),
-            json!({"status":"active","reason":"Approved for testing"})
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        request(&s, "GET", "/v1/me", Some(&jwt), Value::Null)
-            .await
-            .1["accessStatus"],
-        "active"
     );
     assert_eq!(
         sqlx::query("SELECT count(*) AS n FROM audit_log WHERE target_id=$1")
@@ -582,24 +581,6 @@ async fn catalog_cursors_cannot_skip_events_created_in_the_same_millisecond() {
         sources::event_tx(&mut tx, SOUND, "upsert").await.unwrap();
         tx.commit().await.unwrap();
     }
-    let first = request(&s, "GET", "/v1/catalog/changes", None, Value::Null)
-        .await
-        .1;
-    assert_eq!(first["events"].as_array().unwrap().len(), 200);
-    assert_eq!(first["hasMore"], true);
-    let next = request(
-        &s,
-        "GET",
-        &format!(
-            "/v1/catalog/changes?cursor={}",
-            first["cursor"].as_str().unwrap()
-        ),
-        None,
-        Value::Null,
-    )
-    .await
-    .1;
-    assert_eq!(next["events"].as_array().unwrap().len(), 5);
     for row in sqlx::query("SELECT id FROM catalog_events ORDER BY id")
         .fetch_all(&s.db)
         .await
@@ -609,7 +590,29 @@ async fn catalog_cursors_cannot_skip_events_created_in_the_same_millisecond() {
         assert!(id > last);
         last = id;
     }
-    assert_eq!(last, next["cursor"].as_str().unwrap());
+    // 205 events for one sound: only the newest is sent, it carries the sound's
+    // current state, and the cursor lands on the last event.
+    let first = request(&s, "GET", "/v1/catalog/changes", None, Value::Null)
+        .await
+        .1;
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    assert_eq!(first["hasMore"], false);
+    assert_eq!(first["cursor"].as_str().unwrap(), last);
+    // A client part-way through the old events still gets the newest one.
+    let older: String = sqlx::query("SELECT id FROM catalog_events ORDER BY id LIMIT 1 OFFSET 100")
+        .fetch_one(&s.db)
+        .await
+        .unwrap()
+        .get("id");
+    let next = request(&s, "GET", &format!("/v1/catalog/changes?cursor={older}"), None, Value::Null)
+        .await
+        .1;
+    assert_eq!(next["events"].as_array().unwrap().len(), 1);
+    assert_eq!(next["cursor"].as_str().unwrap(), last);
+    let done = request(&s, "GET", &format!("/v1/catalog/changes?cursor={last}"), None, Value::Null)
+        .await
+        .1;
+    assert!(done["events"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]

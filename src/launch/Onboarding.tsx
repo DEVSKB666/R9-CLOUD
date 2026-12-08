@@ -50,8 +50,10 @@ export function Onboarding({
     try {
       if (settings) {
         const next = { ...settings, cacheLimitGb: cacheGb, theme, language };
-        await call("save_settings", { settings: next });
         applyPreferences(next);
+        // Never keep the user on this screen: the choice is applied already,
+        // and saving finishes in the background if it is slow.
+        await Promise.race([call("save_settings", { settings: next }), new Promise((r) => setTimeout(r, 3000))]);
       }
       setChoice(effects);
     } catch {

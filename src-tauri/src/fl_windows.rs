@@ -264,6 +264,44 @@ mod imp {
         out
     }
 
+    /// Paths FL Studio recorded in the registry: its shared paths (user data
+    /// folder, program) and the install folders of FL Studio's uninstall
+    /// entries. Callers check which of them exist.
+    pub fn fl_registry_paths() -> Vec<PathBuf> {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        let mut out = Vec::new();
+        let clean = |value: String| PathBuf::from(value.trim().trim_matches('"'));
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            if let Ok(key) = RegKey::predef(root).open_subkey_with_flags(r"Software\Image-Line\Shared\Paths", KEY_READ) {
+                for (name, _) in key.enum_values().flatten() {
+                    if let Ok(value) = key.get_value::<String, _>(&name) {
+                        if !value.trim().is_empty() {
+                            out.push(clean(value));
+                        }
+                    }
+                }
+            }
+            for uninstall in [
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            ] {
+                let Ok(key) = RegKey::predef(root).open_subkey_with_flags(uninstall, KEY_READ) else { continue };
+                for sub in key.enum_keys().flatten() {
+                    let Ok(entry) = key.open_subkey_with_flags(&sub, KEY_READ) else { continue };
+                    let name: String = entry.get_value("DisplayName").unwrap_or_default();
+                    if name.starts_with("FL Studio") {
+                        if let Ok(location) = entry.get_value::<String, _>("InstallLocation") {
+                            if !location.trim().is_empty() {
+                                out.push(clean(location));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// FL versions on this computer that have MIDI device settings.
     fn fl_versions() -> Vec<String> {
         let Ok(image_line) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) else {

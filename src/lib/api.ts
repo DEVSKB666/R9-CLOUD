@@ -59,5 +59,10 @@ export const errorMessage = (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
   if (/error sending request for url|connection refused|failed to connect|dns error|tcp connect error/i.test(message))
     return t("Cannot reach the R9-CLOUD server. Check your connection and try again.");
+  const disk = /^Not enough disk space: ([\d.]+ GB) free, ([\d.]+ GB) needed/.exec(message);
+  if (disk)
+    return t("Not enough disk space: {free} free, {needed} needed. Free up space or choose another folder in Settings.")
+      .replace("{free}", disk[1])
+      .replace("{needed}", disk[2]);
   return message;
 };

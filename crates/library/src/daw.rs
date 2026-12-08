@@ -325,7 +325,7 @@ impl Library {
     ) -> Result<PreparedSample> {
         let path_text = path.to_str().context("DAW storage path is not UTF-8")?;
         let mut db = self.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let duration: f64 = tx.query_row(
             "SELECT COALESCE(json_extract(payload,'$.duration'),0) FROM samples WHERE id=?1",
             [id],

@@ -241,7 +241,7 @@ export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpe
 }
 
 /** The featured photo, from the app's local copy; the art placeholder until then. */
-function ShowcaseArt({ url }: { url?: string }) {
+export function ShowcaseArt({ url }: { url?: string }) {
   const src = useLocalImage(url);
   return src ? <img src={src} alt="" draggable={false} /> : <span className="artist-card-art" aria-hidden="true" />;
 }

@@ -194,6 +194,11 @@ async fn prepare_sample(
 ) -> Response<PreparedSample> {
     drive::prepare_original(&app, &state, &id).await.map_err(err)
 }
+/// Fetches the selected sound's original ahead of a drag (see drive::warm_original).
+#[tauri::command]
+async fn warm_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
+    drive::warm_original(&state, &id).await.map_err(err)
+}
 #[tauri::command]
 fn cancel_sample_drag(state: tauri::State<'_, State>, gesture_id: String) {
     if let Ok(mut intent) = state.drag.lock() {
@@ -500,9 +505,14 @@ async fn save_settings(
             return Err("Supabase must use HTTPS without embedded credentials".into());
         }
     }
-    let _lock = state.catalog_gate.lock().await;
+    // Only a change of server has to wait for a running catalog sync (its
+    // cursor is reset). Preferences (theme, language, cache size) save at
+    // once: waiting here held "Start listening" and every Settings control
+    // for as long as a sync took.
     let old = state.library.settings().map_err(err)?;
-    if old.api_url != settings.api_url || old.supabase_url != settings.supabase_url {
+    let server_changed = old.api_url != settings.api_url || old.supabase_url != settings.supabase_url;
+    let _lock = if server_changed { Some(state.catalog_gate.lock().await) } else { None };
+    if server_changed {
         remote::sign_out(&state).await.map_err(err)?;
         state
             .library
@@ -678,7 +688,14 @@ fn main() {
             remote::migrate_release_api_url(&library)?;
             // Cache cleanup touches the disk only; keep it off the launch path.
             let cleanup = library.clone();
+            let (home, data_dir) = (app.path().home_dir().ok(), data.clone());
             std::thread::spawn(move || {
+                if let Some(home) = home {
+                    let removed = legacy::retire_old_leftovers(&home, &data_dir);
+                    if removed > 0 {
+                        tracing::info!(removed, "Removed SampleVault leftovers");
+                    }
+                }
                 match drive::retire_legacy_previews(&cleanup){Ok(bytes) if bytes>0=>tracing::info!(bytes,"Retired legacy cloud listening cache"),Err(_)=>tracing::warn!("Legacy listening cache cleanup deferred"),_=>{}}
             });
             // Written once, not on every launch.
@@ -753,6 +770,7 @@ fn main() {
             refresh_catalog,
             notifications,
             prepare_sample,
+            warm_sample,
             start_sample_drag,
             cancel_sample_drag,
             play_sample,

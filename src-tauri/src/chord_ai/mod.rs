@@ -559,6 +559,9 @@ fn title_project(title: &str) -> Option<String> {
 }
 
 fn fl_is_running() -> bool {
+    #[cfg(target_os = "windows")]
+    return crate::fl_windows::fl_running();
+    #[allow(unreachable_code)]
     std::process::Command::new("/bin/ps")
         .args(["-Axo", "comm="])
         .output()
@@ -568,12 +571,12 @@ fn fl_is_running() -> bool {
 
 /// The newest file of the named project among FL's recent projects (every FL
 /// version's list) and its autosaves.
-fn project_file(home: &Path, name: &str) -> Option<PathBuf> {
+fn project_file(home: &Path, fl_data: &Path, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
         candidates.extend(r9_cloud_library::flp::all_recent_projects(&xml));
     }
-    if let Ok(entries) = std::fs::read_dir(home.join("Documents/Image-Line/FL Studio/Projects/Backup")) {
+    if let Ok(entries) = std::fs::read_dir(fl_data.join("FL Studio/Projects/Backup")) {
         candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     }
     candidates
@@ -621,6 +624,8 @@ fn clip_file(name: &str, home: &Path, project: Option<&Path>) -> Option<PathBuf>
 }
 
 async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
+    // FL's user data folder may be moved away from ~/Documents.
+    let fl_data = crate::chords::fl_user_data(app).unwrap_or_else(|| home.join("Documents").join("Image-Line"));
     let Some(reply) = crate::fl_link::ask_open_project(app).await else {
         let status = if fl_is_running() { "connecting" } else { "closed" };
         return OpenProject { status, title: None, project: None };
@@ -633,7 +638,7 @@ async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
     let clips: Vec<String> = clips.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
     let name = title.as_deref().and_then(title_project);
     let project = crate::blocking(move || {
-        let file = name.as_deref().and_then(|n| project_file(&home, n));
+        let file = name.as_deref().and_then(|n| project_file(&home, &fl_data, n));
         let mut songs: Vec<r9_cloud_library::flp::Song> = Vec::new();
         for clip in &clips {
             let Some(path) = clip_file(clip, &home, file.as_deref()) else { continue };

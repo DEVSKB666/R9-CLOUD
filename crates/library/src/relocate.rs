@@ -59,7 +59,7 @@ impl Library {
             return Ok(0);
         }
         let mut db = self.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changed = 0;
         for (table, column) in PATH_COLUMNS {
             let rows: Vec<String> = {
