@@ -74,7 +74,7 @@ jobs:
       - name: Production-shaped schema, then the Admin Web SQL twice (must be additive and idempotent)
         run: |
           psql -U postgres -d samplevault -v ON_ERROR_STOP=1 -c "CREATE ROLE samplevault_app LOGIN PASSWORD 'ci-only'; ALTER SCHEMA public OWNER TO samplevault_app;"
-          for f in crates/server/migrations/0{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15}_*.sql; do
+          for f in crates/server/migrations/0{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20,21,22,23}_*.sql; do
             psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f "$f" >/dev/null
           done
           psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f deploy/admin-postgres.sql
