@@ -1,0 +1,373 @@
+//! Windows: the FL Studio link sets itself up with one click.
+//!
+//! Windows has no virtual MIDI ports of its own, so the link uses loopMIDI
+//! (Tobias Erichsen). R9-CLOUD does not ship it: it downloads the official
+//! installer when the user asks, checks its signature, and runs it.
+//!
+//! How loopMIDI keeps its ports (read from loopMIDI 1.0.16.27, Dec 2026):
+//! - `HKCU\Software\Tobias Erichsen\loopMIDI\Ports`: one REG_DWORD value per
+//!   port, named after the port. loopMIDI creates a port for every value name
+//!   when it starts, and on exit deletes the key and writes its own list back,
+//!   so the list is changed only while loopMIDI is closed.
+//! - Autostart is the Run value "loopMIDI" = "\"<path to loopMIDI.exe>\"";
+//!   "Start minimized" is the DWORD `StartMinimized` next to `Ports`.
+//! - The installer is a WiX Burn bundle (standard UI: /quiet /norestart),
+//!   per-machine (one UAC prompt), into Program Files (x86)\Tobias Erichsen\loopMIDI.
+//!
+//! FL Studio keeps its MIDI devices in `HKCU\Software\Image-Line\FL Studio NN\
+//! Devices\MIDI input|MIDI output\<port>` as text values: the same tree that
+//! reg.xml mirrors on macOS (see `fl_devices`). The app sends chords to the
+//! "R9 Chords" port, which FL reads with the Link script; the script replies on
+//! FL's output with the same port number, which must be "R9 Chords Reply".
+
+// The planning below is plain data, built and tested on every platform; only
+// Windows uses it.
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
+use crate::fl_link::{PORT_NAME, REPLY_PORT_NAME};
+use std::collections::BTreeMap;
+
+/// The two loopMIDI ports the link needs, in order.
+pub const PORTS: [&str; 2] = [PORT_NAME, REPLY_PORT_NAME];
+pub const LOOPMIDI_KEY: &str = r"Software\Tobias Erichsen\loopMIDI";
+pub const LOOPMIDI_ZIP: &str = "https://www.tobias-erichsen.de/wp-content/uploads/2020/01/loopMIDISetup_1_0_16_27.zip";
+/// SHA-256 of the zip above. A newer zip is still accepted when its installer
+/// carries a valid signature by Tobias Erichsen.
+pub const LOOPMIDI_ZIP_SHA256: &str = "975399eb76e2c5a1d553ecd8975ab361261ccab8fd9412b8060b19877cb4e0d5";
+pub const LOOPMIDI_SIGNER: &str = "Tobias Erichsen";
+
+/// The link's ports that are not in loopMIDI's list yet (names compare without case).
+pub fn missing_ports(existing: &[String]) -> Vec<&'static str> {
+    PORTS
+        .into_iter()
+        .filter(|want| !existing.iter().any(|have| have.eq_ignore_ascii_case(want)))
+        .collect()
+}
+
+/// One FL device section: device name to its values.
+pub type Section = BTreeMap<String, BTreeMap<String, String>>;
+
+/// FL's devices for one FL version.
+#[derive(Default, Debug, Clone)]
+pub struct Devices {
+    pub input: Section,
+    pub output: Section,
+}
+
+/// A text value FL should have: `Devices\<section>\<device>` gets `name` = `value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Write {
+    pub section: &'static str,
+    pub device: &'static str,
+    pub name: &'static str,
+    pub value: String,
+}
+
+fn port_of(values: Option<&BTreeMap<String, String>>) -> Option<i64> {
+    values?.get("Port")?.parse::<i64>().ok().filter(|p| *p >= 0)
+}
+
+/// What to change in FL's devices so the Link works: the "R9 Chords" input on
+/// the Link script, the "R9 Chords Reply" output on the same port number, and
+/// no other output on that number (replies sent to the "R9 Chords" output
+/// would loop back into FL). Values the user set that do not matter are kept.
+pub fn plan_devices(d: &Devices) -> Vec<Write> {
+    let own = port_of(d.input.get(PORT_NAME)).or_else(|| port_of(d.output.get(REPLY_PORT_NAME)));
+    let used: Vec<i64> = d
+        .input
+        .iter()
+        .filter(|(name, _)| name.as_str() != PORT_NAME)
+        .chain(d.output.iter().filter(|(name, _)| name.as_str() != REPLY_PORT_NAME && name.as_str() != PORT_NAME))
+        .filter_map(|(_, values)| port_of(Some(values)))
+        .collect();
+    let port = own.unwrap_or_else(|| (200..=254).rev().find(|p| !used.contains(p)).unwrap_or(236));
+    let mut writes = Vec::new();
+    for (section, device, have) in [
+        ("MIDI input", PORT_NAME, d.input.get(PORT_NAME)),
+        ("MIDI output", REPLY_PORT_NAME, d.output.get(REPLY_PORT_NAME)),
+    ] {
+        for (name, want) in crate::fl_devices::wanted(section, port) {
+            let current = have.and_then(|v| v.get(name));
+            let fix = match current {
+                None => true,
+                Some(current) => crate::fl_devices::must_match(section, name) && current != &want,
+            };
+            if fix {
+                writes.push(Write { section, device, name, value: want });
+            }
+        }
+    }
+    if port_of(d.output.get(PORT_NAME)) == Some(port) {
+        writes.push(Write { section: "MIDI output", device: PORT_NAME, name: "Port", value: "-1".into() });
+    }
+    writes
+}
+
+#[cfg(target_os = "windows")]
+pub use imp::*;
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use anyhow::{bail, ensure, Context, Result};
+    use sha2::{Digest, Sha256};
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    fn hidden(program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+
+    fn running(image: &str) -> bool {
+        hidden("tasklist.exe")
+            .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&image.to_ascii_lowercase()))
+            .unwrap_or(true) // unsure: treat as running and leave settings alone
+    }
+
+    pub fn fl_running() -> bool {
+        running("FL64.exe") || running("FL.exe")
+    }
+
+    /// loopMIDI.exe, when installed.
+    pub fn loopmidi_exe() -> Option<PathBuf> {
+        ["ProgramFiles(x86)", "ProgramFiles"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| PathBuf::from(dir).join(r"Tobias Erichsen\loopMIDI\loopMIDI.exe"))
+            .find(|p| p.is_file())
+    }
+
+    /// Downloads the official loopMIDI installer, checks it, and runs it
+    /// (Windows asks once for permission to install).
+    pub async fn install_loopmidi(work: &Path) -> Result<()> {
+        let bytes = crate::stems::assets::download_client()
+            .get(LOOPMIDI_ZIP)
+            .send()
+            .await
+            .context("Cannot reach the loopMIDI download")?
+            .error_for_status()
+            .context("The loopMIDI download is not available")?
+            .bytes()
+            .await?;
+        let pinned = hex::encode(Sha256::digest(&bytes)) == LOOPMIDI_ZIP_SHA256;
+        std::fs::create_dir_all(work)?;
+        let setup = work.join("loopMIDISetup.exe");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).context("The loopMIDI download is damaged")?;
+        let index = (0..archive.len())
+            .find(|&i| archive.by_index(i).is_ok_and(|f| f.name().to_ascii_lowercase().ends_with("setup.exe")))
+            .context("The loopMIDI download has no installer")?;
+        std::io::copy(&mut archive.by_index(index)?, &mut std::fs::File::create(&setup)?)?;
+        // Paths travel in environment variables, never inside the script text.
+        let check = hidden("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$s = Get-AuthenticodeSignature -LiteralPath $env:R9_SETUP; \"$($s.Status)|$($s.SignerCertificate.Subject)\"",
+            ])
+            .env("R9_SETUP", &setup)
+            .output()?;
+        let verdict = String::from_utf8_lossy(&check.stdout).trim().to_string();
+        let signed = verdict.starts_with("Valid|") && verdict.contains(&format!("CN={LOOPMIDI_SIGNER}"));
+        tracing::info!(pinned, %verdict, "loopMIDI installer checked");
+        ensure!(signed, "The loopMIDI installer is not signed by {LOOPMIDI_SIGNER}; it was not run");
+        let run = hidden("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$p = Start-Process -FilePath $env:R9_SETUP -ArgumentList '/quiet','/norestart' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+            ])
+            .env("R9_SETUP", &setup)
+            .status()?;
+        let _ = std::fs::remove_file(&setup);
+        match run.code() {
+            Some(0) | Some(3010) => {}
+            Some(1602) | Some(1223) => bail!("Installing loopMIDI was cancelled"),
+            code => bail!("The loopMIDI installer stopped (code {})", code.unwrap_or(-1)),
+        }
+        ensure!(loopmidi_exe().is_some(), "loopMIDI was not installed");
+        Ok(())
+    }
+
+    fn port_names(key: &RegKey) -> Vec<String> {
+        key.enum_values().filter_map(|v| v.ok().map(|(name, _)| name)).collect()
+    }
+
+    /// Adds the link's ports to loopMIDI, turns on its autostart (minimized)
+    /// the first time, and starts it. loopMIDI is closed first when it is
+    /// running and a port is missing, because it rewrites its list on exit.
+    pub fn configure_loopmidi(exe: &Path) -> Result<bool> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let existing = hkcu.open_subkey(format!(r"{LOOPMIDI_KEY}\Ports")).map(|k| port_names(&k)).unwrap_or_default();
+        let missing = missing_ports(&existing);
+        if !missing.is_empty() {
+            if running("loopMIDI.exe") {
+                let _ = hidden("taskkill.exe").args(["/IM", "loopMIDI.exe"]).status();
+                let since = Instant::now();
+                while running("loopMIDI.exe") && since.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                if running("loopMIDI.exe") {
+                    let _ = hidden("taskkill.exe").args(["/F", "/IM", "loopMIDI.exe"]).status();
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            let (ports, _) = hkcu.create_subkey(format!(r"{LOOPMIDI_KEY}\Ports"))?;
+            for name in &missing {
+                ports.set_value(name, &1u32)?;
+            }
+            let (settings, _) = hkcu.create_subkey(LOOPMIDI_KEY)?;
+            if settings.get_raw_value("StartMinimized").is_err() {
+                settings.set_value("StartMinimized", &1u32)?;
+            }
+            let (run, _) = hkcu.create_subkey(RUN_KEY)?;
+            if run.get_raw_value("loopMIDI").is_err() {
+                run.set_value("loopMIDI", &format!("\"{}\"", exe.display()))?;
+            }
+            tracing::info!(?missing, "Added the R9 Chords ports to loopMIDI");
+        }
+        if !running("loopMIDI.exe") {
+            Command::new(exe).spawn().context("Could not start loopMIDI")?;
+        }
+        Ok(!missing.is_empty())
+    }
+
+    fn read_section(devices: &RegKey, section: &str) -> Section {
+        let mut out = Section::new();
+        let Ok(key) = devices.open_subkey_with_flags(section, KEY_READ) else { return out };
+        for device in key.enum_keys().flatten() {
+            let Ok(dk) = key.open_subkey_with_flags(&device, KEY_READ) else { continue };
+            // FL keeps every device value as text (REG_SZ).
+            let values = dk
+                .enum_values()
+                .flatten()
+                .filter_map(|(name, _)| dk.get_value::<String, _>(&name).ok().map(|value| (name, value)))
+                .collect();
+            out.insert(device, values);
+        }
+        out
+    }
+
+    /// FL versions on this computer that have MIDI device settings.
+    fn fl_versions() -> Vec<String> {
+        let Ok(image_line) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) else {
+            return Vec::new();
+        };
+        image_line
+            .enum_keys()
+            .flatten()
+            .filter(|k| k.starts_with("FL Studio") && image_line.open_subkey(format!(r"{k}\Devices")).is_ok())
+            .collect()
+    }
+
+    /// Sets FL's devices for the Link while FL is closed (FL saves its own
+    /// settings on exit). Before the first change, the device settings are
+    /// exported to `backup_dir`. Returns true when something changed.
+    pub fn configure_fl(backup_dir: &Path) -> Result<bool> {
+        if fl_running() {
+            return Ok(false);
+        }
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let mut changed = false;
+        for version in fl_versions() {
+            let path = format!(r"Software\Image-Line\{version}\Devices");
+            let devices = hkcu.open_subkey_with_flags(&path, KEY_READ)?;
+            let plan = plan_devices(&Devices { input: read_section(&devices, "MIDI input"), output: read_section(&devices, "MIDI output") });
+            if plan.is_empty() {
+                continue;
+            }
+            let backup = backup_dir.join(format!("{} devices before R9.reg", version.replace(['\\', '/'], "_")));
+            if !backup.exists() {
+                std::fs::create_dir_all(backup_dir)?;
+                let _ = hidden("reg.exe").args(["export", &format!(r"HKCU\{path}"), &backup.to_string_lossy(), "/y"]).status();
+            }
+            let devices = hkcu.open_subkey_with_flags(&path, KEY_READ | KEY_WRITE)?;
+            for w in &plan {
+                let (key, _) = devices.create_subkey(format!(r"{}\{}", w.section, w.device))?;
+                key.set_value(w.name, &w.value)?;
+            }
+            tracing::info!(%version, changes = plan.len(), "Set up R9 Chords in FL Studio's MIDI settings");
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Keep FL's devices right: check now and every 30 s while FL is closed.
+    pub fn watch(backup_dir: PathBuf) {
+        std::thread::spawn(move || loop {
+            if let Err(error) = configure_fl(&backup_dir) {
+                tracing::warn!(%error, "FL Studio MIDI settings not checked");
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn only_missing_ports_are_added() {
+        assert_eq!(missing_ports(&[]), vec!["R9 Chords", "R9 Chords Reply"]);
+        assert_eq!(missing_ports(&["loopMIDI Port".into(), "r9 chords".into()]), vec!["R9 Chords Reply"]);
+        assert!(missing_ports(&["R9 Chords Reply".into(), "R9 Chords".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_new_fl_gets_both_devices_on_a_free_shared_port() {
+        let mut d = Devices::default();
+        d.input.insert("Launchkey".into(), values(&[("Port", "254")]));
+        let plan = plan_devices(&d);
+        let get = |section: &str, device: &str, name: &str| {
+            plan.iter().find(|w| w.section == section && w.device == device && w.name == name).map(|w| w.value.clone())
+        };
+        assert_eq!(get("MIDI input", "R9 Chords", "Port").as_deref(), Some("253"));
+        assert_eq!(get("MIDI input", "R9 Chords", "ScriptFolder").as_deref(), Some("R9 Chords Link"));
+        assert_eq!(get("MIDI input", "R9 Chords", "Enabled").as_deref(), Some("1"));
+        assert_eq!(get("MIDI output", "R9 Chords Reply", "Port").as_deref(), Some("253"));
+    }
+
+    #[test]
+    fn a_working_setup_is_left_alone() {
+        let mut d = Devices::default();
+        d.input.insert(
+            "R9 Chords".into(),
+            values(&[("Type", "-3"), ("ScriptFolder", "R9 Chords Link"), ("IDString", "-"), ("ConnectionCounter", "4"), ("Port", "236"), ("Enabled", "1")]),
+        );
+        d.output.insert("R9 Chords Reply".into(), values(&[("Port", "236"), ("Sync", "1"), ("SendAllNotesOff", "1"), ("IDString", "-")]));
+        assert_eq!(plan_devices(&d), vec![]);
+    }
+
+    #[test]
+    fn a_disabled_device_is_enabled_and_replies_do_not_loop_back() {
+        let mut d = Devices::default();
+        d.input.insert("R9 Chords".into(), values(&[("Port", "236"), ("Enabled", "0"), ("ScriptFolder", "")]));
+        d.output.insert("R9 Chords".into(), values(&[("Port", "236")]));
+        let plan = plan_devices(&d);
+        assert!(plan.contains(&Write { section: "MIDI input", device: "R9 Chords", name: "Enabled", value: "1".into() }));
+        assert!(plan.contains(&Write { section: "MIDI input", device: "R9 Chords", name: "ScriptFolder", value: "R9 Chords Link".into() }));
+        assert!(plan.contains(&Write { section: "MIDI output", device: "R9 Chords Reply", name: "Port", value: "236".into() }));
+        assert!(plan.contains(&Write { section: "MIDI output", device: "R9 Chords", name: "Port", value: "-1".into() }));
+    }
+}

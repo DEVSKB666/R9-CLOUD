@@ -71,6 +71,7 @@ fn main() {
             "chords_fl_icon",
             "fl_link_status",
             "fl_link_install",
+            "fl_link_setup",
             "open_help_link",
             "open_logs_folder",
             "fl_link_ping",

@@ -8,7 +8,6 @@ import { DawBadge } from "./Glyphs";
 import { useEffects } from "../../motion/EffectsProvider";
 import { acceleratorFromEvent, clashesWithFl, shortcutLabel, type LinkStatus, type RunRecord } from "./useFlLink";
 
-const MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
 
 interface Props {
   status: LinkStatus | null;
@@ -18,12 +17,17 @@ interface Props {
   onShortcut: (accelerator: string) => void;
   onChordChannel: (name: string) => void;
   onPauseShortcut: (paused: boolean) => void;
+  /** Windows: set the link up (loopMIDI, ports, FL settings). */
+  onSetup?: () => void;
+  settingUp?: boolean;
 }
 
 type Tone = "ok" | "wait" | "off";
 
 function connection(status: LinkStatus | null): { tone: Tone; label: string; hint: string } {
   if (!status) return { tone: "off", label: t("Checking…"), hint: "" };
+  if (!status.portReady && status.needsLoopMidi)
+    return { tone: "off", label: t("FL Studio link not set up"), hint: t("R9 CLOUD installs loopMIDI, adds its ports and sets up FL Studio for you. Close FL Studio first.") };
   if (!status.portReady) return { tone: "off", label: t("MIDI port not ready"), hint: status.portError ?? "" };
   if (status.fl && (status.seenAgo ?? 99) < 600) {
     if (status.fl.mode !== "menu") return { tone: "wait", label: t("Restart FL Studio once"), hint: t("FL Studio still runs the previous Link script. Restart FL Studio once to load the new one.") };
@@ -32,9 +36,7 @@ function connection(status: LinkStatus | null): { tone: Tone; label: string; hin
   return {
     tone: "wait",
     label: t("Waiting for FL Studio"),
-    hint: MAC
-      ? t("Open FL Studio. If it was already open before R9-CLOUD, restart it once.")
-      : t("Windows: install loopMIDI and create two ports named \"R9 Chords\" and \"R9 Chords Reply\", then restart FL Studio."),
+    hint: t("Open FL Studio. If it was already open before R9-CLOUD, restart it once."),
   };
 }
 
@@ -104,7 +106,7 @@ function Keycaps({ value, pressed, onChange, onPause }: { value: string; pressed
 
 /** The page's hero: the key to press in FL Studio, where the chords go, and
  *  whether R9 can reach FL. Nothing to set up in FL itself. */
-export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChannel, onPauseShortcut }: Props) {
+export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChannel, onPauseShortcut, onSetup, settingUp }: Props) {
   const state = connection(status);
   const ready = state.tone === "ok";
   const channels = (status?.fl?.channels ?? []).filter((name) => name.trim());
@@ -190,6 +192,12 @@ export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChanne
       {(state.hint || status?.menuProblem || status?.shortcutError || (status?.shortcut && clashesWithFl(status.shortcut))) && (
         <div className="fl-notes">
           {state.hint && <p>{state.hint}</p>}
+          {status?.needsLoopMidi && !status.portReady && onSetup && (
+            <button type="button" className="button primary fl-setup" onClick={onSetup} disabled={settingUp}>
+              {settingUp ? <LoaderCircle size={16} className="spin" /> : <Wand2 size={16} />}
+              {settingUp ? t("Setting up…") : t("Set up automatically")}
+            </button>
+          )}
           {status?.menuProblem && (
             <p className="is-warn">
               <AlertTriangle size={14} aria-hidden="true" />

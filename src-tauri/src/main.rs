@@ -18,6 +18,7 @@ mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
+mod fl_windows;
 mod stems;
 mod chord_ai;
 use r9_cloud_library::{
@@ -795,6 +796,7 @@ fn main() {
             chords::chords_fl_icon,
             fl_link::fl_link_status,
             fl_link::fl_link_install,
+            fl_link::fl_link_setup,
             open_help_link,
             logs::open_logs_folder,
             fl_link::fl_link_ping,

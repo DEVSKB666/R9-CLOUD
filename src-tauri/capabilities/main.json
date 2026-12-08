@@ -90,6 +90,7 @@
     "allow-chords-fl-icon",
     "allow-fl-link-status",
     "allow-fl-link-install",
+    "allow-fl-link-setup",
     "allow-open-help-link",
     "allow-open-logs-folder",
     "allow-fl-link-ping",

@@ -66,7 +66,7 @@ fn indent(line: &str) -> &str {
 }
 
 /// Values wanted in a section's "R9 Chords" key, in FL's order.
-fn wanted(section: &str, port: i64) -> Vec<(&'static str, String)> {
+pub(crate) fn wanted(section: &str, port: i64) -> Vec<(&'static str, String)> {
     if section == "MIDI input" {
         vec![
             ("Type", "-3".into()),
@@ -82,7 +82,7 @@ fn wanted(section: &str, port: i64) -> Vec<(&'static str, String)> {
 }
 
 /// Values that must match (the rest are only filled in when missing).
-fn must_match(section: &str, name: &str) -> bool {
+pub(crate) fn must_match(section: &str, name: &str) -> bool {
     match section {
         "MIDI input" => matches!(name, "Type" | "ScriptFolder" | "Port" | "Enabled"),
         _ => name == "Port",

@@ -461,6 +461,10 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
             crate::chords::remove_old_fl_script(&app);
         });
         crate::fl_devices::watch();
+        #[cfg(target_os = "windows")]
+        if let Some(dir) = crate::logs::dir() {
+            crate::fl_windows::watch(dir.join("FL Studio backups"));
+        }
     }
     if let Err(error) = ensure_ports(app) {
         tracing::info!(%error, "R9 Chords Link ports not open yet");
@@ -672,6 +676,48 @@ pub fn on_shortcut(app: &tauri::AppHandle) {
 #[tauri::command]
 pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
     install_link_script(&app).map_err(err)?;
+    let _ = ensure_ports(&app);
+    Ok(status(&app, &state))
+}
+
+/// Windows: set the whole link up with one click. Installs loopMIDI (official,
+/// signature-checked) when missing, adds the "R9 Chords" ports, starts it, and
+/// sets FL's MIDI devices while FL is closed. Elsewhere it only reports status.
+#[tauri::command]
+pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
+    #[cfg(target_os = "windows")]
+    {
+        let step = |name: &str| {
+            let _ = app.emit("fl-setup-progress", json!({ "step": name }));
+        };
+        if ensure_ports(&app).is_err() {
+            let exe = match crate::fl_windows::loopmidi_exe() {
+                Some(exe) => exe,
+                None => {
+                    step("installing");
+                    let work = std::env::temp_dir().join(format!("r9-loopmidi-{}", std::process::id()));
+                    let result = crate::fl_windows::install_loopmidi(&work).await;
+                    let _ = std::fs::remove_dir_all(&work);
+                    result.map_err(err)?;
+                    crate::fl_windows::loopmidi_exe().ok_or("loopMIDI was not installed")?
+                }
+            };
+            step("ports");
+            tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_loopmidi(&exe))
+                .await
+                .map_err(err)?
+                .map_err(err)?;
+            let since = Instant::now();
+            while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(20) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        step("fl");
+        if let Some(dir) = crate::logs::dir() {
+            let _ = tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_fl(&dir.join("FL Studio backups"))).await;
+        }
+        let _ = install_link_script(&app);
+    }
     let _ = ensure_ports(&app);
     Ok(status(&app, &state))
 }
