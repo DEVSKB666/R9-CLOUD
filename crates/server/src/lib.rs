@@ -454,6 +454,12 @@ pub fn admin_postgres_sql() -> String {
     sql.push_str(include_str!("../migrations/019_admin_modules.sql"));
     sql.push('\n');
     sql.push_str(include_str!("../migrations/020_ai_studio.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/021_app_installs.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/022_catalog_latest.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/023_security_monitoring.sql"));
     sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
     sql.push_str(&admin_events::audit_trigger_postgres());
     sql.push_str("\n\n-- The audit log is append-only.\n");

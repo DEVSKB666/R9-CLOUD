@@ -194,25 +194,26 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
   done_at BIGINT NOT NULL
 );
 
--- Every audit row becomes an ordered, permissioned admin event.
-CREATE OR REPLACE FUNCTION admin_events_from_audit() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE n BIGINT;
-BEGIN
-  UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
-  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,'audit.created','audit',NEW.id,'audit.read',json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
-  UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
-  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,CASE WHEN NEW.action LIKE 'account.%' THEN 'user.updated' WHEN NEW.action LIKE 'session.%' THEN 'session.ended' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'staff.updated' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.updated' WHEN NEW.action LIKE 'pack%' THEN 'pack.updated' WHEN NEW.action LIKE 'artist.%' THEN 'artist.updated' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source.updated' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'settings.updated' WHEN NEW.action LIKE 'job%' THEN 'job.updated' WHEN NEW.action LIKE 'notification%' THEN 'notification.updated' WHEN NEW.action LIKE 'release%' THEN 'release.updated' WHEN NEW.action LIKE 'plugin%' THEN 'plugin.updated' WHEN NEW.action LIKE 'storage%' THEN 'storage.updated' WHEN NEW.action LIKE 'backup%' THEN 'backup.updated' WHEN NEW.action LIKE 'audit.%' THEN 'audit.exported' ELSE 'library.updated' END,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' OR NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' OR NEW.action LIKE 'credits.%' THEN 'user' WHEN NEW.action LIKE 'pack%' THEN 'pack' WHEN NEW.action LIKE 'artist.%' THEN 'artist' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'setting' WHEN NEW.action LIKE 'job%' THEN 'job' WHEN NEW.action LIKE 'release%' THEN 'release' WHEN NEW.action LIKE 'plugin%' THEN 'plugin' WHEN NEW.action LIKE 'backup%' THEN 'backup' WHEN NEW.action LIKE 'notification%' THEN 'notification' WHEN NEW.action LIKE 'storage%' THEN 'storage' WHEN NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing' WHEN NEW.action LIKE 'audit.%' THEN 'audit' ELSE 'asset' END,NEW.target_id,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' THEN 'users.read' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'security.manage' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.manage' WHEN NEW.action LIKE 'audit.%' THEN 'audit.read' ELSE 'admin.read' END,json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
-  RETURN NEW;
-END $$;
-DROP TRIGGER IF EXISTS admin_events_from_audit ON audit_log;
-CREATE TRIGGER admin_events_from_audit AFTER INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION admin_events_from_audit();
+-- Which app versions are in use: one row per installation, keyed by a random
+-- id the app makes for itself (no account, no IP). Additive only.
+CREATE TABLE IF NOT EXISTS app_installs (
+  install_id TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  target TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  last_seen BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_installs_seen ON app_installs(last_seen);
 
--- The audit log is append-only.
-CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;
-DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
-CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
+-- Catalog sync sends only the newest event of each sound (older ones are
+-- superseded: an event carries the sound's current state). This index finds
+-- "is there a newer event for this sound" without a table scan. Additive only.
+CREATE INDEX IF NOT EXISTS catalog_events_sample_latest ON catalog_events(sample_id, id);
 
--- Security monitoring: events reported by the desktop client, and screenshot evidence.
+-- Security monitoring: events, screenshots, and suspicious processes.
+-- Uses TEXT ids and BIGINT timestamps matching the rest of the schema.
+
 CREATE TABLE IF NOT EXISTS security_events (
     id TEXT PRIMARY KEY,
     user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -241,5 +242,23 @@ CREATE TABLE IF NOT EXISTS security_screenshots (
 );
 CREATE INDEX IF NOT EXISTS security_screenshots_event ON security_screenshots(event_id);
 CREATE INDEX IF NOT EXISTS security_screenshots_created ON security_screenshots(created_at);
+
+-- Every audit row becomes an ordered, permissioned admin event.
+CREATE OR REPLACE FUNCTION admin_events_from_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE n BIGINT;
+BEGIN
+  UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
+  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,'audit.created','audit',NEW.id,'audit.read',json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
+  UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
+  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,CASE WHEN NEW.action LIKE 'account.%' THEN 'user.updated' WHEN NEW.action LIKE 'session.%' THEN 'session.ended' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'staff.updated' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.updated' WHEN NEW.action LIKE 'pack%' THEN 'pack.updated' WHEN NEW.action LIKE 'artist.%' THEN 'artist.updated' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source.updated' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'settings.updated' WHEN NEW.action LIKE 'job%' THEN 'job.updated' WHEN NEW.action LIKE 'notification%' THEN 'notification.updated' WHEN NEW.action LIKE 'release%' THEN 'release.updated' WHEN NEW.action LIKE 'plugin%' THEN 'plugin.updated' WHEN NEW.action LIKE 'storage%' THEN 'storage.updated' WHEN NEW.action LIKE 'backup%' THEN 'backup.updated' WHEN NEW.action LIKE 'audit.%' THEN 'audit.exported' ELSE 'library.updated' END,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' OR NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' OR NEW.action LIKE 'credits.%' THEN 'user' WHEN NEW.action LIKE 'pack%' THEN 'pack' WHEN NEW.action LIKE 'artist.%' THEN 'artist' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'setting' WHEN NEW.action LIKE 'job%' THEN 'job' WHEN NEW.action LIKE 'release%' THEN 'release' WHEN NEW.action LIKE 'plugin%' THEN 'plugin' WHEN NEW.action LIKE 'backup%' THEN 'backup' WHEN NEW.action LIKE 'notification%' THEN 'notification' WHEN NEW.action LIKE 'storage%' THEN 'storage' WHEN NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing' WHEN NEW.action LIKE 'audit.%' THEN 'audit' ELSE 'asset' END,NEW.target_id,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' THEN 'users.read' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'security.manage' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.manage' WHEN NEW.action LIKE 'audit.%' THEN 'audit.read' ELSE 'admin.read' END,json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS admin_events_from_audit ON audit_log;
+CREATE TRIGGER admin_events_from_audit AFTER INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION admin_events_from_audit();
+
+-- The audit log is append-only.
+CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
 
 COMMIT;
