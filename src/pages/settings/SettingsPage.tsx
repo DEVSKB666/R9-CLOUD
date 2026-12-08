@@ -314,7 +314,7 @@ export function SettingsPage({
                     {t("Keep free (GB)")}
                     <input
                       type="number"
-                      min="5"
+                      min="1"
                       max="100"
                       value={settings.minFreeGb}
                       onChange={(e) =>

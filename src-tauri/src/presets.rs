@@ -43,7 +43,7 @@ fn local(state: &State, id: &str, verify: bool) -> Result<PathBuf> {
 fn save(state: &State, items: &[Value]) -> Result<()> {
     init(state)?;
     let mut db = state.library.connect()?;
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for item in items {
         let id = item["id"].as_str().context("Invalid preset catalog")?;
         ensure!(

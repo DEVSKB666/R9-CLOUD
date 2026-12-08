@@ -156,7 +156,7 @@ pub(crate) async fn fetch(
             tokio::fs::remove_file(&partial).await.ok();
             offset = 0;
         }
-        state.library.ensure_space(dir, asset.size - offset)?;
+        state.library.ensure_room(dir, asset.size - offset)?;
         let mut request = download_client().get(&asset.url);
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));

@@ -286,7 +286,7 @@ impl Default for Settings {
             drive_client_id: String::new(),
             drive_client_secret: String::new(),
             cache_limit_gb: 4,
-            min_free_gb: 10,
+            min_free_gb: 2,
             auto_prepare: true,
             analysis_paused: false,
         }

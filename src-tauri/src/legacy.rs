@@ -69,6 +69,44 @@ pub fn adopt_music_dir(music_parent: &Path) -> (PathBuf, Option<Moved>) {
     }
 }
 
+/// Caches and preferences the SampleVault app left under its old names
+/// (relative to the home folder). Their content moved or was rebuilt under
+/// R9 CLOUD's names; only these exact paths are removed.
+const OLD_LEFTOVERS: &[&str] = &[
+    "Library/WebKit/studio.samplevault.desktop",
+    "Library/WebKit/samplevault",
+    "Library/Caches/studio.samplevault.desktop",
+    "Library/Caches/samplevault",
+    "Library/HTTPStorages/studio.samplevault.desktop",
+    "Library/Saved Application State/studio.samplevault.desktop.savedState",
+    "Library/Preferences/studio.samplevault.desktop.plist",
+    "Library/Preferences/samplevault.plist",
+    "AppData/Local/studio.samplevault.desktop",
+];
+
+/// Removes what the SampleVault app left under its old names, once its data
+/// has moved to R9 CLOUD (`data` holds the move marker) and the old app is no
+/// longer installed. "SampleVault Setup" is removed only when empty.
+pub fn retire_old_leftovers(home: &Path, data: &Path) -> usize {
+    if !data.join(MARKER).is_file() || Path::new("/Applications/SampleVault.app").exists() || home.join("Applications/SampleVault.app").exists() {
+        return 0;
+    }
+    let mut removed = 0;
+    for relative in OLD_LEFTOVERS {
+        let path = home.join(relative);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let result = if meta.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        match result {
+            Ok(()) => removed += 1,
+            Err(error) => tracing::debug!(%error, path = %path.display(), "An old SampleVault leftover stays for now"),
+        }
+    }
+    if std::fs::remove_dir(home.join("Library/Application Support/SampleVault Setup")).is_ok() {
+        removed += 1;
+    }
+    removed
+}
+
 /// Moves every entry of `old` into `new`. All or nothing: entries already moved
 /// go back when one fails. Entries `new` already has (a fresh WebView cache)
 /// are left in `old`.
@@ -114,6 +152,25 @@ mod tests {
         assert!(new.join("optional-features/stems/model.pt").is_file(), "AI models come along");
         assert!(!old.exists(), "the emptied old folder is removed");
         assert!(adopt_data_dir(&new).1.is_none(), "a second launch does nothing");
+    }
+
+    #[test]
+    fn old_leftovers_go_only_after_the_move() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, data) = (t.path().join("home"), t.path().join("data"));
+        let webkit = home.join("Library/WebKit/studio.samplevault.desktop");
+        std::fs::create_dir_all(&webkit).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(home.join("Library/Preferences")).unwrap();
+        std::fs::write(home.join("Library/Preferences/samplevault.plist"), b"p").unwrap();
+        std::fs::write(home.join("Library/Preferences/other.plist"), b"keep").unwrap();
+        assert_eq!(retire_old_leftovers(&home, &data), 0, "nothing goes before the data moved");
+        assert!(webkit.is_dir());
+        std::fs::write(data.join(MARKER), b"/old").unwrap();
+        assert_eq!(retire_old_leftovers(&home, &data), 2);
+        assert!(!webkit.exists());
+        assert!(!home.join("Library/Preferences/samplevault.plist").exists());
+        assert!(home.join("Library/Preferences/other.plist").is_file(), "only the listed paths go");
     }
 
     #[test]

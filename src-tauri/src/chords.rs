@@ -227,13 +227,56 @@ pub async fn chords_fl_icon(app: tauri::AppHandle, state: tauri::State<'_, State
 }
 
 pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    locate(&FL_STUDIO, app)
+    locate(&FL_STUDIO, app).or_else(|| {
+        // Installed outside Program Files: FL records where in the registry.
+        #[cfg(target_os = "windows")]
+        for path in crate::fl_windows::fl_registry_paths() {
+            for exe in [path.clone(), path.join("FL64.exe"), path.join("FL.exe")] {
+                let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+                if (name == "fl64.exe" || name == "fl.exe") && exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        None
+    })
+}
+
+/// FL Studio's user data folder (the "Image-Line" folder holding
+/// "FL Studio/Settings"). FL lets users move it away from Documents and
+/// Documents itself may be redirected (OneDrive), so every known place is
+/// tried. When FL is installed but was never opened there is no folder yet:
+/// FL's default is used, and the link creates what it needs there.
+pub(crate) fn fl_user_data(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    for path in crate::fl_windows::fl_registry_paths() {
+        roots.push(path.clone());
+        if let Some(parent) = path.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
+    let default = app.path().document_dir().ok().map(|d| d.join("Image-Line"));
+    roots.extend(default.clone());
+    if let Ok(home) = app.path().home_dir() {
+        roots.push(home.join("Documents").join("Image-Line"));
+    }
+    if let Some(one_drive) = std::env::var_os("OneDrive") {
+        roots.push(PathBuf::from(one_drive).join("Documents").join("Image-Line"));
+    }
+    roots
+        .into_iter()
+        .find(|root| root.join("FL Studio").join("Settings").is_dir())
+        .or_else(|| fl_studio_path(app).and(default))
+}
+
+/// FL Studio's settings folder ("…/FL Studio/Settings"), see `fl_user_data`.
+pub(crate) fn fl_settings_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    fl_user_data(app).map(|root| root.join("FL Studio").join("Settings"))
 }
 
 pub(crate) fn fl_scripts_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    // Documents may live elsewhere (e.g. OneDrive on Windows): ask the system.
-    let documents = app.path().document_dir().ok()?;
-    Some(documents.join("Image-Line").join("FL Studio").join("Settings").join("Piano roll scripts"))
+    fl_settings_dir(app).map(|settings| settings.join("Piano roll scripts"))
 }
 
 /// Remove the dialog script earlier versions put in FL's piano roll menu.

@@ -134,7 +134,7 @@
   color: var(--muted);
   font-size: 13px;
 }
-.ready-logo { width: 46px; height: 46px; object-fit: contain; }
+.ready-logo { width: 64px; height: auto; object-fit: contain; }
 .ready-list {
   list-style: none;
   margin: 0;

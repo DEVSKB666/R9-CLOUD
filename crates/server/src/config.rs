@@ -6,7 +6,7 @@ pub struct Config {
     pub full_stream_enabled: bool,
     pub owner_pilot: bool,
     /// Pilot deployments allow only the Owner to sign in unless
-    /// `R9_PUBLIC_SIGNIN=1` (or the older `SAMPLEVAULT_PUBLIC_SIGNIN`) opens sign-up (new accounts start pending).
+    /// `R9_PUBLIC_SIGNIN=1` (or the older `SAMPLEVAULT_PUBLIC_SIGNIN`) opens sign-up (new accounts can use the app at once).
     pub owner_only: bool,
     pub pilot_owner_email: String,
     pub media_public_url: String,

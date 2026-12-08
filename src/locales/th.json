@@ -1475,5 +1475,9 @@
   "FL Studio link is set up. Open FL Studio.": "ตั้งค่าการเชื่อมต่อ FL Studio เสร็จแล้ว เปิด FL Studio ได้เลย",
   "Something went wrong on this screen": "หน้านี้มีปัญหา",
   "Your library and downloads are safe. Try again, or reload the app.": "คลังเสียงและไฟล์ที่ดาวน์โหลดไว้ยังอยู่ครบ กดลองอีกครั้ง หรือโหลดแอปใหม่",
-  "Reload app": "โหลดแอปใหม่"
+  "Reload app": "โหลดแอปใหม่",
+  "Not enough disk space: {free} free, {needed} needed. Free up space or choose another folder in Settings.": "พื้นที่ดิสก์ไม่พอ: เหลือ {free} ต้องใช้ {needed} ลบไฟล์ให้มีที่ว่างมากขึ้น หรือเลือกโฟลเดอร์บนไดรฟ์อื่นในหน้าตั้งค่า",
+  "Keep 1–100 GB of free space": "เว้นพื้นที่ว่างได้ 1–100 GB",
+  "Download stalled; resuming from the saved position": "การโหลดหยุดชะงัก กำลังโหลดต่อจากจุดเดิม",
+  "Download interrupted. Retry to resume from the saved position.": "การโหลดถูกขัดจังหวะ ลองอีกครั้งเพื่อโหลดต่อจากจุดเดิม"
 }

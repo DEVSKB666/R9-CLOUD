@@ -375,8 +375,7 @@ fn menu_problem(app: &tauri::AppHandle) -> Option<String> {
 }
 
 fn hardware_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let documents = app.path().document_dir().ok()?;
-    Some(documents.join("Image-Line").join("FL Studio").join("Settings").join("Hardware"))
+    crate::chords::fl_settings_dir(app).map(|settings| settings.join("Hardware"))
 }
 
 fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
@@ -419,15 +418,13 @@ pub fn apply_shortcut(app: &tauri::AppHandle, accelerator: &str) -> Result<()> {
 }
 
 fn fl_found(app: &tauri::AppHandle) -> bool {
-    hardware_dir(app).and_then(|d| d.parent().map(|p| p.is_dir())).unwrap_or(false)
+    crate::chords::fl_user_data(app).is_some()
 }
 
 fn install_link_script(app: &tauri::AppHandle) -> Result<()> {
-    let dir = hardware_dir(app).context("Documents folder not found")?;
-    anyhow::ensure!(
-        dir.parent().is_some_and(|settings| settings.is_dir()),
-        "FL Studio settings not found. Open FL Studio once, then try again."
-    );
+    // Found = FL's settings exist, or FL is installed and was never opened
+    // (FL reads the Hardware folder we create here on its first start).
+    let dir = hardware_dir(app).context("FL Studio was not found on this computer.")?;
     let target = dir.join(LINK_FOLDER);
     std::fs::create_dir_all(&target)?;
     std::fs::write(target.join(LINK_FILE), LINK_SCRIPT)?;

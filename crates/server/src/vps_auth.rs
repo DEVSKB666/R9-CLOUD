@@ -408,7 +408,9 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'pending',$3)")
+    // New accounts can use the app at once; there is no approval step. An
+    // admin can still suspend an account from the Admin's Users page.
+    sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'active',$3)")
         .bind(&id)
         .bind(identity.email)
         .bind(crate::routes::now())
@@ -719,7 +721,7 @@ mod pilot_tests {
     }
 
     #[tokio::test]
-    async fn public_signin_keeps_owner_link_and_admits_others_as_pending() {
+    async fn public_signin_keeps_owner_link_and_admits_others_at_once() {
         let (_directory, mut s) = crate::security_tests::setup().await;
         let config = std::sync::Arc::make_mut(&mut s.config);
         config.owner_pilot = true;
@@ -744,7 +746,7 @@ mod pilot_tests {
             .fetch_one(&s.db)
             .await
             .unwrap();
-        assert_eq!(status, "pending");
+        assert_eq!(status, "active");
         // A second Google subject can still never take over the Owner's Gmail.
         assert_eq!(
             account(&s, identity("attacker-google", "pilot-owner@gmail.com")).await.unwrap_err().0,

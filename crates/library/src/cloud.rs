@@ -107,7 +107,7 @@ impl Catalog {
             "Use a folder label of 1–160 characters"
         );
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM drive_watches WHERE removed=0",
             [],
@@ -152,7 +152,7 @@ impl Catalog {
     }
     fn update_root_inner(&self, id: &str, action: &str, actor: Option<&str>) -> Result<()> {
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(
             tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM drive_watches WHERE id=?1 AND removed=0)",
@@ -354,7 +354,7 @@ impl Catalog {
     /// Include previously marked nodes so replaying a Drive page can retry publication.
     pub fn remove_subtree(&self, root: &str, file: &str) -> Result<Vec<String>> {
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ids = {
             let mut statement = tx.prepare("WITH RECURSIVE subtree(id) AS(SELECT file_id FROM drive_nodes WHERE root_id=?1 AND file_id=?2 UNION SELECT n.file_id FROM drive_nodes n JOIN subtree p ON n.parent_id=p.id WHERE n.root_id=?1) UPDATE drive_nodes SET removed=1 WHERE root_id=?1 AND file_id IN(SELECT id FROM subtree) RETURNING file_id")?;
             let rows = statement.query_map(params![root, file], |r| r.get(0))?;
@@ -491,7 +491,7 @@ impl Catalog {
             if packs.is_empty() {
                 continue;
             }
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute("DELETE FROM notifications WHERE id=?1", [&id])?;
             for (i, (pack, count, first)) in packs.iter().enumerate() {
                 let title = if *first > since { "New pack arrived" } else { "New sounds" };

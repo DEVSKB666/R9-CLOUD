@@ -23,6 +23,7 @@
     "allow-refresh-catalog",
     "allow-notifications",
     "allow-prepare-sample",
+    "allow-warm-sample",
     "allow-start-sample-drag",
     "allow-cancel-sample-drag",
     "allow-play-sample",

@@ -123,9 +123,15 @@ export default function App() {
         return;
       }
       if (w.preferences?.keyboardShortcuts === false) return;
+      // A row's own Space handler already played or paused.
+      if (e.defaultPrevented) return;
+      // Space plays and pauses everywhere except where it types or changes a
+      // control. Plain buttons (the sidebar, Settings tabs) are left out on
+      // purpose: focus stays on the button just clicked, and Space pressed it
+      // again instead of playing. Enter still presses a focused button.
       if (
         (e.target as HTMLElement).closest(
-          "input,textarea,select,button,[role=slider],[role=dialog],[role=menu]",
+          "input,textarea,select,[contenteditable=true],[role=slider],[role=switch],[role=checkbox],[role=radio],[role=option],[role=dialog],[role=menu],[role=listbox]",
         )
       )
         return;
