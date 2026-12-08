@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { remote } from "../lib/api";
+import { call, remote } from "../lib/api";
 import type { Sample, WaveformSummary } from "../lib/types";
 
 export function needsWaveform(sample: Sample) {
@@ -24,11 +24,34 @@ type WaveformDetail = {
 
 const pendingDetails = new Map<string, Promise<WaveformDetail>>();
 
-function loadDetail(id: string, key: string) {
+/**
+ * Waveforms the app kept on this computer (`waveform_load`/`waveform_save`).
+ * A sound's waveform never changes once the server derived it, so it is
+ * downloaded once and shown from disk after that, also offline.
+ */
+async function kept<T>(kind: "detail" | "v4", id: string): Promise<T | null> {
+  try {
+    const raw = await call<string | null>("waveform_load", { kind, id });
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function keep(kind: "detail" | "v4", id: string, data: unknown) {
+  void call("waveform_save", { kind, id, data: JSON.stringify(data) }).catch(() => {});
+}
+
+function loadDetail(id: string, key: string, version: string | undefined) {
   let request = pendingDetails.get(key);
   if (!request) {
-    request = remote<WaveformDetail>("GET", `/v1/waveforms/${id}`)
-      .finally(() => pendingDetails.delete(key));
+    request = (async () => {
+      const local = await kept<WaveformDetail>("detail", id);
+      if (local?.status === "ready" && local.waveform && (!version || local.waveform.version === version)) return local;
+      const data = await remote<WaveformDetail>("GET", `/v1/waveforms/${id}`);
+      if (data.status === "ready" && data.waveform) keep("detail", id, data);
+      return data;
+    })().finally(() => pendingDetails.delete(key));
     pendingDetails.set(key, request);
   }
   return request;
@@ -45,7 +68,7 @@ export function useWaveformDetail(sample: Sample | null | undefined) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       try {
-        const data = await loadDetail(id, key);
+        const data = await loadDetail(id, key, version);
         if (active && (!data.waveform || !version || data.waveform.version === version)) setResult({key, data});
         if (data.status !== "pending") return;
       } catch { if (version) return; }
@@ -95,9 +118,14 @@ const v4Cache = new Map<string, Promise<WaveformV4 | null>>();
 function loadV4(id: string) {
   let request = v4Cache.get(id);
   if (!request) {
-    request = remote<WaveformV4 | { status: string }>("GET", `/v1/waveforms/${id}/v4`)
-      .then((data) => ("version" in data && data.version === 4 ? (data as WaveformV4) : null))
-      .catch(() => null);
+    request = (async () => {
+      const local = await kept<WaveformV4>("v4", id);
+      if (local?.version === 4) return local;
+      const data = await remote<WaveformV4 | { status: string }>("GET", `/v1/waveforms/${id}/v4`);
+      if (!("version" in data) || data.version !== 4) return null;
+      keep("v4", id, data);
+      return data as WaveformV4;
+    })().catch(() => null);
     v4Cache.set(id, request);
     // Pending results are retried on the next request; ready ones stay cached.
     void request.then((data) => { if (!data) v4Cache.delete(id); });

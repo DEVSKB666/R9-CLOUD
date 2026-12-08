@@ -278,6 +278,15 @@ impl Library {
     pub fn cache_dir(&self) -> PathBuf {
         self.config.data_dir.join("preview-cache")
     }
+    /// Pictures kept on this computer (pack covers, artist photos). Kept
+    /// apart from the preview cache, which the user can clear.
+    pub fn artwork_dir(&self) -> PathBuf {
+        self.config.data_dir.join("artwork")
+    }
+    /// Detailed waveforms fetched from the server, kept for good.
+    pub fn waveform_dir(&self) -> PathBuf {
+        self.config.data_dir.join("waveforms")
+    }
     pub fn vault_root(&self) -> Result<PathBuf> {
         Ok(PathBuf::from(
             self.get_value("vault_root")?

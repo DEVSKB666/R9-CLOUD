@@ -17,9 +17,7 @@ const memory = new Map<string, Entry>();
 const inflight = new Map<string, { at: number; promise: Promise<unknown> }>();
 const SHARE_MS = 8000;
 const listeners = new Map<string, Set<(data: unknown) => void>>();
-let scope = "anon";
-
-const key = (path: string) => `${scope}|${path}`;
+const SCOPE = "r9.cache.scope";
 
 function storage(): Storage | null {
   try {
@@ -29,11 +27,31 @@ function storage(): Storage | null {
   }
 }
 
+/**
+ * The account the cache belongs to. The last one is remembered, so the app
+ * shows that account's data at once on launch (and offline), before the
+ * account check with the server finishes.
+ */
+let scope = (() => {
+  try {
+    return storage()?.getItem(SCOPE) || "anon";
+  } catch {
+    return "anon";
+  }
+})();
+
+const key = (path: string) => `${scope}|${path}`;
+
 /** Cached data belongs to one account: switching or signing out drops it. */
 export function setCacheScope(next: string) {
   if (next === scope) return;
   scope = next;
   memory.clear();
+  try {
+    storage()?.setItem(SCOPE, next);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export function clearRemoteCache() {

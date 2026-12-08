@@ -4,6 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
 import { currentLanguage, t } from "../../lib/i18n";
 import { time, remote } from "../../lib/api";
+import { readCached } from "../../lib/remoteCache";
 import { useSamplePlayback, warmSample, cancelWarmSample } from "../../hooks/playback";
 import type { Workspace } from "../../hooks/useWorkspace";
 import type { Sample } from "../../lib/types";
@@ -34,9 +35,10 @@ function SmartSearchHint({ search }: { search: string }) {
   );
 }
 function Filters({ w }: { w: Workspace }) {
+  // Last known list first (works offline), refreshed in the background.
   const [categories, setCategories] = useState<
     { id: string; parentId: string | null; name: string }[]
-  >([]);
+  >(() => readCached<{ categories: { id: string; parentId: string | null; name: string }[] }>("/v1/categories")?.data.categories ?? []);
   useEffect(() => {
     let active = true;
     void remote<{
