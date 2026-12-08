@@ -212,4 +212,34 @@ CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpg
 DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
 
+-- Security monitoring: events reported by the desktop client, and screenshot evidence.
+CREATE TABLE IF NOT EXISTS security_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    event_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    machine_id TEXT,
+    ip_address TEXT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS security_events_created ON security_events(created_at);
+CREATE INDEX IF NOT EXISTS security_events_user ON security_events(user_id);
+CREATE INDEX IF NOT EXISTS security_events_type ON security_events(event_type);
+CREATE INDEX IF NOT EXISTS security_events_severity ON security_events(severity);
+CREATE INDEX IF NOT EXISTS security_events_machine ON security_events(machine_id);
+
+CREATE TABLE IF NOT EXISTS security_screenshots (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES security_events(id) ON DELETE CASCADE,
+    monitor_index INTEGER NOT NULL DEFAULT 0,
+    file_size BIGINT NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    storage_key TEXT NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS security_screenshots_event ON security_screenshots(event_id);
+CREATE INDEX IF NOT EXISTS security_screenshots_created ON security_screenshots(created_at);
+
 COMMIT;
