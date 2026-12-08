@@ -457,7 +457,7 @@ const severityTone = (s: string) => {
     case "Critical": return "destructive" as const;
     case "High": return "warning" as const;
     case "Medium": return "neutral" as const;
-    default: return "muted" as const;
+    default: return "neutral" as const;
   }
 };
 
