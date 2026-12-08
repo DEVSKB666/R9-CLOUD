@@ -4,6 +4,26 @@
 
 รุ่นนี้เน้นความเสถียรของคลังเสียงและการส่งไฟล์: ไม่มีหน้าร้าน/Stripe, Creative, Stacks, Layer, AI หรือการเชื่อม Drive ส่วนตัวของลูกค้า ไม่ต้องติดตั้งปลั๊กอิน DAW
 
+## ติดตั้งแอป
+
+ได้เวอร์ชันล่าสุดจาก [GitHub Releases](https://github.com/DEVSKB666/R9-CLOUD/releases) ด้วยคำสั่งเดียว หลังติดตั้งแอปจะอัปเดตตัวเอง
+
+**macOS** (Terminal, ใช้ได้ทั้ง Apple Silicon และ Intel):
+
+```
+curl -fsSL https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-mac.sh | bash
+```
+
+**Windows** (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-windows.ps1 | iex
+```
+
+แอปบน Mac ไม่ได้เซ็นกับ Apple: สคริปต์ดาวน์โหลดด้วย curl และลบป้ายกักกันให้ จึงเปิดได้ทันที
+ถ้าดาวน์โหลด `.dmg` จากเบราว์เซอร์เอง ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง
+ตั้งค่า `R9_CHANNEL=stable` (Mac) หรือ `$env:R9_CHANNEL = "stable"` (Windows) ก่อนรัน เพื่อเอาเฉพาะเวอร์ชัน Stable
+
 ## เริ่มใช้ในเครื่อง
 
 ต้องมี macOS 13+, Rust/Cargo, Xcode Command Line Tools และ Node 22+
