@@ -44,6 +44,7 @@ pub mod ai_jobs;
 pub mod ai_studio;
 pub mod app_updates;
 pub mod ai_router;
+pub mod security;
 pub mod presets;
 mod remote_audio;
 pub mod routes;
@@ -142,6 +143,8 @@ const PROTECTED_TABLES:&[&str]=&[
                 "backup_runs",
                 "plugins",
                 "plugin_versions",
+                "security_events",
+                "security_screenshots",
             ];
 
 /// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
@@ -689,6 +692,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/uploads/{id}/complete",
             post(routes::complete_upload),
         )
+        .merge(security::routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(
             CorsLayer::new()
