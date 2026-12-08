@@ -12,7 +12,7 @@
 //! the sounds filed under "Other" get a real instrument.
 
 /// Bump when the vocabulary or rules change; stored classifications are rebuilt.
-pub const TAXONOMY_VERSION: u32 = 4;
+pub const TAXONOMY_VERSION: u32 = 5;
 
 /// (sound type, parent instrument, synonyms: single words or "two words").
 const TYPES: &[(&str, &str, &[&str])] = &[

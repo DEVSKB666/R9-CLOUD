@@ -26,6 +26,7 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -39,10 +40,7 @@ const Aurora = lazy(() => import("../components/reactbits/Aurora"));
 import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "../components/reactbits";
 import { brand } from "../launch/members";
 // Settings and sign-in load on demand so the library opens fast.
-const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
-const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default: m.SignIn })));
-const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
-const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
+const SecurityDashboardPage = lazy(() => import("../pages/security/SecurityDashboardPage").then((m) => ({ default: m.SecurityDashboardPage })));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -342,6 +340,10 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <StemsPage notify={w.notify} />
             </Suspense>
+          ) : w.page === "security" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <SecurityDashboardPage />
+            </Suspense>
           ) : w.page === "chords" ? (
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <ChordsPage notify={w.notify} />
@@ -440,6 +442,7 @@ export default function App() {
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
             { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
+            { label: t("Security Dashboard"), icon: <Shield size={20} />, onClick: () => navigate("security"), active: w.page === "security" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
         />
@@ -579,6 +582,12 @@ function Sidebar({
               Icon: KeyboardMusic,
               count: 0,
             },
+            {
+              page: "security",
+              label: "Security Dashboard",
+              Icon: Shield,
+              count: 0,
+            },
           ] as const
         ).map(({ page, label, Icon, count }) => (
           <button
@@ -645,6 +654,16 @@ function Sidebar({
             <ExternalLink size={14} aria-hidden />
           </button>
           )}
+            {w.session.role === "owner" && (
+            <button
+              className="nav-item"
+              title={t("Security Dashboard")}
+              onClick={() => navigate("security")}
+            >
+              <Shield size={19} />
+              <span>{t("Security Dashboard")}</span>
+            </button>
+            )}
           <button
             className={`nav-item ${w.page === "settings" ? "selected" : ""}`}
             title={t("Settings")}

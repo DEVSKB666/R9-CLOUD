@@ -898,7 +898,8 @@ impl Library {
                         COALESCE(json_extract(s.payload,'$.instrument'),''), COALESCE(json_extract(s.payload,'$.genre'),''),
                         (COALESCE(json_extract(s.payload,'$.ownerHidden'),0)=0 AND NOT (json_extract(s.payload,'$.cloudState')='removed' AND s.vault_path IS NULL)),
                         COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack'),''),
-                        d.input, COALESCE(json_extract(s.payload,'$.packGenre'),'')
+                        d.input, COALESCE(NULLIF(json_extract(s.payload,'$.packGenre'),''),
+                            CASE WHEN json_extract(s.payload,'$.source')='cloud' THEN json_extract(s.payload,'$.genre') END, '')
                  FROM sample_facets_dirty x JOIN samples s ON s.id=x.sample_id LEFT JOIN sample_facets_done d ON d.sample_id=s.id",
             )?;
             let mut clear = tx.prepare("DELETE FROM sample_facets WHERE sample_id=?1")?;
