@@ -102,6 +102,13 @@
     "allow-fl-link-run",
     "allow-fl-link-import",
     "allow-chords-save-link-settings",
-    "allow-fl-link-pause-shortcut"
+    "allow-fl-link-pause-shortcut",
+    "allow-security-check-processes",
+    "allow-security-capture-screenshot",
+    "allow-security-capture-all-screens",
+    "allow-security-get-system-info",
+    "allow-security-get-events",
+    "allow-security-clear-events",
+    "allow-security-perform-full-check"
   ]
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, ShieldCheck, UserPlus } from "lucide-react";
+import { KeyRound, ShieldCheck, UserPlus, AlertTriangle, Camera, Monitor, Globe, Cpu, Eye, ChevronDown, ChevronUp } from "lucide-react";
 import { Suspense, useState } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
@@ -415,12 +415,305 @@ function AuthEventsPanel() {
   );
 }
 
+/* ---------- Security Monitoring ---------- */
+
+type MonitoringEvent = {
+  id: string;
+  userId: string | null;
+  email: string;
+  eventType: string;
+  severity: string;
+  details: Record<string, unknown>;
+  machineId: string | null;
+  ipAddress: string | null;
+  createdAt: number;
+  screenshots: { id: string; monitorIndex: number; fileSize: number; createdAt: number }[];
+};
+
+type MonitoringStats = {
+  totalEvents: number;
+  uniqueUsers: number;
+  uniqueMachines: number;
+  uniqueIps: number;
+  criticalCount: number;
+  highCount: number;
+  debuggerCount: number;
+  suspiciousProcessCount: number;
+};
+
+type MonitoringUser = {
+  userId: string | null;
+  email: string;
+  eventCount: number;
+  machineCount: number;
+  ipCount: number;
+  alertCount: number;
+  firstSeen: number;
+  lastSeen: number;
+};
+
+const severityTone = (s: string) => {
+  switch (s) {
+    case "Critical": return "destructive" as const;
+    case "High": return "warning" as const;
+    case "Medium": return "neutral" as const;
+    default: return "neutral" as const;
+  }
+};
+
+const eventLabel = (t: string) => {
+  switch (t) {
+    case "DebuggerDetected": return "ตรวจพบ Debugger";
+    case "SuspiciousProcess": return "Process น่าสงสัย";
+    case "TamperAttempt": return "ความพยายาม Tamper";
+    case "MemoryScanDetected": return "ตรวจพบ Memory Scan";
+    case "ApplicationStart": return "เปิดแอป";
+    case "PeriodicCheck": return "ตรวจตามรอบ";
+    case "ScreenshotCaptured": return "จับภาพหน้าจอ";
+    default: return t;
+  }
+};
+
+function ScreenshotViewer({ screenshotId }: { screenshotId: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api<{ url: string }>(`v1/admin/security/screenshot/${screenshotId}`);
+      setUrl(data.url);
+    } catch {
+      toast.error("โหลด screenshot ไม่สำเร็จ");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (url) {
+    return (
+      <div className="mt-2">
+        <img src={url} alt="Security screenshot" className="max-h-80 rounded-[var(--radius)] border border-border" loading="lazy" />
+      </div>
+    );
+  }
+  return (
+    <Button size="sm" variant="ghost" onClick={() => void load()} loading={loading}>
+      <Eye /> ดู screenshot
+    </Button>
+  );
+}
+
+function MonitoringPanel() {
+  const [view, setView] = useState<"events" | "users">("events");
+  const [severity, setSeverity] = useState("");
+  const [eventType, setEventType] = useState("");
+  const [expandedEvent, setExpandedEvent] = useState<string | null>(null);
+
+  const qs = new URLSearchParams({ limit: "50" });
+  if (severity) qs.set("severity", severity);
+  if (eventType) qs.set("event_type", eventType);
+
+  const stats = useQuery({
+    queryKey: ["security-monitoring", "stats"],
+    queryFn: () => api<MonitoringStats>("v1/admin/security/stats"),
+  });
+  const events = useQuery({
+    queryKey: ["security-monitoring", "events", qs.toString()],
+    queryFn: () => api<{ events: MonitoringEvent[]; total: number }>(
+      `v1/admin/security/events?${qs}`,
+    ),
+    enabled: view === "events",
+  });
+  const users = useQuery({
+    queryKey: ["security-monitoring", "users"],
+    queryFn: () => api<{ users: MonitoringUser[] }>("v1/admin/security/users"),
+    enabled: view === "users",
+  });
+
+  return (
+    <div className="grid gap-6">
+      {/* Stats */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {[
+          { label: "เหตุการณ์ทั้งหมด", value: stats.data?.totalEvents ?? "–", icon: Monitor },
+          { label: "ผู้ใช้ไม่ซ้ำ", value: stats.data?.uniqueUsers ?? "–", icon: Globe },
+          { label: "เครื่องไม่ซ้ำ", value: stats.data?.uniqueMachines ?? "–", icon: Cpu },
+          { label: "แจ้งเตือนระดับสูง", value: (stats.data?.criticalCount ?? 0) + (stats.data?.highCount ?? 0) || "–", icon: AlertTriangle },
+        ].map((s) => (
+          <Panel key={s.label}>
+            <div className="flex items-center justify-between p-4">
+              <div>
+                <div className="text-[12px] text-muted">{s.label}</div>
+                <div className="mt-1 text-2xl font-semibold">{s.value}</div>
+              </div>
+              <s.icon className="h-8 w-8 text-muted" />
+            </div>
+          </Panel>
+        ))}
+      </div>
+
+      {/* Detail stats */}
+      {stats.data && (stats.data.debuggerCount > 0 || stats.data.suspiciousProcessCount > 0) ? (
+        <Panel>
+          <div className="flex flex-wrap gap-4 p-4 text-[13px]">
+            {stats.data.debuggerCount > 0 ? (
+              <div className="flex items-center gap-2">
+                <Badge tone="destructive">Debugger</Badge>
+                <span>{stats.data.debuggerCount} ครั้ง</span>
+              </div>
+            ) : null}
+            {stats.data.suspiciousProcessCount > 0 ? (
+              <div className="flex items-center gap-2">
+                <Badge tone="warning">Process น่าสงสัย</Badge>
+                <span>{stats.data.suspiciousProcessCount} ครั้ง</span>
+              </div>
+            ) : null}
+          </div>
+        </Panel>
+      ) : null}
+
+      {/* View toggle + filters */}
+      <Panel>
+        <PanelHeader
+          title="เหตุการณ์ Security"
+          actions={
+            <div className="flex items-center gap-2">
+              {view === "events" ? (
+                <>
+                  <Select aria-label="ระดับ" value={severity} onChange={(e) => setSeverity(e.target.value)} className="h-8 w-32">
+                    <option value="">ทุกระดับ</option>
+                    <option value="Critical">Critical</option>
+                    <option value="High">High</option>
+                    <option value="Medium">Medium</option>
+                    <option value="Low">Low</option>
+                  </Select>
+                  <Select aria-label="ประเภท" value={eventType} onChange={(e) => setEventType(e.target.value)} className="h-8 w-44">
+                    <option value="">ทุกประเภท</option>
+                    <option value="DebuggerDetected">Debugger</option>
+                    <option value="SuspiciousProcess">Process น่าสงสัย</option>
+                    <option value="ApplicationStart">เปิดแอป</option>
+                    <option value="PeriodicCheck">ตรวจตามรอบ</option>
+                  </Select>
+                </>
+              ) : null}
+              <Select aria-label="มุมมอง" value={view} onChange={(e) => setView(e.target.value as "events" | "users")} className="h-8 w-36">
+                <option value="events">เหตุการณ์</option>
+                <option value="users">รายผู้ใช้</option>
+              </Select>
+            </div>
+          }
+        />
+
+        {view === "events" ? (
+          events.error ? (
+            <QueryError error={events.error} retry={() => void events.refetch()} />
+          ) : !events.data ? (
+            <Skeleton className="m-4 h-48" />
+          ) : events.data.events.length === 0 ? (
+            <Empty title="ยังไม่มีเหตุการณ์ security">
+              เมื่อผู้ใช้เปิดแอป ระบบจะเริ่มส่งรายงานความปลอดภัยมาที่นี่โดยอัตโนมัติ
+            </Empty>
+          ) : (
+            <ul className="divide-y divide-border">
+              {events.data.events.map((e) => {
+                const expanded = expandedEvent === e.id;
+                return (
+                  <li key={e.id} className="px-4 py-3">
+                    <button type="button" className="flex w-full items-center gap-3 text-left text-[13px]" onClick={() => setExpandedEvent(expanded ? null : e.id)}>
+                      <Badge tone={severityTone(e.severity)}>{e.severity}</Badge>
+                      <span className="w-44 truncate font-medium">{eventLabel(e.eventType)}</span>
+                      <span className="min-w-0 flex-1 truncate text-muted">{e.email || e.userId || "ไม่ทราบ"}</span>
+                      {e.screenshots.length > 0 ? (
+                        <span className="flex items-center gap-1 text-muted">
+                          <Camera className="h-3.5 w-3.5" />
+                          {e.screenshots.length}
+                        </span>
+                      ) : null}
+                      <span className="w-28 text-right text-subtle" title={formatDateTime(e.createdAt)}>
+                        {formatRelative(e.createdAt)}
+                      </span>
+                      {expanded ? <ChevronUp className="h-4 w-4 text-muted" /> : <ChevronDown className="h-4 w-4 text-muted" />}
+                    </button>
+                    {expanded ? (
+                      <div className="mt-3 grid gap-2 rounded-[var(--radius)] border border-border bg-surface-secondary p-3 text-[12px]">
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div><span className="text-muted">Machine ID:</span> <Mono>{e.machineId ? e.machineId.slice(0, 12) + "…" : "–"}</Mono></div>
+                          <div><span className="text-muted">IP:</span> <Mono>{e.ipAddress ?? "–"}</Mono></div>
+                          <div><span className="text-muted">OS:</span> {(e.details?.os as string) ?? "–"} / {(e.details?.arch as string) ?? ""}</div>
+                          <div><span className="text-muted">Username:</span> {(e.details?.username as string) ?? "–"}</div>
+                        </div>
+                        {e.details?.details ? (
+                          <pre className="mt-1 overflow-x-auto rounded bg-surface p-2 text-[11px]">
+                            {JSON.stringify(e.details.details, null, 2)}
+                          </pre>
+                        ) : null}
+                        {e.screenshots.length > 0 ? (
+                          <div className="mt-2 grid gap-2">
+                            <div className="text-[12px] font-medium text-muted">Screenshots ({e.screenshots.length})</div>
+                            {e.screenshots.map((ss) => (
+                              <div key={ss.id} className="flex items-center gap-3">
+                                <span className="text-muted">จอ {ss.monitorIndex + 1} · {Math.round(ss.fileSize / 1024)} KB</span>
+                                <ScreenshotViewer screenshotId={ss.id} />
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : users.error ? (
+          <QueryError error={users.error} retry={() => void users.refetch()} />
+        ) : !users.data ? (
+          <Skeleton className="m-4 h-48" />
+        ) : users.data.users.length === 0 ? (
+          <Empty title="ยังไม่มีข้อมูลผู้ใช้" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="text-left text-[12px] text-muted">
+                  <th className="px-4 py-2 font-medium">ผู้ใช้</th>
+                  <th className="px-3 py-2 font-medium">เหตุการณ์</th>
+                  <th className="px-3 py-2 font-medium">แจ้งเตือน</th>
+                  <th className="px-3 py-2 font-medium">เครื่อง</th>
+                  <th className="px-3 py-2 font-medium">IP</th>
+                  <th className="px-3 py-2 font-medium">พบครั้งแรก</th>
+                  <th className="px-3 py-2 font-medium">พบล่าสุด</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.data.users.map((u) => (
+                  <tr key={u.userId ?? u.email} className="border-t border-border">
+                    <td className="max-w-48 truncate px-4 py-2.5">{u.email || u.userId || "–"}</td>
+                    <td className="px-3 py-2.5">{u.eventCount}</td>
+                    <td className="px-3 py-2.5">
+                      {u.alertCount > 0 ? <Badge tone="destructive">{u.alertCount}</Badge> : <span className="text-muted">0</span>}
+                    </td>
+                    <td className="px-3 py-2.5">{u.machineCount}</td>
+                    <td className="px-3 py-2.5">{u.ipCount}</td>
+                    <td className="px-3 py-2.5 text-muted">{formatRelative(u.firstSeen)}</td>
+                    <td className="px-3 py-2.5 text-muted">{formatRelative(u.lastSeen)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
 function SecurityPage() {
   const me = useMe();
   const url = useUrlState();
   const manage = can(me, "security.manage");
   const unlocked = canNow(me, "security.manage");
-  const tabs = [{ value: "mfa", label: "MFA" }, { value: "sessions", label: "เซสชัน" }, ...(manage ? [{ value: "members", label: "ทีมงาน" }, { value: "events", label: "ประวัติการเข้าสู่ระบบ" }] : [])];
+  const tabs = [{ value: "mfa", label: "MFA" }, { value: "sessions", label: "เซสชัน" }, ...(manage ? [{ value: "members", label: "ทีมงาน" }, { value: "events", label: "ประวัติการเข้าสู่ระบบ" }, { value: "monitoring", label: "การตรวจสอบ" }] : [])];
   const tab = tabs.some((t) => t.value === url.get("tab")) ? url.get("tab") : manage ? "members" : "mfa";
   const needsMfa = (tab === "members" || tab === "events") && !unlocked;
 
@@ -442,6 +735,8 @@ function SecurityPage() {
         <MembersPanel />
       ) : tab === "events" ? (
         <AuthEventsPanel />
+      ) : tab === "monitoring" ? (
+        <MonitoringPanel />
       ) : tab === "sessions" ? (
         <SessionsPanel />
       ) : (

@@ -6,6 +6,7 @@ mod artwork;
 mod waveform_store;
 mod catalog_transfer;
 mod drive;
+mod security;
 #[cfg(all(dev, debug_assertions))]
 mod dev_session;
 mod google_login;
@@ -713,6 +714,8 @@ fn main() {
                 catalog_gate: Arc::new(tokio::sync::Mutex::new(())),
                 drag: Arc::new(Mutex::new(None)),
             };
+            
+            let security_monitor = security::init(app);
             tauri::async_runtime::spawn(listen_source::warm_connection(state.http.clone()));
             {
                 let player = state.player.clone();
@@ -723,6 +726,7 @@ fn main() {
                 tauri::async_runtime::spawn(async move { preview_cache::preconnect(&warm).await });
             }
             app.manage(state.clone());
+            app.manage(security_monitor);
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;
@@ -832,6 +836,13 @@ fn main() {
             stems::stem_player_control,
             stems::stem_player_track,
             stems::stem_player_status,
+            security::commands::security_check_processes,
+            security::commands::security_capture_screenshot,
+            security::commands::security_capture_all_screens,
+            security::commands::security_get_system_info,
+            security::commands::security_get_events,
+            security::commands::security_clear_events,
+            security::commands::security_perform_full_check,
         ])
         .build(tauri::generate_context!())
         .expect("R9-CLOUD failed to launch")

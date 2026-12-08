@@ -88,6 +88,13 @@ fn main() {
             "stem_player_control",
             "stem_player_track",
             "stem_player_status",
+            "security_check_processes",
+            "security_capture_screenshot",
+            "security_capture_all_screens",
+            "security_get_system_info",
+            "security_get_events",
+            "security_clear_events",
+            "security_perform_full_check",
         ]),
     ))
     .expect("Tauri build failed");
