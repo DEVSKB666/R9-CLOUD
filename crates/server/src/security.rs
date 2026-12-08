@@ -273,7 +273,7 @@ pub async fn events(
     for b in &binds {
         query = query.bind(b);
     }
-    query = query.bind(limit).bind(offset);
+    query = query.bind(limit.to_string()).bind(offset.to_string());
     let rows = query.fetch_all(&s.db).await?;
 
     let mut events = Vec::with_capacity(rows.len());
@@ -345,24 +345,24 @@ pub async fn stats(
          count(DISTINCT user_id) AS unique_users, \
          count(DISTINCT machine_id) AS unique_machines, \
          count(DISTINCT ip_address) AS unique_ips, \
-         count(*) FILTER (WHERE severity='Critical') AS critical, \
-         count(*) FILTER (WHERE severity='High') AS high, \
-         count(*) FILTER (WHERE event_type='DebuggerDetected') AS debugger, \
-         count(*) FILTER (WHERE event_type='SuspiciousProcess') AS suspicious_process \
+         sum(CASE WHEN severity='Critical' THEN 1 ELSE 0 END) AS critical, \
+         sum(CASE WHEN severity='High' THEN 1 ELSE 0 END) AS high, \
+         sum(CASE WHEN event_type='DebuggerDetected' THEN 1 ELSE 0 END) AS debugger, \
+         sum(CASE WHEN event_type='SuspiciousProcess' THEN 1 ELSE 0 END) AS suspicious_process \
          FROM security_events",
     )
     .fetch_one(&s.db)
     .await?;
 
     Ok(Json(json!({
-        "totalEvents": row.try_get::<i64, _>("total")?,
-        "uniqueUsers": row.try_get::<i64, _>("unique_users")?,
-        "uniqueMachines": row.try_get::<i64, _>("unique_machines")?,
-        "uniqueIps": row.try_get::<i64, _>("unique_ips")?,
-        "criticalCount": row.try_get::<i64, _>("critical")?,
-        "highCount": row.try_get::<i64, _>("high")?,
-        "debuggerCount": row.try_get::<i64, _>("debugger")?,
-        "suspiciousProcessCount": row.try_get::<i64, _>("suspicious_process")?,
+        "totalEvents": row.try_get::<i64, _>("total").unwrap_or(0),
+        "uniqueUsers": row.try_get::<i64, _>("unique_users").unwrap_or(0),
+        "uniqueMachines": row.try_get::<i64, _>("unique_machines").unwrap_or(0),
+        "uniqueIps": row.try_get::<i64, _>("unique_ips").unwrap_or(0),
+        "criticalCount": row.try_get::<i64, _>("critical").unwrap_or(0),
+        "highCount": row.try_get::<i64, _>("high").unwrap_or(0),
+        "debuggerCount": row.try_get::<i64, _>("debugger").unwrap_or(0),
+        "suspiciousProcessCount": row.try_get::<i64, _>("suspicious_process").unwrap_or(0),
     })))
 }
 
@@ -394,7 +394,7 @@ pub async fn users_summary(
          count(*) AS event_count, \
          count(DISTINCT e.machine_id) AS machine_count, \
          count(DISTINCT e.ip_address) AS ip_count, \
-         count(*) FILTER (WHERE e.severity IN ('High','Critical')) AS alert_count, \
+         sum(CASE WHEN e.severity IN ('High','Critical') THEN 1 ELSE 0 END) AS alert_count, \
          min(e.created_at) AS first_seen, \
          max(e.created_at) AS last_seen \
          FROM security_events e \
