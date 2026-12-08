@@ -25,6 +25,7 @@ export const keys = {
   plugins: ["plugins"] as const,
   billing: ["billing"] as const,
   artists: ["artists"] as const,
+  securityMonitoring: ["security-monitoring"] as const,
 };
 
 /** Which cached views an event makes stale. Exported for tests. */
@@ -63,6 +64,8 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): Que
       return [keys.plugins];
     case "billing.updated":
       return [keys.billing, keys.accounts];
+    case "security.alert":
+      return [keys.securityMonitoring];
     case "service.health.changed":
       return [keys.system, keys.overview];
     default:

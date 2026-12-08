@@ -1,0 +1,269 @@
+//! Background reporter: ตรวจและส่ง security events ขึ้น server เป็นระยะ
+//!
+//! ทำงานเงียบ ไม่แสดง UI  ส่งผ่าน authenticated HTTP เดียวกับ catalog
+//! ถ้า user ยังไม่ sign-in หรือ server ไม่ตอบ — เก็บ event ไว้แล้ว retry รอบถัดไป
+
+use crate::security::{
+    detection, SecurityEvent, SecurityEventType, SecurityMonitor, SecuritySeverity,
+};
+use crate::State;
+use chrono::Utc;
+use serde_json::json;
+use std::time::Duration;
+use tauri::Manager;
+use uuid::Uuid;
+
+/// ส่ง event ไป server ผ่าน remote::request  
+/// คืน true ถ้าส่งสำเร็จ
+async fn send_event(state: &State, event: &SecurityEvent) -> bool {
+    let body = json!({
+        "client_event_id": event.id,
+        "event_type": event.event_type.as_str(),
+        "severity": event.severity.as_str(),
+        "details": event.details,
+        "machine_id": event.machine_id,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "username": whoami::username(),
+        "local_ip": event.user_ip,
+    });
+    match crate::remote::request(state, "POST", "/v1/security/report", Some(body)).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::debug!(error = %e, "security report deferred");
+            false
+        }
+    }
+}
+
+/// อัปโหลด screenshot PNG ไป server
+async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_index: usize) -> bool {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    // ตรวจ PNG magic
+    if bytes.len() < 8 || &bytes[..4] != b"\x89PNG" {
+        return false;
+    }
+
+    let settings = match state.library.settings() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let url = match crate::remote::api_url(&settings, "/v1/security/screenshot") {
+        Ok(mut u) => {
+            u.query_pairs_mut()
+                .append_pair("event_id", event_id)
+                .append_pair("monitor_index", &monitor_index.to_string());
+            u
+        }
+        Err(_) => return false,
+    };
+
+    // ส่ง screenshot เป็น raw body พร้อม auth token
+    let token = match access_token_silent(state).await {
+        Some(t) => t,
+        None => return false,
+    };
+    match state
+        .http
+        .post(url)
+        .bearer_auth(token)
+        .header("content-type", "image/png")
+        .body(bytes)
+        .send()
+        .await
+    {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+/// อ่าน access token โดยไม่ error ถ้าไม่มี — ใช้ internal เพราะ remote::access_token เป็น private
+async fn access_token_silent(state: &State) -> Option<String> {
+    let _settings = state.library.settings().ok()?;
+    crate::remote::request(state, "GET", "/v1/desktop-status", None)
+        .await
+        .ok();
+    // ถ้า request สำเร็จ แสดงว่า token ยังใช้ได้ — อ่านจาก keyring
+    crate::remote::secret_get("access_token")
+}
+
+/// สร้าง event จากผลตรวจ
+fn build_event(
+    event_type: SecurityEventType,
+    severity: SecuritySeverity,
+    details: serde_json::Value,
+    sys: &serde_json::Value,
+) -> SecurityEvent {
+    SecurityEvent {
+        id: Uuid::new_v4().to_string(),
+        event_type,
+        timestamp: Utc::now().to_rfc3339(),
+        severity,
+        details,
+        user_ip: sys["local_ip"].as_str().map(String::from),
+        machine_id: sys["machine_id"].as_str().map(String::from),
+        screenshots: Vec::new(),
+    }
+}
+
+/// Background loop หลัก
+pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
+    // รอบแรก: ส่ง ApplicationStart
+    let sys = detection::system_info();
+    let start_event = build_event(
+        SecurityEventType::ApplicationStart,
+        SecuritySeverity::Low,
+        json!({"action": "app_launched"}),
+        &sys,
+    );
+    monitor.add_event(start_event.clone());
+
+    // ตรวจ debugger ทันที
+    if detection::check_debugger() {
+        let ev = build_event(
+            SecurityEventType::DebuggerDetected,
+            SecuritySeverity::Critical,
+            json!({"detection": "startup_check"}),
+            &sys,
+        );
+        monitor.add_event(ev);
+    }
+
+    // ตรวจ process ทันที
+    let suspicious = monitor.check_suspicious_processes();
+    if !suspicious.is_empty() {
+        let names: Vec<&str> = suspicious.iter().map(|p| p.name.as_str()).collect();
+        let ev = build_event(
+            SecurityEventType::SuspiciousProcess,
+            if suspicious.len() > 2 {
+                SecuritySeverity::Critical
+            } else {
+                SecuritySeverity::High
+            },
+            json!({"processes": names, "count": suspicious.len()}),
+            &sys,
+        );
+        monitor.add_event(ev);
+    }
+
+    // จับ screenshot ตอนเริ่ม (ทุกจอ)
+    let startup_screenshots = detection::capture_all_screens().await;
+
+    // Periodic loop: ทุก 30 วินาที (+jitter 0–5 วินาที เพื่อไม่ให้ทำนาย timing ได้)
+    let mut check_count: u64 = 0;
+    // Screenshot ทุก 5 นาที (10 รอบ × 30 วินาที)
+    const SCREENSHOT_INTERVAL: u64 = 10;
+
+    loop {
+        // ลอง flush pending events ขึ้น server
+        if let Some(state) = app.try_state::<State>() {
+            flush_pending(&state, &monitor, &startup_screenshots).await;
+        }
+
+        // รอ 30 วินาที + random jitter
+        let jitter = (Uuid::new_v4().as_bytes()[0] as u64) % 6;
+        tokio::time::sleep(Duration::from_secs(30 + jitter)).await;
+        check_count += 1;
+
+        let sys = detection::system_info();
+
+        // ตรวจ debugger
+        if detection::check_debugger() {
+            let ev = build_event(
+                SecurityEventType::DebuggerDetected,
+                SecuritySeverity::Critical,
+                json!({"detection": "periodic", "check": check_count}),
+                &sys,
+            );
+            monitor.add_event(ev);
+            // จับ screenshot ทันทีตอนเจอ debugger
+            let _ = detection::capture_all_screens().await;
+        }
+
+        // ตรวจ process
+        let suspicious = monitor.check_suspicious_processes();
+        if !suspicious.is_empty() {
+            let names: Vec<&str> = suspicious.iter().map(|p| p.name.as_str()).collect();
+            let ev = build_event(
+                SecurityEventType::SuspiciousProcess,
+                if suspicious.len() > 2 {
+                    SecuritySeverity::Critical
+                } else {
+                    SecuritySeverity::High
+                },
+                json!({"processes": names, "count": suspicious.len(), "check": check_count}),
+                &sys,
+            );
+            monitor.add_event(ev);
+            // จับ screenshot เมื่อเจอ process น่าสงสัย
+            let _ = detection::capture_all_screens().await;
+        }
+
+        // จับ screenshot ตามรอบ (ทุก ~5 นาที)
+        if check_count % SCREENSHOT_INTERVAL == 0 {
+            let ev = build_event(
+                SecurityEventType::PeriodicCheck,
+                SecuritySeverity::Low,
+                json!({"check": check_count, "type": "periodic_screenshot"}),
+                &sys,
+            );
+            monitor.add_event(ev.clone());
+            let screenshots = detection::capture_all_screens().await;
+            // อัปโหลด screenshot ทันที (ถ้า signed-in)
+            if let Some(state) = app.try_state::<State>() {
+                if send_event(&state, &ev).await {
+                    for ss in &screenshots {
+                        if let Some(ref path) = ss.file_path {
+                            upload_screenshot(&state, &ev.id, path, ss.monitor_index).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// พยายามส่ง event ที่ค้างใน buffer ขึ้น server
+async fn flush_pending(
+    state: &State,
+    monitor: &SecurityMonitor,
+    startup_screenshots: &[crate::security::ScreenshotInfo],
+) {
+    let events = monitor.get_events();
+    let mut sent_ids = Vec::new();
+
+    for event in &events {
+        if send_event(state, event).await {
+            sent_ids.push(event.id.clone());
+
+            // อัปโหลด screenshot ที่ผูกกับ event นี้
+            for ss in &event.screenshots {
+                if let Some(ref path) = ss.file_path {
+                    upload_screenshot(state, &event.id, path, ss.monitor_index).await;
+                }
+            }
+
+            // ถ้าเป็น ApplicationStart ส่ง startup screenshots ด้วย
+            if matches!(event.event_type, SecurityEventType::ApplicationStart) {
+                for ss in startup_screenshots {
+                    if let Some(ref path) = ss.file_path {
+                        upload_screenshot(state, &event.id, path, ss.monitor_index).await;
+                    }
+                }
+            }
+        } else {
+            // server ไม่ตอบ — หยุด flush เพื่อรักษาลำดับ
+            break;
+        }
+    }
+
+    // ลบ event ที่ส่งแล้วออกจาก buffer
+    if !sent_ids.is_empty() {
+        if let Ok(mut events) = monitor.events.lock() {
+            events.retain(|e| !sent_ids.contains(&e.id));
+        }
+    }
+}

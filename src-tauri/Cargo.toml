@@ -39,13 +39,18 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-global-shortcut = "2"
 midir = "0.10"
+whoami = "1.5"
+screenshots = "0.8"
+
+[target.'cfg(target_os="windows")'.dependencies]
+winreg = "0.52"
+winapi = { version = "0.3", features = ["debugapi", "processthreadsapi", "winnt"] }
+keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(target_os="macos")'.dependencies]
 objc2-app-kit = {version="0.3",features= ["NSEvent"] }
 keyring = { version = "3", features = ["apple-native"] }
-
-[target.'cfg(target_os="windows")'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
+libc = "0.2"
 
 [target.'cfg(target_os="linux")'.dependencies]
 keyring = { version = "3", features = ["linux-native"] }
