@@ -157,6 +157,10 @@ const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
     ("login_sessions", "created_at", "BIGINT"),
     ("login_sessions", "last_seen_at", "BIGINT"),
     ("login_sessions", "mfa_at", "BIGINT"),
+    // Google profile name and avatar, shown on the desktop sign-in screen and in
+    // the account menu. Nullable, so externally managed schemas gain them too.
+    ("users", "display_name", "TEXT"),
+    ("users", "avatar_url", "TEXT"),
 ];
 
 #[derive(Clone)]
@@ -333,14 +337,6 @@ impl AppState {
         ] {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM artists LIMIT 0")).execute(&db).await)? {
                 sqlx::query(&format!("ALTER TABLE artists ADD COLUMN {column} {definition}")).execute(&db).await?;
-            }
-        }
-        // Google profile name and avatar, shown on the desktop sign-in screen and
-        // in the account menu. Nullable and idempotent, so externally managed
-        // schemas gain them without a manual migration.
-        for (column, definition) in [("display_name", "TEXT"), ("avatar_url", "TEXT")] {
-            if missing_column(sqlx::query(&format!("SELECT {column} FROM users LIMIT 0")).execute(&db).await)? {
-                sqlx::query(&format!("ALTER TABLE users ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
         }
         for column in ["attempts", "next_attempt"] {
