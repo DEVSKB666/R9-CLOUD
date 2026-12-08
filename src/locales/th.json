@@ -1490,5 +1490,7 @@
   "Nothing new since your last visit. These are the latest packs.": "ยังไม่มีอะไรใหม่ตั้งแต่ครั้งก่อน นี่คือแพ็กล่าสุด",
   "New": "ใหม่",
   "Open R9 CLOUD": "เข้าใช้งาน R9 CLOUD",
-  "Only {free} free on this drive. Keep at least {keep} GB free or choose another drive.": "เหลือเพียง {free} ในไดรฟ์นี้ ควรมีพื้นที่ว่างอย่างน้อย {keep} GB หรือเลือกไดรฟ์อื่น"
+  "Only {free} free on this drive. Keep at least {keep} GB free or choose another drive.": "เหลือเพียง {free} ในไดรฟ์นี้ ควรมีพื้นที่ว่างอย่างน้อย {keep} GB หรือเลือกไดรฟ์อื่น",
+  "Use another account": "ใช้บัญชีอื่น",
+  "Remove this account": "ลบบัญชีนี้"
 }

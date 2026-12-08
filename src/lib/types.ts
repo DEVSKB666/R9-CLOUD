@@ -131,7 +131,19 @@ export interface Session {
   accessStatus?: "active" | "pending" | "suspended";
   email?: string;
   userId?: string;
+  /** Google display name, when the account has one. */
+  name?: string;
+  /** Google avatar URL (lh3.googleusercontent.com), loaded via useLocalImage. */
+  picture?: string;
   error?: string;
+}
+
+/** An account this computer has signed in with, for the one-tap sign-in list. */
+export interface KnownAccount {
+  email: string;
+  name?: string;
+  picture?: string;
+  lastLogin: number;
 }
 export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "stems" | "chords" | "studio";
 export interface Preset {

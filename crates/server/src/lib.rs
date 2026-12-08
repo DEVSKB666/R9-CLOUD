@@ -331,6 +331,14 @@ impl AppState {
                 sqlx::query(&format!("ALTER TABLE artists ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
         }
+        // Google profile name and avatar, shown on the desktop sign-in screen and
+        // in the account menu. Nullable and idempotent, so externally managed
+        // schemas gain them without a manual migration.
+        for (column, definition) in [("display_name", "TEXT"), ("avatar_url", "TEXT")] {
+            if missing_column(sqlx::query(&format!("SELECT {column} FROM users LIMIT 0")).execute(&db).await)? {
+                sqlx::query(&format!("ALTER TABLE users ADD COLUMN {column} {definition}")).execute(&db).await?;
+            }
+        }
         for column in ["attempts", "next_attempt"] {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM cover_candidates LIMIT 0")).execute(&db).await)?
             {

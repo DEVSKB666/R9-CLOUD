@@ -136,6 +136,14 @@ h1, h2, h3,
   background: conic-gradient(from 210deg, var(--signal), var(--pulse), var(--violet), var(--signal)) !important;
   color: #120d22 !important;
   font-weight: 700;
+  overflow: hidden;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  display: block;
 }
 
 /* ---------- Topbar --------------------------------------------------------- */

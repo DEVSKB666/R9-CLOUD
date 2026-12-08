@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, X } from "lucide-react";
 import { Sheet } from "../../components/ui/Primitives";
 import Particles from "../../components/reactbits/Particles";
 import { StarBorder } from "../../components/reactbits";
 import { LogoMark } from "../../components/art";
+import { Avatar } from "../../components/ui/Avatar";
 import { useEffects } from "../../motion/EffectsProvider";
 import { t } from "../../lib/i18n";
 import { call, errorMessage } from "../../lib/api";
+import { isTauri } from "@tauri-apps/api/core";
+import type { KnownAccount } from "../../lib/types";
 
 type Notify = (message: string, error?: boolean) => void;
 export function SignIn({ notify, onClose, onSuccess }: {
@@ -14,11 +17,20 @@ export function SignIn({ notify, onClose, onSuccess }: {
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [accounts, setAccounts] = useState<KnownAccount[]>([]);
   const pending = useRef(false), mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => {
-    mounted.current = false;
-    if (pending.current) void call("cancel_google_sign_in").catch(() => {});
-  }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    if (isTauri()) {
+      void call<KnownAccount[]>("known_accounts")
+        .then((list) => { if (mounted.current) setAccounts(list); })
+        .catch(() => {});
+    }
+    return () => {
+      mounted.current = false;
+      if (pending.current) void call("cancel_google_sign_in").catch(() => {});
+    };
+  }, []);
   async function submit() {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");
@@ -34,6 +46,10 @@ export function SignIn({ notify, onClose, onSuccess }: {
       if (mounted.current) setBusy(false);
     }
   }
+  function forget(email: string) {
+    setAccounts((list) => list.filter((a) => a.email !== email));
+    void call("forget_account", { email }).catch(() => {});
+  }
   return <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}
     title="Your sounds. Your space." description="Sign in with Google to open your sound library."
     side="center" className="signin-sheet">
@@ -41,11 +57,29 @@ export function SignIn({ notify, onClose, onSuccess }: {
     <div className="signin-form">
       <div className="modal-symbol"><LogoMark size={30}/></div>
       {error && <div className="inline-error" role="alert">{error}</div>}
+      {accounts.length > 0 && !busy && (
+        <ul className="signin-accounts">
+          {accounts.map((a) => (
+            <li key={a.email}>
+              <button type="button" className="signin-account" onClick={() => void submit()}>
+                <Avatar name={a.name} email={a.email} picture={a.picture} size={38} className="avatar signin-avatar" />
+                <span className="signin-account-text">
+                  <strong>{a.name || a.email.split("@")[0]}</strong>
+                  <small>{a.email}</small>
+                </span>
+              </button>
+              <button type="button" className="signin-forget" aria-label={t("Remove this account")} onClick={() => forget(a.email)}>
+                <X size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <StarBorder className="signin-star">
       <button className="signin-google" type="button" disabled={!!busy}
         aria-busy={busy} onClick={() => void submit()}>
         {busy ? <LoaderCircle size={20} className="spin"/> : <GoogleMark/>}
-        {t(busy ? "Waiting for Google…" : "Continue with Google")}
+        {t(busy ? "Waiting for Google…" : accounts.length > 0 ? "Use another account" : "Continue with Google")}
       </button>
       </StarBorder>
       <p className="signin-browser-note" role={busy ? "status" : undefined}>

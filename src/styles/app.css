@@ -3473,6 +3473,25 @@ a {
   font-weight: 550; transition: background 150ms var(--ease), box-shadow 150ms var(--ease);
 }
 .signin-google:hover:not(:disabled) { background: #f2f5fc; box-shadow: 0 3px 16px #0002; }
+/* Accounts this computer has used: one tap to sign in again. */
+.signin-accounts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.signin-accounts li { position: relative; display: flex; align-items: center; }
+.signin-account {
+  flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0;
+  padding: 10px 44px 10px 10px; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--field); text-align: start; transition: background .16s, border-color .16s;
+}
+.signin-account:hover { background: var(--hover); border-color: var(--accent); }
+.signin-avatar { flex: 0 0 auto; font-size: 15px; }
+.signin-account-text { display: grid; gap: 2px; min-width: 0; }
+.signin-account-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signin-account-text small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signin-forget {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+  color: var(--dim); transition: background .16s, color .16s;
+}
+.signin-forget:hover { background: var(--hover); color: var(--text); }
 .signin-browser-note, .signin-role-note { margin: 0; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.65; }
 .signin-role-note { padding-top: 8px; color: var(--dim); }
 .signin-email-toggle { align-self: center; min-height: 40px; padding: 8px 16px; color: var(--muted); border-radius: 10px; }

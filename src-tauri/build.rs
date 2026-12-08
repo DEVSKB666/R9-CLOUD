@@ -23,6 +23,8 @@ fn main() {
             "prepare_sample",
             "catalog_sync_progress",
             "whats_new",
+            "known_accounts",
+            "forget_account",
             "warm_sample",
             "start_sample_drag",
             "cancel_sample_drag",

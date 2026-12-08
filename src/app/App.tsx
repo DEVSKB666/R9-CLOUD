@@ -53,6 +53,7 @@ import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
 import { bytes, isUiPreview, openAdminWeb } from "../lib/api";
 import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
+import { Avatar } from "../components/ui/Avatar";
 import { LibraryView } from "../pages/library/LibraryView";
 import { PackGallery } from "../pages/packs/PackGallery";
 import { Player } from "./shell/Player";
@@ -704,12 +705,10 @@ function Sidebar({
           }
           aria-label={t(w.session.authenticated ? "Account" : "Sign in")}
         >
-          <span className="avatar">
-            {w.session.email?.[0]?.toUpperCase() ?? "S"}
-          </span>
+          <Avatar name={w.session.name} email={w.session.email} picture={w.session.picture} />
           <span>
             <strong>
-              {w.session.email?.split("@")[0] ?? t("Your workspace")}
+              {w.session.name || w.session.email?.split("@")[0] || t("Your workspace")}
             </strong>
             <small>
               {w.session.isOwner ? <ShinyText>{t("Owner account")}</ShinyText> : t(
