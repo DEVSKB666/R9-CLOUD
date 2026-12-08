@@ -58,6 +58,7 @@ export interface Handlers {
   installStems: () => void;
   installChords: () => void;
   installFl: () => void;
+  setupFl: () => void;
   openLink: (name: "loopmidi") => void;
   recheckFl: () => void;
 }
@@ -173,12 +174,16 @@ export function readinessItems(f: Facts, on: Handlers, work: Work = {}, errors: 
     items.push({
       id: "fl",
       title: t("FL Studio link"),
-      detail: t('Install loopMIDI and add two ports named "R9 Chords" and "R9 Chords Reply", then check again.'),
-      state: "attention",
-      actions: [
-        { label: t("Get loopMIDI"), run: () => on.openLink("loopmidi"), primary: true },
-        { label: t("Check again"), run: on.recheckFl },
-      ],
+      detail: busy("fl")
+        ? t("Setting up the FL Studio link. Windows may ask once for permission to install loopMIDI.")
+        : withError("fl", t("R9 CLOUD installs loopMIDI, adds its ports and sets up FL Studio for you. Close FL Studio first.")),
+      state: busy("fl") ? "working" : "attention",
+      actions: busy("fl")
+        ? []
+        : [
+            { label: t("Set up automatically"), run: on.setupFl, primary: true },
+            { label: t("Get loopMIDI"), run: () => on.openLink("loopmidi") },
+          ],
     });
   else items.push({ id: "fl", title: t("FL Studio link"), detail: t("Ready. FL Studio picks up the R9 Chords port by itself."), state: "ready", actions: [] });
 
@@ -290,6 +295,7 @@ export function useReadiness() {
         patch({ chords: await call<FeatureStatus>("chord_ai_install") });
       }),
     installFl: () => task("fl", async () => patch({ fl: await call<LinkStatus>("fl_link_install") })),
+    setupFl: () => task("fl", async () => patch({ fl: await call<LinkStatus>("fl_link_setup") })),
     openLink: (name) => void call("open_help_link", { name }).catch(() => {}),
     recheckFl: checkFl,
   };

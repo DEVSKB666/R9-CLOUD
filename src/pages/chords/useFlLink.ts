@@ -139,6 +139,7 @@ export function runMessage(result: RunResult): string {
 export function useFlLink(options: OptionInput, notify: (message: string, error?: boolean) => void) {
   const [status, setStatus] = useState<LinkStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const [history, setHistory] = useState<RunRecord[]>(loadHistory);
   const [savedAt, setSavedAt] = useState(0);
   const saved = useRef<string>("");
@@ -288,5 +289,19 @@ export function useFlLink(options: OptionInput, notify: (message: string, error?
     }
   }, []);
 
-  return { status, busy, history, savedAt, refresh, setShortcut, setChordChannel, pauseShortcut, run, clearHistory };
+  // Windows: install loopMIDI, add its ports and set up FL in one go.
+  const setup = useCallback(async () => {
+    if (!isTauri() || settingUp) return;
+    setSettingUp(true);
+    try {
+      setStatus(await call<LinkStatus>("fl_link_setup"));
+      notify(t("FL Studio link is set up. Open FL Studio."));
+    } catch (e) {
+      notify(errorMessage(e), true);
+    } finally {
+      setSettingUp(false);
+    }
+  }, [notify, settingUp]);
+
+  return { status, busy, history, savedAt, refresh, setShortcut, setChordChannel, pauseShortcut, run, clearHistory, setup, settingUp };
 }

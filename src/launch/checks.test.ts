@@ -11,6 +11,7 @@ const on: Handlers = {
   installStems: vi.fn(),
   installChords: vi.fn(),
   installFl: vi.fn(),
+  setupFl: vi.fn(),
   openLink: vi.fn(),
   recheckFl: vi.fn(),
 };
@@ -81,8 +82,12 @@ describe("readiness", () => {
     expect(script.actions[0]!.run).toBe(on.installFl);
     const loop = byId({ ...all, fl: fl({ needsLoopMidi: true }) }).fl!;
     expect(loop.state).toBe("attention");
-    loop.actions[0]!.run();
+    expect(loop.actions[0]!.run).toBe(on.setupFl); // one click sets everything up
+    loop.actions[1]!.run();
     expect(on.openLink).toHaveBeenCalledWith("loopmidi");
+    const working = readinessItems({ ...all, fl: fl({ needsLoopMidi: true }) }, on, { fl: { progress: null } }).find((i) => i.id === "fl")!;
+    expect(working.state).toBe("working");
+    expect(working.actions).toHaveLength(0);
   });
 
   it("reports why an install failed", () => {
