@@ -22,7 +22,6 @@ irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-wi
 
 แอปบน Mac ไม่ได้เซ็นกับ Apple: สคริปต์ดาวน์โหลดด้วย curl และลบป้ายกักกันให้ จึงเปิดได้ทันที
 ถ้าดาวน์โหลด `.dmg` จากเบราว์เซอร์เอง ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง
-ตั้งค่า `R9_CHANNEL=stable` (Mac) หรือ `$env:R9_CHANNEL = "stable"` (Windows) ก่อนรัน เพื่อเอาเฉพาะเวอร์ชัน Stable
 
 ## เริ่มใช้ในเครื่อง
 
