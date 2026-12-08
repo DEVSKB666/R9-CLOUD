@@ -94,11 +94,17 @@ fn name_hash(name: &str) -> u64 {
 
 #[cfg(target_os = "windows")]
 pub fn check_processes(suspicious: &HashSet<u64>) -> Vec<ProcessInfo> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
     let mut found = Vec::new();
 
-    // tasklist /FO CSV ให้ผลเป็น "process_name","PID",...
-    let output = match Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output() {
+    // CREATE_NO_WINDOW (0x08000000) ป้องกันไม่ให้ cmd flash ขึ้นมา
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let output = match Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
         Ok(o) => o,
         Err(_) => return found,
     };
