@@ -4,12 +4,14 @@
 ภาษาไทย
 - ชื่อ โลโก้ และงานออกแบบของ R9 CLOUD เป็นของ R9CLUB RADIO ห้ามนำชื่อและโลโก้ไปใช้กับผลิตภัณฑ์อื่น โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษร
 - เสียงที่ดาวน์โหลดจาก R9 CLOUD ได้รับอนุญาตให้ใช้ในเพลงของคุณเอง ห้ามนำไปขายต่อ แจกจ่าย หรืออัปโหลดเป็นไฟล์เดิม
+- เพื่อปกป้องลิขสิทธิ์ แอปจะส่งสัญญาณความปลอดภัยเมื่อพบดีบักเกอร์หรือเครื่องมือย้อนรอยโปรแกรม โดยส่งเฉพาะรหัสการติดตั้ง เวอร์ชัน ระบบปฏิบัติการ และชนิดเหตุการณ์ ไม่เก็บภาพหน้าจอหรือไฟล์ของคุณ
 - ซอฟต์แวร์ของผู้อื่นที่อยู่ในแอปใช้สัญญาอนุญาตของตัวเอง ดูรายการได้ใน Settings > About ภายในแอป
 - โค้ดของโปรแกรมเผยแพร่ภายใต้สัญญาอนุญาต MIT ตามข้อความด้านล่าง
 
 English
 - The R9 CLOUD name, logo and design belong to R9CLUB RADIO. They may not be used for other products without written permission.
 - Sounds you download from R9 CLOUD are licensed to you for your own music. You may not resell, share or upload them as they are.
+- To protect the license, the app reports a security signal when it detects a debugger or a reverse-engineering tool, sending only the installation id, version, operating system and the event type. It never captures your screen or your files.
 - Third-party software inside the app keeps its own license, listed in Settings > About inside the app.
 - The program code is released under the MIT License below.
 

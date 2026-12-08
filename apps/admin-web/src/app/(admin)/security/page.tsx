@@ -1,7 +1,7 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, ShieldCheck, UserPlus } from "lucide-react";
+import { KeyRound, RefreshCw, ShieldAlert, ShieldCheck, UserPlus } from "lucide-react";
 import { Suspense, useState } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
@@ -415,12 +415,106 @@ function AuthEventsPanel() {
   );
 }
 
+/* ---------- App integrity (anti-tamper) ---------- */
+
+type TamperEvent = { id: string; installId: string | null; version: string | null; os: string | null; kind: string; ipHash: string | null; country: string | null; at: number };
+type TamperKind = { kind: string; count: number; installs: number; last: number | null };
+
+const OS_LABEL: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
+
+function kindLabel(kind: string): string {
+  if (kind === "debugger") return "ดีบักเกอร์เกาะโปรแกรม";
+  if (kind.startsWith("tool:")) return `เครื่องมือย้อนรอย: ${kind.slice(5)}`;
+  return kind;
+}
+
+function AppIntegrityPanel() {
+  const q = useQuery({ queryKey: ["admin", "integrity"], queryFn: () => api<{ events: TamperEvent[]; kinds: TamperKind[] }>("v1/admin/integrity") });
+  return (
+    <div className="grid gap-6">
+      <Panel>
+        <PanelHeader
+          title="ความปลอดภัยของแอป"
+          description="แอปเดสก์ท็อปรายงานเมื่อพบดีบักเกอร์เกาะโปรแกรมหรือเครื่องมือย้อนรอย ไม่มีภาพหน้าจอหรือไฟล์ของผู้ใช้ และ IP เก็บเป็น hash เท่านั้น"
+          actions={
+            <Button size="sm" variant="ghost" onClick={() => void q.refetch()} loading={q.isFetching}>
+              <RefreshCw /> รีเฟรช
+            </Button>
+          }
+        />
+        {q.error ? (
+          <QueryError error={q.error} retry={() => void q.refetch()} />
+        ) : !q.data ? (
+          <Skeleton className="m-4 h-32" />
+        ) : q.data.kinds.length === 0 ? (
+          <Empty title="ไม่มีเหตุการณ์">ยังไม่พบการพยายามดีบักหรือย้อนรอยโปรแกรมในช่วง 30 วันที่ผ่านมา</Empty>
+        ) : (
+          <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+            {q.data.kinds.map((k) => (
+              <div key={k.kind} className="rounded-[var(--radius-control)] border border-border p-3">
+                <div className="flex items-center gap-2 text-[13px]">
+                  <ShieldAlert className="size-4 text-destructive" />
+                  <span className="min-w-0 truncate font-medium">{kindLabel(k.kind)}</span>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-2xl font-semibold tabular-nums">{k.count}</span>
+                  <span className="text-[12px] text-muted">ครั้ง · {k.installs} เครื่อง</span>
+                </div>
+                {k.last ? <div className="mt-1 text-[12px] text-subtle">ล่าสุด {formatRelative(k.last)}</div> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+      <Panel>
+        <PanelHeader title="เหตุการณ์ล่าสุด" description="สูงสุด 500 รายการ" />
+        {q.data && q.data.events.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="text-left text-[12px] text-muted">
+                  <th className="px-4 py-2 font-medium">เวลา</th>
+                  <th className="px-3 py-2 font-medium">ชนิด</th>
+                  <th className="px-3 py-2 font-medium">การติดตั้ง</th>
+                  <th className="px-3 py-2 font-medium">เวอร์ชัน</th>
+                  <th className="px-3 py-2 font-medium">ระบบ</th>
+                  <th className="px-3 py-2 font-medium">ประเทศ</th>
+                  <th className="px-3 py-2 font-medium">IP (hash)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {q.data.events.map((e) => (
+                  <tr key={e.id} className="border-t border-border">
+                    <td className="px-4 py-2.5 text-muted" title={formatDateTime(e.at)}>{formatRelative(e.at)}</td>
+                    <td className="px-3 py-2.5">
+                      <Badge tone={e.kind === "debugger" ? "destructive" : "warning"}>{kindLabel(e.kind)}</Badge>
+                    </td>
+                    <td className="px-3 py-2.5"><Mono>{e.installId ? e.installId.slice(0, 8) : "–"}</Mono></td>
+                    <td className="px-3 py-2.5 text-muted">{e.version || "–"}</td>
+                    <td className="px-3 py-2.5 text-muted">{(e.os && OS_LABEL[e.os]) || e.os || "–"}</td>
+                    <td className="px-3 py-2.5 text-muted">{e.country || "–"}</td>
+                    <td className="px-3 py-2.5"><Mono>{e.ipHash ? e.ipHash.slice(0, 10) : "–"}</Mono></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : q.data ? (
+          <Empty title="ไม่มีเหตุการณ์" />
+        ) : (
+          <Skeleton className="m-4 h-24" />
+        )}
+      </Panel>
+    </div>
+  );
+}
+
 function SecurityPage() {
   const me = useMe();
   const url = useUrlState();
   const manage = can(me, "security.manage");
   const unlocked = canNow(me, "security.manage");
-  const tabs = [{ value: "mfa", label: "MFA" }, { value: "sessions", label: "เซสชัน" }, ...(manage ? [{ value: "members", label: "ทีมงาน" }, { value: "events", label: "ประวัติการเข้าสู่ระบบ" }] : [])];
+  const tabs = [{ value: "mfa", label: "MFA" }, { value: "sessions", label: "เซสชัน" }, { value: "integrity", label: "ความปลอดภัยแอป" }, ...(manage ? [{ value: "members", label: "ทีมงาน" }, { value: "events", label: "ประวัติการเข้าสู่ระบบ" }] : [])];
   const tab = tabs.some((t) => t.value === url.get("tab")) ? url.get("tab") : manage ? "members" : "mfa";
   const needsMfa = (tab === "members" || tab === "events") && !unlocked;
 
@@ -444,6 +538,8 @@ function SecurityPage() {
         <AuthEventsPanel />
       ) : tab === "sessions" ? (
         <SessionsPanel />
+      ) : tab === "integrity" ? (
+        <AppIntegrityPanel />
       ) : (
         <MfaPanel />
       )}
