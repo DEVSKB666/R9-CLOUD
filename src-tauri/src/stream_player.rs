@@ -88,7 +88,7 @@ struct Session {
 }
 impl Session {
     fn request_seek(&self, position: f64) {
-        let _guard = self.seek_request.lock().unwrap();
+        let _guard = self.seek_request.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.publish_seek(position);
     }
     fn publish_seek(&self, position: f64) {
@@ -104,7 +104,7 @@ impl Session {
     }
 
     fn issue(&self) -> Option<PlaybackIssue> {
-        self.error.lock().unwrap().or_else(|| {
+        self.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).or_else(|| {
             (!self.ended() && self.output_failed.get().is_some_and(|failed| failed.load(Acquire)))
                 .then_some(PlaybackIssue::Output)
         })
@@ -124,13 +124,13 @@ fn watch_deadline(session: &Arc<Session>, generation: u64) {
     producer_runtime().spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         let Some(session) = weak.upgrade() else { return; };
-        let _request = session.seek_request.lock().unwrap();
+        let _request = session.seek_request.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if session.cancel.load(Acquire) || session.seek_generation.load(Acquire) != generation || session.ended() { return; }
         let ready = if session.paused.load(Acquire) { session.ready.load(Acquire) }
             else if generation == 0 { session.first_frame.load(Acquire) }
             else { session.seek_audio.load(Acquire) == generation };
         if !ready {
-            session.error.lock().unwrap().get_or_insert(PlaybackIssue::Timeout);
+            session.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(PlaybackIssue::Timeout);
             session.cancel.store(true, Release);
         }
     });
@@ -152,15 +152,15 @@ impl Default for StreamingPlayer {
 }
 impl StreamingPlayer {
     pub fn active(&self) -> bool {
-        self.current.lock().unwrap().is_some()
+        self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
     }
     pub fn stop(&self) {
-        if let Some(s) = self.current.lock().unwrap().take() {
+        if let Some(s) = self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             s.cancel.store(true, Release);
         }
     }
     pub fn start(&self, state: State, id: String, offset: f64) -> Result<()> {
-        let existing = self.current.lock().unwrap().clone();
+        let existing = self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if let Some(active) = existing.filter(|s| s.id == id && !s.cancel.load(Acquire) && s.issue().is_none()) {
             active.paused.store(false, Release);
             // Repeated play for the same immutable sample can reuse the decoder,
@@ -208,7 +208,7 @@ impl StreamingPlayer {
             state,
             id,
         });
-        *self.current.lock().unwrap() = Some(session.clone());
+        *self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
         let volume = self.volume.clone();
         let engine = self.engine.clone();
         let worker = session.clone();
@@ -218,19 +218,19 @@ impl StreamingPlayer {
                 let result = produce(worker.clone(), volume, engine, runtime, offset);
                 if let Err(e) = result {
                     if !worker.cancel.load(Acquire) {
-                        *worker.error.lock().unwrap() = Some(PlaybackIssue::classify(&e, PlaybackIssue::Unknown));
+                        *worker.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PlaybackIssue::classify(&e, PlaybackIssue::Unknown));
                     }
                 }
             });
         if let Err(error) = spawned {
-            *session.error.lock().unwrap() = Some(PlaybackIssue::Unknown);
+            *session.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PlaybackIssue::Unknown);
             return Err(error.into());
         }
         watch_deadline(&session, 0);
         Ok(())
     }
     pub fn control(&self, action: &str, value: Option<f64>) -> Result<()> {
-        let s = self.current.lock().unwrap().clone();
+        let s = self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let Some(s) = s else { return Ok(()) };
         match action {
             "pause" => s.paused.store(true, Release),
@@ -279,7 +279,7 @@ impl StreamingPlayer {
         Ok(())
     }
     pub fn status(&self) -> Option<crate::playback::Status> {
-        let s = self.current.lock().unwrap().clone()?;
+        let s = self.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
         let issue = s.issue();
         let buffered = f64::from_bits(s.buffered.load(Relaxed));
         let generation = s.seek_generation.load(Acquire);
@@ -354,7 +354,7 @@ fn produce(
     } }).map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Service))?;
     s.connected.store(true, Release);
     let read_issue = source.read_issue();
-    let media_issue = |_: anyhow::Error| read_issue.lock().unwrap().unwrap_or(PlaybackIssue::Media);
+    let media_issue = |_: anyhow::Error| read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or(PlaybackIssue::Media);
     let codec_start = source.codec_start();
     let source = SharedSource(Arc::new(Mutex::new(source)));
     let open_decoder = || -> Result<PacketDecoder> {
@@ -375,9 +375,9 @@ fn produce(
     if offset > 0. && (duration <= 0. || offset < duration) {
         decoder.seek(offset).map_err(media_issue)?;
     }
-    source.0.lock().unwrap().set_seek(s.seek_generation.clone(), 0);
+    source.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_seek(s.seek_generation.clone(), 0);
     let engine = {
-        let mut slot = engine.lock().unwrap();
+        let mut slot = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.cancel.load(Acquire) { return Ok(()); }
         recover_output(&mut slot, |engine| engine.failed.load(Acquire), || {
             match Engine::open(volume) {
@@ -437,7 +437,7 @@ fn produce(
             // Reposition the decoder at the buffered end, while the callback
             // can already play from the retained PCM.
             let decode_at = if buffered.is_some() { written_until } else { target };
-            source.0.lock().unwrap().set_seek(s.seek_generation.clone(), generation);
+            source.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_seek(s.seek_generation.clone(), generation);
             let jump = (|| -> Result<()> {
                 if reopen { decoder = open_decoder()?; }
                 if duration <= 0. || decode_at < duration { decoder.seek(decode_at)?; }
@@ -462,7 +462,7 @@ fn produce(
                 s.ready.store(true, Release);
             }
             if ring.available() < channels && s.looping.load(Acquire) && !s.paused.load(Acquire) {
-                let _guard = s.seek_request.lock().unwrap();
+                let _guard = s.seek_request.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if s.seek_generation.load(Acquire) == generation { s.publish_seek(0.); }
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -472,11 +472,11 @@ fn produce(
 
         let packet = decoder.packet();
         if s.seek_generation.load(Acquire) != generation {
-            reopen = packet.is_err() || read_issue.lock().unwrap().is_some();
+            reopen = packet.is_err() || read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
             continue;
         }
         let Some(packet) = packet.map_err(media_issue)? else {
-            if let Some(issue) = *read_issue.lock().unwrap() { return Err(issue.into()); }
+            if let Some(issue) = *read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { return Err(issue.into()); }
             end = true;
             continue;
         };
@@ -523,17 +523,17 @@ fn produce(
 struct SharedSource(Arc<Mutex<crate::listen_source::ListenSource>>);
 impl std::io::Read for SharedSource {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().read(out)
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(out)
     }
 }
 impl std::io::Seek for SharedSource {
     fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.0.lock().unwrap().seek(position)
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).seek(position)
     }
 }
 impl r9_cloud_library::audio::MediaSource for SharedSource {
     fn is_seekable(&self) -> bool { true }
-    fn byte_len(&self) -> Option<u64> { self.0.lock().unwrap().byte_len() }
+    fn byte_len(&self) -> Option<u64> { self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).byte_len() }
 }
 struct Voice { ring: Arc<Ring>, session: Arc<Session> }
 struct Engine {

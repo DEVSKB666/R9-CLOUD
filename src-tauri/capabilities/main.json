@@ -93,6 +93,7 @@
     "allow-fl-link-setup",
     "allow-open-help-link",
     "allow-open-logs-folder",
+    "allow-log-client-error",
     "allow-fl-link-ping",
     "allow-fl-link-run",
     "allow-fl-link-import",

@@ -12,15 +12,20 @@ import "./styles/app.css";
 import "./styles/night.css";
 import { EffectsProvider } from "./motion/EffectsProvider";
 import { Boot } from "./launch/Boot";
+import { ErrorBoundary, installErrorLogging } from "./app/ErrorBoundary";
+
+installErrorLogging();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <GlassProvider defaultTheme="dark">
       <EffectsProvider>
         <GlassPreferences />
-        <Boot>
-          <App />
-        </Boot>
+        <ErrorBoundary>
+          <Boot>
+            <App />
+          </Boot>
+        </ErrorBoundary>
       </EffectsProvider>
     </GlassProvider>
   </React.StrictMode>,

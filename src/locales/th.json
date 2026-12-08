@@ -1472,5 +1472,8 @@
   "FL Studio link not set up": "ยังไม่ได้ตั้งค่าการเชื่อมต่อ FL Studio",
   "R9 CLOUD installs loopMIDI, adds its ports and sets up FL Studio for you. Close FL Studio first.": "R9 CLOUD จะติดตั้ง loopMIDI เพิ่มพอร์ต และตั้งค่า FL Studio ให้เอง ปิด FL Studio ก่อนกด",
   "Setting up the FL Studio link. Windows may ask once for permission to install loopMIDI.": "กำลังตั้งค่าการเชื่อมต่อ FL Studio Windows อาจถามอนุญาตติดตั้ง loopMIDI หนึ่งครั้ง",
-  "FL Studio link is set up. Open FL Studio.": "ตั้งค่าการเชื่อมต่อ FL Studio เสร็จแล้ว เปิด FL Studio ได้เลย"
+  "FL Studio link is set up. Open FL Studio.": "ตั้งค่าการเชื่อมต่อ FL Studio เสร็จแล้ว เปิด FL Studio ได้เลย",
+  "Something went wrong on this screen": "หน้านี้มีปัญหา",
+  "Your library and downloads are safe. Try again, or reload the app.": "คลังเสียงและไฟล์ที่ดาวน์โหลดไว้ยังอยู่ครบ กดลองอีกครั้ง หรือโหลดแอปใหม่",
+  "Reload app": "โหลดแอปใหม่"
 }

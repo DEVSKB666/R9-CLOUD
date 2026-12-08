@@ -10,6 +10,7 @@ import { t, applyPreferences } from "../../lib/i18n";
 import { call, bytes, errorMessage } from "../../lib/api";
 import type { Settings, Session, Stats } from "../../lib/types";
 import { Heading, Panel, TabUnderline, Toggle } from "../../components/ui/PageSections";
+import { LanguagePicker } from "../../components/LanguagePicker";
 
 type Notify = (message: string, error?: boolean) => void;
 function EffectsSetting() {
@@ -171,18 +172,15 @@ export function SettingsPage({
                     </button>
                   ))}
                 </div>
+                <div className="language-row">
+                  <span className="language-row-label">{t("Language")}</span>
+                  <LanguagePicker
+                    value={settings.language}
+                    disabled={busy}
+                    onChange={(language) => preference("language", language)}
+                  />
+                </div>
                 <div className="form-grid">
-                  <label className="form-field">
-                    {t("Language")}
-                    <select
-                      disabled={busy}
-                      value={settings.language}
-                      onChange={(e) => preference("language", e.target.value)}
-                    >
-                      <option value="th">ไทย</option>
-                      <option value="en">English</option>
-                    </select>
-                  </label>
                   <label className="form-field">
                     {t("List density")}
                     <select

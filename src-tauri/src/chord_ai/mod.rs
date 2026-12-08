@@ -307,9 +307,9 @@ fn played(state: &State, source: &Path, send: &dyn Fn(&str, usize, usize), cance
     Ok(played)
 }
 
-#[tauri::command]
-pub fn chord_ai_status(state: tauri::State<'_, State>) -> Status {
-    status(&state)
+#[tauri::command(async)]
+pub fn chord_ai_status(state: tauri::State<'_, State>) -> Response<Status> {
+    Ok(status(&state))
 }
 
 #[tauri::command]
@@ -327,7 +327,7 @@ pub async fn chord_ai_pick_file() -> Response<Option<String>> {
         .map(|f| f.path().to_string_lossy().into_owned()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chord_ai_start(app: tauri::AppHandle, state: tauri::State<'_, State>, path: String) -> Response<String> {
     let source = PathBuf::from(&path);
     let ext = source

@@ -36,6 +36,38 @@ pub fn init() {
         None => builder.init(),
     }
     tracing::info!(version = env!("CARGO_PKG_VERSION"), os = std::env::consts::OS, "R9 CLOUD started");
+    record_panics();
+}
+
+/// A panic on any thread (audio, sync, a command) goes to the log file too,
+/// with where it happened, before the default handler runs.
+fn record_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        tracing::error!(%thread, %place, %message, "panic");
+        default(info);
+    }));
+}
+
+/// Errors from the app's window (a screen that failed to draw, an unhandled
+/// promise), so they are in the same log as everything else. Length is capped.
+#[tauri::command]
+pub fn log_client_error(kind: String, message: String, stack: Option<String>) {
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    tracing::error!(
+        kind = %cut(&kind, 40),
+        message = %cut(&message, 2000),
+        stack = %cut(stack.as_deref().unwrap_or(""), 8000),
+        "client error"
+    );
 }
 
 /// Opens the log folder, for sending the log to support.

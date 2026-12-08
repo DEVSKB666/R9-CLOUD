@@ -270,9 +270,9 @@ fn run_job(
     })
 }
 
-#[tauri::command]
-pub fn stems_status(state: tauri::State<'_, State>) -> assets::Status {
-    assets::status(&state)
+#[tauri::command(async)]
+pub fn stems_status(state: tauri::State<'_, State>) -> Response<assets::Status> {
+    Ok(assets::status(&state))
 }
 
 #[tauri::command]
@@ -579,7 +579,7 @@ pub fn stem_player_track(index: usize, gain: f32, mute: bool, solo: bool) -> Res
     player().set_track(index, gain, mute, solo).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stem_player_status() -> player::Status {
     player().status()
 }

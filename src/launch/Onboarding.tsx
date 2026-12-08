@@ -4,6 +4,7 @@ import { call, bytes, isUiPreview } from "../lib/api";
 import { applyPreferences, t } from "../lib/i18n";
 import { useEffects, type EffectsChoice } from "../motion/EffectsProvider";
 import type { Settings, Stats } from "../lib/types";
+import { LanguagePicker } from "../components/LanguagePicker";
 
 const ONBOARDED_KEY = "r9.onboarded.v1";
 
@@ -116,11 +117,7 @@ export function Onboarding({
               </button>
             ))}
           </div>
-          <div role="group" aria-label={t("Language")}>
-            {([["th", "ไทย"], ["en", "English"]] as const).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={language === id} onClick={() => setLanguage(id)}>{label}</button>
-            ))}
-          </div>
+          <LanguagePicker value={language} onChange={setLanguage} />
           <div role="group" aria-label={t("Visual effects")}>
             {([["auto", "Automatic"], ["full", "Full"], ["reduced", "Calm"], ["off", "Off"]] as const).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={effects === id} onClick={() => setEffects(id)}>{t(label)}</button>
