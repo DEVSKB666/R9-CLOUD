@@ -6,8 +6,8 @@
 # The installer is fetched directly, so it carries no "downloaded from the
 # internet" mark and SmartScreen does not stop it. It installs for the current
 # user (no administrator rights needed).
-# $env:R9_CHANNEL = "stable" installs the newest stable release; the default is
-# the newest build of any channel (beta builds come out on every change).
+# It installs the newest release. $env:R9_CHANNEL = "beta" also considers
+# prereleases.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -15,7 +15,7 @@ $ProgressPreference = "SilentlyContinue"
 $repo = "DEVSKB666/R9-CLOUD"
 $api = "https://api.github.com/repos/$repo/releases"
 $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "R9-CLOUD-installer" }
-if ($env:R9_CHANNEL -eq "stable") {
+if ($env:R9_CHANNEL -ne "beta") {
     $releases = @(Invoke-RestMethod -Uri "$api/latest" -Headers $headers)
 } else {
     # Newest first.

@@ -5,29 +5,22 @@ name: Release
 # (AI model downloads stay in DEVSKB666/R9-CLOUD-releases.) Tags made with the
 # workflow token do not start workflows, so a beta tag does not loop back here.
 #
-# - A tag like v0.2.0 publishes a stable release (v0.3.0-beta.1 / -rc.1: beta).
-# - Every merge to main that changes the app publishes a beta build
-#   (0.1.1-beta.<build>), so apps on the Beta channel get every fix. The
-#   Admin's Desktop Releases page can move a build to Stable.
+# Releases are made on purpose only, not on every merge:
+# - pushing a tag like v1.0.0 publishes that version (a tag with -beta/-rc is
+#   published as a prerelease);
+# - or run the workflow by hand with a version number.
+# The release page text comes from release-notes/v<version>.md (Thai, written
+# for users); without that file a short standard text is used.
 on:
   push:
     tags: ['v*']
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'crates/library/**'
-      - 'public/**'
-      - 'index.html'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'vite.config.ts'
-      - 'Cargo.lock'
-      - '.github/workflows/release.yml'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, e.g. 1.0.1 (tag v<version> is created)'
+        required: true
 permissions:
   contents: write
-  pull-requests: read
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -43,35 +36,36 @@ jobs:
       - uses: actions/checkout@v7
       - id: v
         env:
-          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            tag="${{ github.ref_name }}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
             version="${tag#v}"
-            title="R9 CLOUD ${version}"
-            body=""
           else
-            version="$(node scripts/beta-version.mjs ${{ github.run_number }})"
+            version="$INPUT_VERSION"
+            version="${version#v}"
             tag="v${version}"
-            message="$(git log -1 --format=%B)"
-            pr="$(printf '%s' "$message" | sed -n 's/^Merge pull request #\([0-9]*\).*/\1/p' | head -1)"
-            if [ -n "$pr" ]; then
-              title="$(gh pr view "$pr" --json title -q .title)"
-              body="$(gh pr view "$pr" --json body -q .body | grep -v 'Generated with' || true)"
-            else
-              title="$(printf '%s' "$message" | head -1)"
-              body="$(printf '%s' "$message" | tail -n +3 | grep -v 'Generated with' || true)"
-            fi
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "Not a version: $version" >&2
+            exit 1
           fi
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          file="release-notes/v${version}.md"
           {
             echo "notes<<R9_NOTES_END"
-            echo "## ${title}"
-            echo
-            printf '%s\n' "$body" | head -c 15000
+            if [ -f "$file" ]; then
+              head -c 15000 "$file"
+            else
+              echo "## R9 CLOUD ${version}"
+              echo
+              echo "ปรับปรุงความเสถียรและแก้ไขข้อผิดพลาด แอปที่ติดตั้งไว้แล้วจะอัปเดตเป็นเวอร์ชันนี้ให้เอง"
+            fi
             echo
             echo "R9_NOTES_END"
           } >> "$GITHUB_OUTPUT"
@@ -118,20 +112,25 @@ jobs:
             ${{ needs.version.outputs.notes }}
 
             ---
-            **ติดตั้งครั้งแรก (คำสั่งเดียว ได้เวอร์ชันล่าสุดเสมอ)**
 
-            **macOS** (Terminal):
+            ### ติดตั้ง
+
+            | ระบบ | วิธีติดตั้ง |
+            | --- | --- |
+            | **macOS** 13 ขึ้นไป (Apple Silicon และ Intel) | เปิด Terminal แล้ววางคำสั่งด้านล่าง |
+            | **Windows** 10/11 (64-bit) | ดาวน์โหลด `R9-CLOUD_${{ needs.version.outputs.version }}_x64-setup.exe` ด้านล่าง แล้วดับเบิลคลิก |
+
             ```
             curl -fsSL https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-mac.sh | bash
             ```
 
-            **Windows** (PowerShell):
-            ```
-            irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-windows.ps1 | iex
-            ```
+            <details>
+            <summary>ติดตั้งแบบอื่น และถ้าระบบเตือน</summary>
 
-            หรือดาวน์โหลดไฟล์จากด้านล่างเอง:
-            - **Windows:** `-setup.exe` ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
-            - **macOS:** `.dmg` ลากแอปไปไว้ใน Applications แล้วรัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง เพราะแอปไม่ได้เซ็นกับ Apple
+            - **Windows (PowerShell คำสั่งเดียว):** `irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-windows.ps1 | iex`
+            - **Windows เตือน SmartScreen:** กด **More info** แล้วเลือก **Run anyway**
+            - **macOS ดาวน์โหลด `.dmg` เอง:** ลากแอปไปไว้ใน Applications แล้วรัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง (แอปยังไม่ได้เซ็นกับ Apple)
 
-            เมื่อติดตั้งแล้ว แอปจะแจ้งและอัปเดตตัวเองเมื่อมีเวอร์ชันใหม่
+            </details>
+
+            ติดตั้งครั้งเดียว ต่อจากนั้นแอปจะแจ้งและอัปเดตตัวเองเมื่อมีเวอร์ชันใหม่

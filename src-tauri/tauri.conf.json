@@ -83,8 +83,7 @@
         "type": "embedBootstrapper"
       }
     },
-    "copyright": "© 2026 R9CLUB RADIO",
-    "licenseFile": "windows/EULA.txt"
+    "copyright": "© 2026 R9CLUB RADIO"
   },
   "plugins": {
     "updater": {
