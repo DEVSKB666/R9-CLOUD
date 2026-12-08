@@ -40,10 +40,14 @@ async fn send_event(state: &State, event: &SecurityEvent) -> bool {
 async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_index: usize) -> bool {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(_) => return false,
+        Err(e) => {
+            tracing::warn!(path, error = %e, "screenshot read failed");
+            return false;
+        }
     };
     // ตรวจ PNG magic
     if bytes.len() < 8 || &bytes[..4] != b"\x89PNG" {
+        tracing::warn!(path, len = bytes.len(), "screenshot not PNG");
         return false;
     }
 
@@ -58,13 +62,19 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
                 .append_pair("monitor_index", &monitor_index.to_string());
             u
         }
-        Err(_) => return false,
+        Err(e) => {
+            tracing::debug!(error = %e, "screenshot url build failed");
+            return false;
+        }
     };
 
     // ส่ง screenshot เป็น raw body พร้อม auth token
     let token = match access_token_silent(state).await {
         Some(t) => t,
-        None => return false,
+        None => {
+            tracing::debug!("screenshot upload skipped: no auth token");
+            return false;
+        }
     };
     match state
         .http
@@ -72,11 +82,24 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
         .bearer_auth(token)
         .header("content-type", "image/png")
         .body(bytes)
+        .timeout(Duration::from_secs(60))
         .send()
         .await
     {
-        Ok(resp) => resp.status().is_success(),
-        Err(_) => false,
+        Ok(resp) => {
+            let status = resp.status();
+            if status.is_success() {
+                true
+            } else {
+                let body = resp.text().await.unwrap_or_default();
+                tracing::warn!(%status, body = body.chars().take(200).collect::<String>(), "screenshot upload rejected");
+                false
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "screenshot upload failed");
+            false
+        }
     }
 }
 
@@ -113,22 +136,25 @@ fn build_event(
 async fn capture_and_upload(app: &tauri::AppHandle, event: &SecurityEvent) {
     let screenshots = detection::capture_all_screens().await;
     if screenshots.is_empty() {
+        tracing::debug!("no screens captured");
         return;
     }
+    tracing::debug!(count = screenshots.len(), "screens captured");
     if let Some(state) = app.try_state::<State>() {
         if send_event(&state, event).await {
             for ss in &screenshots {
                 if let Some(ref path) = ss.file_path {
                     let uploaded = upload_screenshot(&state, &event.id, path, ss.monitor_index).await;
-                    // ลบ temp file หลังอัปโหลด (สำเร็จหรือไม่ก็ลบ ป้องกัน disk เต็ม)
                     let _ = std::fs::remove_file(path);
                     if uploaded {
-                        tracing::debug!(event_id = %event.id, monitor = ss.monitor_index, "screenshot uploaded");
+                        tracing::info!(event_id = %event.id, monitor = ss.monitor_index, "screenshot uploaded");
+                    } else {
+                        tracing::warn!(event_id = %event.id, monitor = ss.monitor_index, "screenshot upload failed");
                     }
                 }
             }
         } else {
-            // ส่ง event ไม่ได้ (ไม่ได้ sign-in / server ไม่ตอบ) — ลบ temp files ไม่ให้ค้าง
+            tracing::debug!("event send failed, cleaning temp screenshots");
             for ss in &screenshots {
                 if let Some(ref path) = ss.file_path {
                     let _ = std::fs::remove_file(path);
