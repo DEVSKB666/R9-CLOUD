@@ -1,8 +1,8 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, ShieldCheck, UserPlus, AlertTriangle, Camera, Monitor, Globe, Cpu, Eye, ChevronDown, ChevronUp } from "lucide-react";
-import { Suspense, useState } from "react";
+import { KeyRound, ShieldCheck, UserPlus, AlertTriangle, Camera, Monitor, Globe, Cpu, ChevronDown, ChevronUp } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
 import { Empty, Mono, PageHeader, QueryError } from "@/components/page";
@@ -476,30 +476,42 @@ const eventLabel = (t: string) => {
 
 function ScreenshotViewer({ screenshotId }: { screenshotId: string }) {
   const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const load = async () => {
-    setLoading(true);
-    try {
-      const data = await api<{ url: string }>(`v1/admin/security/screenshot/${screenshotId}`);
-      setUrl(data.url);
-    } catch {
-      toast.error("โหลด screenshot ไม่สำเร็จ");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
-  if (url) {
+  useEffect(() => {
+    let active = true;
+    api<{ url: string }>(`v1/admin/security/screenshot/${screenshotId}`)
+      .then((data) => { if (active) setUrl(data.url); })
+      .catch(() => { if (active) setError(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [screenshotId]);
+
+  if (loading) {
+    return <Skeleton className="h-40 w-full" />;
+  }
+  if (error || !url) {
     return (
-      <div className="mt-2">
-        <img src={url} alt="Security screenshot" className="max-h-80 rounded-[var(--radius)] border border-border" loading="lazy" />
+      <div className="flex h-20 items-center justify-center rounded-[var(--radius)] border border-border bg-surface text-[12px] text-muted">
+        โหลดรูปไม่สำเร็จ
       </div>
     );
   }
   return (
-    <Button size="sm" variant="ghost" onClick={() => void load()} loading={loading}>
-      <Eye /> ดู screenshot
-    </Button>
+    <>
+      <button type="button" className="block" onClick={() => setFullscreen(true)}>
+        <img src={url} alt="Security screenshot" className="max-h-48 rounded-[var(--radius)] border border-border transition hover:opacity-80" loading="lazy" />
+      </button>
+      {fullscreen ? (
+        <Dialog open onOpenChange={() => setFullscreen(false)}>
+          <DialogContent title="Screenshot" description="">
+            <img src={url} alt="Security screenshot" className="w-full rounded-[var(--radius)]" />
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
   );
 }
 
