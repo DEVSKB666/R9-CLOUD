@@ -271,6 +271,24 @@ mod imp {
         use winreg::enums::HKEY_LOCAL_MACHINE;
         let mut out = Vec::new();
         let clean = |value: String| PathBuf::from(value.trim().trim_matches('"'));
+        // Most reliable across versions (FL 2024/2025 included): FL registers the
+        // full path of its executable under App Paths, wherever it is installed.
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for app_path in [
+                r"Software\Microsoft\Windows\CurrentVersion\App Paths\FL64.exe",
+                r"Software\Microsoft\Windows\CurrentVersion\App Paths\FL.exe",
+                r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\FL64.exe",
+                r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\FL.exe",
+            ] {
+                if let Ok(key) = RegKey::predef(root).open_subkey_with_flags(app_path, KEY_READ) {
+                    if let Ok(value) = key.get_value::<String, _>("") {
+                        if !value.trim().is_empty() {
+                            out.push(clean(value));
+                        }
+                    }
+                }
+            }
+        }
         for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
             if let Ok(key) = RegKey::predef(root).open_subkey_with_flags(r"Software\Image-Line\Shared\Paths", KEY_READ) {
                 for (name, _) in key.enum_values().flatten() {
