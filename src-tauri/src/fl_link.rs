@@ -418,7 +418,16 @@ pub fn apply_shortcut(app: &tauri::AppHandle, accelerator: &str) -> Result<()> {
 }
 
 fn fl_found(app: &tauri::AppHandle) -> bool {
-    crate::chords::fl_user_data(app).is_some()
+    if crate::chords::fl_user_data(app).is_some() {
+        return true;
+    }
+    // Windows: FL registers itself even before it has written MIDI devices or
+    // created its user folder (e.g. a fresh FL 2024/2025 install).
+    #[cfg(target_os = "windows")]
+    if crate::fl_windows::fl_installed() {
+        return true;
+    }
+    false
 }
 
 fn install_link_script(app: &tauri::AppHandle) -> Result<()> {
