@@ -5489,7 +5489,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
- "image 0.25.10",
+ "image 0.24.9",
  "keyring",
  "libc",
  "midir",
