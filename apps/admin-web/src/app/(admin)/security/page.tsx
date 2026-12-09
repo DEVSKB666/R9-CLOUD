@@ -659,17 +659,38 @@ function MonitoringPanel() {
                             {JSON.stringify(e.details.details, null, 2)}
                           </pre>
                         ) : null}
-                        {e.screenshots.length > 0 ? (
-                          <div className="mt-2 grid gap-2">
-                            <div className="text-[12px] font-medium text-muted">Screenshots ({e.screenshots.length})</div>
-                            {e.screenshots.map((ss) => (
-                              <div key={ss.id} className="flex items-center gap-3">
-                                <span className="text-muted">จอ {ss.monitorIndex + 1} · {Math.round(ss.fileSize / 1024)} KB</span>
-                                <ScreenshotViewer screenshotId={ss.id} />
-                              </div>
-                            ))}
+                        {/* Screenshots section — แสดงเสมอ */}
+                        <div className="mt-3 rounded-[var(--radius)] border border-border bg-surface p-3">
+                          <div className="mb-2 flex items-center gap-2 text-[12px] font-medium">
+                            <Camera className="h-4 w-4 text-muted" />
+                            <span>ภาพหน้าจอ</span>
+                            {e.screenshots.length > 0 ? (
+                              <Badge tone="success">{e.screenshots.length} รูป</Badge>
+                            ) : (
+                              <Badge tone="neutral">ยังไม่มีรูป</Badge>
+                            )}
                           </div>
-                        ) : null}
+                          {e.screenshots.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                              {e.screenshots.map((ss) => (
+                                <div key={ss.id} className="overflow-hidden rounded-[var(--radius)] border border-border">
+                                  <ScreenshotViewer screenshotId={ss.id} />
+                                  <div className="bg-surface-secondary px-2 py-1 text-[11px] text-muted">
+                                    จอ {ss.monitorIndex + 1} · {Math.round(ss.fileSize / 1024)} KB
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="flex h-24 items-center justify-center rounded-[var(--radius)] border border-dashed border-border text-[12px] text-muted">
+                              <div className="text-center">
+                                <Camera className="mx-auto mb-1 h-6 w-6 opacity-30" />
+                                <div>รอ client อัปโหลด screenshot</div>
+                                <div className="mt-0.5 text-[11px]">client ต้องเป็น v1.1.5+ และ sign-in อยู่</div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     ) : null}
                   </li>
