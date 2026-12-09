@@ -1,8 +1,8 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, ShieldCheck, UserPlus, AlertTriangle, Camera, Monitor, Globe, Cpu, Eye, ChevronDown, ChevronUp } from "lucide-react";
-import { Suspense, useState } from "react";
+import { KeyRound, ShieldCheck, UserPlus, AlertTriangle, Camera, Monitor, Globe, Cpu } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
 import { Empty, Mono, PageHeader, QueryError } from "@/components/page";
@@ -476,30 +476,42 @@ const eventLabel = (t: string) => {
 
 function ScreenshotViewer({ screenshotId }: { screenshotId: string }) {
   const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const load = async () => {
-    setLoading(true);
-    try {
-      const data = await api<{ url: string }>(`v1/admin/security/screenshot/${screenshotId}`);
-      setUrl(data.url);
-    } catch {
-      toast.error("โหลด screenshot ไม่สำเร็จ");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
-  if (url) {
+  useEffect(() => {
+    let active = true;
+    api<{ url: string }>(`v1/admin/security/screenshot/${screenshotId}`)
+      .then((data) => { if (active) setUrl(data.url); })
+      .catch(() => { if (active) setError(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [screenshotId]);
+
+  if (loading) {
+    return <Skeleton className="h-40 w-full" />;
+  }
+  if (error || !url) {
     return (
-      <div className="mt-2">
-        <img src={url} alt="Security screenshot" className="max-h-80 rounded-[var(--radius)] border border-border" loading="lazy" />
+      <div className="flex h-20 items-center justify-center rounded-[var(--radius)] border border-border bg-surface text-[12px] text-muted">
+        โหลดรูปไม่สำเร็จ
       </div>
     );
   }
   return (
-    <Button size="sm" variant="ghost" onClick={() => void load()} loading={loading}>
-      <Eye /> ดู screenshot
-    </Button>
+    <>
+      <button type="button" className="block" onClick={() => setFullscreen(true)}>
+        <img src={url} alt="Security screenshot" className="max-h-48 rounded-[var(--radius)] border border-border transition hover:opacity-80" loading="lazy" />
+      </button>
+      {fullscreen ? (
+        <Dialog open onOpenChange={() => setFullscreen(false)}>
+          <DialogContent title="Screenshot" description="">
+            <img src={url} alt="Security screenshot" className="w-full rounded-[var(--radius)]" />
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
   );
 }
 
@@ -507,7 +519,6 @@ function MonitoringPanel() {
   const [view, setView] = useState<"events" | "users">("events");
   const [severity, setSeverity] = useState("");
   const [eventType, setEventType] = useState("");
-  const [expandedEvent, setExpandedEvent] = useState<string | null>(null);
 
   const qs = new URLSearchParams({ limit: "50" });
   if (severity) qs.set("severity", severity);
@@ -614,56 +625,55 @@ function MonitoringPanel() {
               เมื่อผู้ใช้เปิดแอป ระบบจะเริ่มส่งรายงานความปลอดภัยมาที่นี่โดยอัตโนมัติ
             </Empty>
           ) : (
-            <ul className="divide-y divide-border">
-              {events.data.events.map((e) => {
-                const expanded = expandedEvent === e.id;
-                return (
-                  <li key={e.id} className="px-4 py-3">
-                    <button type="button" className="flex w-full items-center gap-3 text-left text-[13px]" onClick={() => setExpandedEvent(expanded ? null : e.id)}>
-                      <Badge tone={severityTone(e.severity)}>{e.severity}</Badge>
-                      <span className="w-44 truncate font-medium">{eventLabel(e.eventType)}</span>
-                      <span className="min-w-0 flex-1 truncate text-muted">{e.email || e.userId || "ไม่ทราบ"}</span>
-                      {e.screenshots.length > 0 ? (
-                        <span className="flex items-center gap-1 text-muted">
-                          <Camera className="h-3.5 w-3.5" />
-                          {e.screenshots.length}
-                        </span>
-                      ) : null}
-                      <span className="w-28 text-right text-subtle" title={formatDateTime(e.createdAt)}>
-                        {formatRelative(e.createdAt)}
-                      </span>
-                      {expanded ? <ChevronUp className="h-4 w-4 text-muted" /> : <ChevronDown className="h-4 w-4 text-muted" />}
-                    </button>
-                    {expanded ? (
-                      <div className="mt-3 grid gap-2 rounded-[var(--radius)] border border-border bg-surface-secondary p-3 text-[12px]">
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                          <div><span className="text-muted">Machine ID:</span> <Mono>{e.machineId ? e.machineId.slice(0, 12) + "…" : "–"}</Mono></div>
-                          <div><span className="text-muted">IP:</span> <Mono>{e.ipAddress ?? "–"}</Mono></div>
-                          <div><span className="text-muted">OS:</span> {(e.details?.os as string) ?? "–"} / {(e.details?.arch as string) ?? ""}</div>
-                          <div><span className="text-muted">Username:</span> {(e.details?.username as string) ?? "–"}</div>
-                        </div>
-                        {e.details?.details ? (
-                          <pre className="mt-1 overflow-x-auto rounded bg-surface p-2 text-[11px]">
-                            {JSON.stringify(e.details.details, null, 2)}
-                          </pre>
-                        ) : null}
-                        {e.screenshots.length > 0 ? (
-                          <div className="mt-2 grid gap-2">
-                            <div className="text-[12px] font-medium text-muted">Screenshots ({e.screenshots.length})</div>
-                            {e.screenshots.map((ss) => (
-                              <div key={ss.id} className="flex items-center gap-3">
-                                <span className="text-muted">จอ {ss.monitorIndex + 1} · {Math.round(ss.fileSize / 1024)} KB</span>
-                                <ScreenshotViewer screenshotId={ss.id} />
-                              </div>
-                            ))}
+            <div className="divide-y divide-border">
+              {events.data.events.map((e) => (
+                <div key={e.id} className="p-4">
+                  {/* Header row */}
+                  <div className="flex items-center gap-3 text-[13px]">
+                    <Badge tone={severityTone(e.severity)}>{e.severity}</Badge>
+                    <span className="font-medium">{eventLabel(e.eventType)}</span>
+                    <span className="text-muted">{e.email || e.userId || "ไม่ทราบ"}</span>
+                    <span className="ml-auto text-[12px] text-subtle" title={formatDateTime(e.createdAt)}>
+                      {formatRelative(e.createdAt)}
+                    </span>
+                  </div>
+
+                  {/* Info row */}
+                  <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[12px] text-muted">
+                    <span>IP: <Mono>{e.ipAddress ?? "–"}</Mono></span>
+                    <span>Machine: <Mono>{e.machineId ? e.machineId.slice(0, 12) + "…" : "–"}</Mono></span>
+                    <span>OS: {(e.details?.os as string) ?? "–"}/{(e.details?.arch as string) ?? ""}</span>
+                    <span>User: {(e.details?.username as string) ?? "–"}</span>
+                  </div>
+
+                  {/* Screenshots — แสดงรูปเลย ไม่ต้องกด */}
+                  {e.screenshots.length > 0 ? (
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {e.screenshots.map((ss) => (
+                        <div key={ss.id} className="overflow-hidden rounded-[var(--radius)] border border-border">
+                          <ScreenshotViewer screenshotId={ss.id} />
+                          <div className="bg-surface-secondary px-2 py-1 text-[11px] text-muted">
+                            จอ {ss.monitorIndex + 1} · {Math.round(ss.fileSize / 1024)} KB
                           </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex h-16 items-center justify-center rounded-[var(--radius)] border border-dashed border-border text-[11px] text-muted">
+                      <Camera className="mr-2 h-4 w-4 opacity-30" />
+                      รอ screenshot จาก client (ต้อง v1.1.5+ และ sign-in)
+                    </div>
+                  )}
+
+                  {/* Details JSON (ถ้ามี) */}
+                  {e.details?.details ? (
+                    <pre className="mt-2 overflow-x-auto rounded bg-surface p-2 text-[11px] text-muted">
+                      {JSON.stringify(e.details.details, null, 2)}
+                    </pre>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           )
         ) : users.error ? (
           <QueryError error={users.error} retry={() => void users.refetch()} />
