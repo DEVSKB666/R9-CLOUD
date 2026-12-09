@@ -1470,6 +1470,7 @@
   "Play a sound when an update is found or ready to install": "เล่นเสียงเมื่อพบอัปเดตหรือพร้อมติดตั้ง",
   "Look for a new version on launch and as soon as one is published. Installing always waits for you.": "ตรวจตอนเปิดแอปและทันทีที่มีเวอร์ชันใหม่ออก การติดตั้งจะรอให้คุณกดเสมอ",
   "Set up automatically": "ตั้งค่าให้อัตโนมัติ",
+  "Reconnect FL Studio": "เชื่อมต่อ FL ใหม่",
   "Setting up…": "กำลังตั้งค่า…",
   "FL Studio link not set up": "ยังไม่ได้ตั้งค่าการเชื่อมต่อ FL Studio",
   "R9 CLOUD installs loopMIDI, adds its ports and sets up FL Studio for you. Close FL Studio first.": "R9 CLOUD จะติดตั้ง loopMIDI เพิ่มพอร์ต และตั้งค่า FL Studio ให้เอง ปิด FL Studio ก่อนกด",

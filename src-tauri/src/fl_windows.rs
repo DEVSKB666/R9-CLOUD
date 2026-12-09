@@ -479,13 +479,20 @@ mod imp {
         Ok(changed)
     }
 
-    /// Keep FL's devices right: check now and every 30 s while FL is closed.
+    /// Keep FL's devices right. `configure_fl` only acts while FL is closed, so
+    /// poll quickly (every 3 s) whenever FL is open to catch the moment it quits
+    /// and set up the R9 Chords device right away — the user then only has to
+    /// reopen FL once, instead of waiting up to 30 s for the next check. While FL
+    /// stays closed (already configured) fall back to a calm 30 s.
     pub fn watch(backup_dir: PathBuf) {
         std::thread::spawn(move || loop {
-            if let Err(error) = configure_fl(&backup_dir) {
-                tracing::warn!(%error, "FL Studio MIDI settings not checked");
+            let running = fl_running();
+            if !running {
+                if let Err(error) = configure_fl(&backup_dir) {
+                    tracing::warn!(%error, "FL Studio MIDI settings not checked");
+                }
             }
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(if running { 3 } else { 30 }));
         });
     }
 }
