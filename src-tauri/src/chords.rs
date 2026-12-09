@@ -238,6 +238,12 @@ pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
                 }
             }
         }
+        // Last resort: the path of FL if it is running right now — wherever it
+        // was installed.
+        #[cfg(target_os = "windows")]
+        if let Some(path) = crate::fl_windows::fl_process_path() {
+            return Some(path);
+        }
         None
     })
 }

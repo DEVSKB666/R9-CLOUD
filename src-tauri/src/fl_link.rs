@@ -422,10 +422,16 @@ fn fl_found(app: &tauri::AppHandle) -> bool {
         return true;
     }
     // Windows: FL registers itself even before it has written MIDI devices or
-    // created its user folder (e.g. a fresh FL 2024/2025 install).
+    // created its user folder (e.g. a fresh FL 2024/2025 install); and a running
+    // FL is proof it is here, wherever it was installed.
     #[cfg(target_os = "windows")]
-    if crate::fl_windows::fl_installed() {
-        return true;
+    {
+        let installed = crate::fl_windows::fl_installed();
+        let running = crate::fl_windows::fl_running();
+        tracing::info!(installed, running, "FL Studio detection (Windows)");
+        if installed || running {
+            return true;
+        }
     }
     false
 }

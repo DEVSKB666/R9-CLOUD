@@ -144,6 +144,29 @@ mod imp {
         running("FL64.exe") || running("FL.exe")
     }
 
+    /// FL Studio's executable path while it is running (FL64.exe/FL.exe), read
+    /// from the live process. The most reliable way to find FL: it works no
+    /// matter where FL was installed (another drive, a per-user folder), as long
+    /// as FL is open. Path travels in stdout, never inside the script text.
+    pub fn fl_process_path() -> Option<PathBuf> {
+        let out = hidden("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Get-Process -Name FL64,FL -ErrorAction SilentlyContinue | \
+                 Select-Object -First 1 -ExpandProperty Path",
+            ])
+            .output()
+            .ok()?;
+        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let found = path.is_file();
+        tracing::info!(?path, found, "FL Studio running-process path");
+        found.then_some(path)
+    }
+
     /// loopMIDI.exe, when installed.
     pub fn loopmidi_exe() -> Option<PathBuf> {
         ["ProgramFiles(x86)", "ProgramFiles"]
@@ -397,7 +420,7 @@ mod imp {
                 }
             }
         }
-        tracing::debug!(count = out.len(), paths = ?out, "FL Studio registry paths");
+        tracing::info!(count = out.len(), paths = ?out, "FL Studio registry paths");
         out
     }
 
