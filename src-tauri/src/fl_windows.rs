@@ -4,6 +4,11 @@
 //! (Tobias Erichsen). R9-CLOUD does not ship it: it downloads the official
 //! installer when the user asks, checks its signature, and runs it.
 //!
+//! On Windows 11 25H2+ the native Windows MIDI Services provide app-to-app
+//! loopback, so setup tries that first (`configure_midi_services`, no install)
+//! and falls back to loopMIDI when the `midi` console is absent or its ports do
+//! not appear. Either way the port names are the same, so nothing else changes.
+//!
 //! How loopMIDI keeps its ports (read from loopMIDI 1.0.16.27, Dec 2026):
 //! - `HKCU\Software\Tobias Erichsen\loopMIDI\Ports`: one REG_DWORD value per
 //!   port, named after the port. loopMIDI creates a port for every value name
@@ -246,6 +251,74 @@ mod imp {
             Command::new(exe).spawn().context("Could not start loopMIDI")?;
         }
         Ok(!missing.is_empty())
+    }
+
+    // ---- Windows 11 MIDI Services (native app-to-app loopback) ----
+    //
+    // Windows 11 25H2+ ships Windows MIDI Services, whose console (`midi`) can
+    // create a "basic loopback": one named MIDI 1.0 endpoint whose output feeds
+    // its own input — the same single-named cable loopMIDI provides, with no
+    // third-party driver. Legacy apps (midir and FL both use WinMM) see it as an
+    // input and an output port carrying that name, so the port names below match
+    // what `open_ports` and FL's `plan_devices` already expect ("R9 Chords",
+    // "R9 Chords Reply"); nothing downstream changes. When the console is absent
+    // (older Windows) or a port does not appear, setup falls back to loopMIDI.
+
+    /// The Windows MIDI Services console, on PATH when MIDI Services is installed.
+    const MIDI_CONSOLE: &str = "midi";
+
+    /// True when the `midi` console is present (Win11 25H2+ with MIDI Services):
+    /// checked by running `midi --version`.
+    pub fn midi_services_available() -> bool {
+        hidden(MIDI_CONSOLE)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// Names of the link's basic loopbacks the MIDI service already has
+    /// (best-effort read of `midi basic-loopback list`; empty when the console
+    /// is absent or its output cannot be read).
+    fn midi_services_ports() -> Vec<String> {
+        let Ok(out) = hidden(MIDI_CONSOLE).args(["basic-loopback", "list"]).output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        PORTS.into_iter().filter(|name| text.contains(name)).map(String::from).collect()
+    }
+
+    /// Creates the link's two ports as persistent Windows MIDI Services basic
+    /// loopbacks. Idempotent: a port already present is left alone. Returns true
+    /// only when every missing port was created, so the caller can fall back to
+    /// loopMIDI otherwise.
+    pub fn configure_midi_services() -> Result<bool> {
+        let existing = midi_services_ports();
+        let mut all_ok = true;
+        for name in PORTS {
+            if existing.iter().any(|have| have.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let out = hidden(MIDI_CONSOLE)
+                .args(["basic-loopback", "create", "--name", name, "--save-to-config"])
+                .output()
+                .context("The Windows MIDI Services console (midi) could not be run")?;
+            if out.status.success() {
+                tracing::info!(name, "Created a Windows MIDI Services basic loopback");
+            } else {
+                all_ok = false;
+                tracing::warn!(
+                    name,
+                    code = ?out.status.code(),
+                    err = %String::from_utf8_lossy(&out.stderr),
+                    "midi basic-loopback create failed"
+                );
+            }
+        }
+        Ok(all_ok)
     }
 
     fn read_section(devices: &RegKey, section: &str) -> Section {
