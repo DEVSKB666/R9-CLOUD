@@ -57,10 +57,11 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
             return false;
         }
     };
-    if bytes.len() < 8 || &bytes[..4] != b"\x89PNG" {
-        tracing::warn!(path, len = bytes.len(), "screenshot not PNG");
+    if bytes.len() < 8 || !(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xFF\xD8")) {
+        tracing::warn!(path, len = bytes.len(), "screenshot not JPEG/PNG");
         return false;
     }
+    let content_type = if bytes.starts_with(b"\xFF\xD8") { "image/jpeg" } else { "image/png" };
 
     let settings = match state.library.settings() {
         Ok(s) => s,
@@ -90,7 +91,7 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
         .http
         .post(url)
         .bearer_auth(token)
-        .header("content-type", "image/png")
+        .header("content-type", content_type)
         .body(bytes)
         .timeout(Duration::from_secs(60))
         .send()
