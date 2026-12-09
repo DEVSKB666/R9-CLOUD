@@ -686,9 +686,11 @@ pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, Stat
     Ok(status(&app, &state))
 }
 
-/// Windows: set the whole link up with one click. Installs loopMIDI (official,
-/// signature-checked) when missing, adds the "R9 Chords" ports, starts it, and
-/// sets FL's MIDI devices while FL is closed. Elsewhere it only reports status.
+/// Windows: set the whole link up with one click. On Windows 11 25H2+ it makes
+/// the "R9 Chords" ports as native Windows MIDI Services loopbacks (no install);
+/// otherwise, or if those ports do not appear, it installs loopMIDI (official,
+/// signature-checked) when missing, adds the ports, and starts it. Either way it
+/// then sets FL's MIDI devices while FL is closed. Elsewhere it only reports status.
 #[tauri::command]
 pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
     #[cfg(target_os = "windows")]
@@ -697,25 +699,50 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
             let _ = app.emit("fl-setup-progress", json!({ "step": name }));
         };
         if ensure_ports(&app).is_err() {
-            let exe = match crate::fl_windows::loopmidi_exe() {
-                Some(exe) => exe,
-                None => {
-                    step("installing");
-                    let work = std::env::temp_dir().join(format!("r9-loopmidi-{}", std::process::id()));
-                    let result = crate::fl_windows::install_loopmidi(&work).await;
-                    let _ = std::fs::remove_dir_all(&work);
-                    result.map_err(err)?;
-                    crate::fl_windows::loopmidi_exe().ok_or("loopMIDI was not installed")?
+            // Prefer the native Windows MIDI Services loopback (Win11 25H2+): no
+            // third-party driver, and the port names are the same as loopMIDI's.
+            let mut ready = false;
+            let have_midi_services =
+                tauri::async_runtime::spawn_blocking(crate::fl_windows::midi_services_available)
+                    .await
+                    .unwrap_or(false);
+            if have_midi_services {
+                step("midi-services");
+                let made = tauri::async_runtime::spawn_blocking(crate::fl_windows::configure_midi_services)
+                    .await
+                    .map_err(err)?
+                    .unwrap_or(false);
+                if made {
+                    let since = Instant::now();
+                    while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(15) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    ready = ensure_ports(&app).is_ok();
                 }
-            };
-            step("ports");
-            tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_loopmidi(&exe))
-                .await
-                .map_err(err)?
-                .map_err(err)?;
-            let since = Instant::now();
-            while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(20) {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            // Fall back to loopMIDI when MIDI Services is absent or its ports did
+            // not appear.
+            if !ready {
+                let exe = match crate::fl_windows::loopmidi_exe() {
+                    Some(exe) => exe,
+                    None => {
+                        step("installing");
+                        let work = std::env::temp_dir().join(format!("r9-loopmidi-{}", std::process::id()));
+                        let result = crate::fl_windows::install_loopmidi(&work).await;
+                        let _ = std::fs::remove_dir_all(&work);
+                        result.map_err(err)?;
+                        crate::fl_windows::loopmidi_exe().ok_or("loopMIDI was not installed")?
+                    }
+                };
+                step("ports");
+                tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_loopmidi(&exe))
+                    .await
+                    .map_err(err)?
+                    .map_err(err)?;
+                let since = Instant::now();
+                while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(20) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
             }
         }
         step("fl");
