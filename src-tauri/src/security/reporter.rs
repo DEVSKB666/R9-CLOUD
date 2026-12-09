@@ -1,7 +1,8 @@
 //! Background reporter: ตรวจและส่ง security events ขึ้น server เป็นระยะ
 //!
 //! ทำงานเงียบ ไม่แสดง UI  ส่งผ่าน authenticated HTTP เดียวกับ catalog
-//! ถ้า user ยังไม่ sign-in หรือ server ไม่ตอบ — เก็บ event ไว้แล้ว retry รอบถัดไป
+//! จับ screenshot เสมอ ไม่ว่า user จะ sign-in หรือไม่
+//! ถ้า server ไม่ตอบ — เก็บ event + screenshot ไว้ใน local queue แล้ว retry
 
 use crate::security::{
     detection, SecurityEvent, SecurityEventType, SecurityMonitor, SecuritySeverity,
@@ -9,12 +10,23 @@ use crate::security::{
 use crate::State;
 use chrono::Utc;
 use serde_json::json;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Manager;
 use uuid::Uuid;
 
-/// ส่ง event ไป server ผ่าน remote::request  
-/// คืน true ถ้าส่งสำเร็จ
+/// Screenshot ที่จับได้แต่ยังไม่ได้อัปโหลด
+struct PendingScreenshot {
+    event_id: String,
+    path: PathBuf,
+    monitor_index: usize,
+}
+
+/// Queue ของ screenshots ที่รอส่ง
+type ScreenshotQueue = Arc<Mutex<Vec<PendingScreenshot>>>;
+
+/// ส่ง event ไป server — คืน true ถ้าส่งสำเร็จ
 async fn send_event(state: &State, event: &SecurityEvent) -> bool {
     let body = json!({
         "client_event_id": event.id,
@@ -45,7 +57,6 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
             return false;
         }
     };
-    // ตรวจ PNG magic
     if bytes.len() < 8 || &bytes[..4] != b"\x89PNG" {
         tracing::warn!(path, len = bytes.len(), "screenshot not PNG");
         return false;
@@ -63,16 +74,15 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
             u
         }
         Err(e) => {
-            tracing::debug!(error = %e, "screenshot url build failed");
+            tracing::debug!(error = %e, "screenshot url failed");
             return false;
         }
     };
 
-    // ส่ง screenshot เป็น raw body พร้อม auth token
-    let token = match access_token_silent(state).await {
+    let token = match crate::remote::secret_get("access_token") {
         Some(t) => t,
         None => {
-            tracing::debug!("screenshot upload skipped: no auth token");
+            tracing::debug!("screenshot upload: no token");
             return false;
         }
     };
@@ -92,7 +102,7 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
                 true
             } else {
                 let body = resp.text().await.unwrap_or_default();
-                tracing::warn!(%status, body = body.chars().take(200).collect::<String>(), "screenshot upload rejected");
+                tracing::warn!(%status, body = body.chars().take(200).collect::<String>(), "screenshot rejected");
                 false
             }
         }
@@ -103,17 +113,6 @@ async fn upload_screenshot(state: &State, event_id: &str, path: &str, monitor_in
     }
 }
 
-/// อ่าน access token โดยไม่ error ถ้าไม่มี — ใช้ internal เพราะ remote::access_token เป็น private
-async fn access_token_silent(state: &State) -> Option<String> {
-    let _settings = state.library.settings().ok()?;
-    crate::remote::request(state, "GET", "/v1/desktop-status", None)
-        .await
-        .ok();
-    // ถ้า request สำเร็จ แสดงว่า token ยังใช้ได้ — อ่านจาก keyring
-    crate::remote::secret_get("access_token")
-}
-
-/// สร้าง event จากผลตรวจ
 fn build_event(
     event_type: SecurityEventType,
     severity: SecuritySeverity,
@@ -132,33 +131,74 @@ fn build_event(
     }
 }
 
-/// จับ screenshot ทุกจอ + ส่ง event + อัปโหลด + ลบ temp file
-async fn capture_and_upload(app: &tauri::AppHandle, event: &SecurityEvent) {
+/// จับ screenshot ทุกจอ — เก็บลง queue เสมอ ไม่ว่าจะมี token หรือไม่
+async fn capture_to_queue(queue: &ScreenshotQueue, event_id: &str) {
     let screenshots = detection::capture_all_screens().await;
-    if screenshots.is_empty() {
-        tracing::debug!("no screens captured");
-        return;
-    }
-    tracing::debug!(count = screenshots.len(), "screens captured");
-    if let Some(state) = app.try_state::<State>() {
-        if send_event(&state, event).await {
-            for ss in &screenshots {
-                if let Some(ref path) = ss.file_path {
-                    let uploaded = upload_screenshot(&state, &event.id, path, ss.monitor_index).await;
-                    let _ = std::fs::remove_file(path);
-                    if uploaded {
-                        tracing::info!(event_id = %event.id, monitor = ss.monitor_index, "screenshot uploaded");
-                    } else {
-                        tracing::warn!(event_id = %event.id, monitor = ss.monitor_index, "screenshot upload failed");
-                    }
-                }
+    tracing::info!(count = screenshots.len(), event_id, "screens captured");
+    if let Ok(mut q) = queue.lock() {
+        for ss in screenshots {
+            if let Some(path) = ss.file_path {
+                q.push(PendingScreenshot {
+                    event_id: event_id.to_string(),
+                    path: PathBuf::from(path),
+                    monitor_index: ss.monitor_index,
+                });
             }
+        }
+        // จำกัด queue ไม่เกิน 50 รูป (ป้องกัน disk เต็ม) — ลบเก่าสุดก่อน
+        while q.len() > 50 {
+            if let Some(old) = q.first() {
+                let _ = std::fs::remove_file(&old.path);
+            }
+            q.remove(0);
+        }
+    }
+}
+
+/// พยายามส่ง events + screenshots ที่ค้างอยู่ขึ้น server
+async fn flush(state: &State, monitor: &SecurityMonitor, queue: &ScreenshotQueue) {
+    // 1. ส่ง pending events
+    let events = monitor.get_events();
+    let mut sent_ids = Vec::new();
+    for event in &events {
+        if send_event(state, event).await {
+            sent_ids.push(event.id.clone());
         } else {
-            tracing::debug!("event send failed, cleaning temp screenshots");
-            for ss in &screenshots {
-                if let Some(ref path) = ss.file_path {
-                    let _ = std::fs::remove_file(path);
-                }
+            break; // server ไม่ตอบ — หยุด
+        }
+    }
+    if !sent_ids.is_empty() {
+        if let Ok(mut events) = monitor.events.lock() {
+            events.retain(|e| !sent_ids.contains(&e.id));
+        }
+    }
+
+    // 2. ส่ง pending screenshots
+    let pending: Vec<PendingScreenshot> = {
+        let mut q = match queue.lock() {
+            Ok(q) => q,
+            Err(_) => return,
+        };
+        q.drain(..).collect()
+    };
+    let mut failed = Vec::new();
+    for ss in pending {
+        let path_str = ss.path.to_string_lossy().to_string();
+        if !ss.path.exists() {
+            continue; // ไฟล์หายไปแล้ว — ข้าม
+        }
+        if upload_screenshot(state, &ss.event_id, &path_str, ss.monitor_index).await {
+            tracing::info!(event_id = %ss.event_id, monitor = ss.monitor_index, "screenshot uploaded");
+            let _ = std::fs::remove_file(&ss.path);
+        } else {
+            // ส่งไม่ได้ — เก็บกลับ queue
+            failed.push(ss);
+        }
+    }
+    if !failed.is_empty() {
+        if let Ok(mut q) = queue.lock() {
+            for ss in failed {
+                q.push(ss);
             }
         }
     }
@@ -166,8 +206,13 @@ async fn capture_and_upload(app: &tauri::AppHandle, event: &SecurityEvent) {
 
 /// Background loop หลัก
 pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
-    // รอบแรก: ส่ง ApplicationStart
+    let queue: ScreenshotQueue = Arc::new(Mutex::new(Vec::new()));
+
+    tracing::info!("security reporter started");
+
     let sys = detection::system_info();
+
+    // ApplicationStart event
     let start_event = build_event(
         SecurityEventType::ApplicationStart,
         SecuritySeverity::Low,
@@ -185,7 +230,7 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
             &sys,
         );
         monitor.add_event(ev.clone());
-        capture_and_upload(&app, &ev).await;
+        capture_to_queue(&queue, &ev.id).await;
     }
 
     // ตรวจ process ทันที
@@ -194,19 +239,15 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
         let names: Vec<&str> = suspicious.iter().map(|p| p.name.as_str()).collect();
         let ev = build_event(
             SecurityEventType::SuspiciousProcess,
-            if suspicious.len() > 2 {
-                SecuritySeverity::Critical
-            } else {
-                SecuritySeverity::High
-            },
+            if suspicious.len() > 2 { SecuritySeverity::Critical } else { SecuritySeverity::High },
             json!({"processes": names, "count": suspicious.len()}),
             &sys,
         );
         monitor.add_event(ev.clone());
-        capture_and_upload(&app, &ev).await;
+        capture_to_queue(&queue, &ev.id).await;
     }
 
-    // จับ screenshot ตอนเริ่ม (ทุกจอ) + อัปโหลด
+    // จับ screenshot ตอนเริ่ม — เสมอ ไม่ว่า sign-in หรือไม่
     {
         let ev = build_event(
             SecurityEventType::ApplicationStart,
@@ -214,21 +255,20 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
             json!({"action": "startup_screenshot"}),
             &sys,
         );
-        capture_and_upload(&app, &ev).await;
+        monitor.add_event(ev.clone());
+        capture_to_queue(&queue, &ev.id).await;
     }
 
-    // Periodic loop: ทุก 30 วินาที (+jitter 0–5 วินาที เพื่อไม่ให้ทำนาย timing ได้)
+    // Periodic loop
     let mut check_count: u64 = 0;
-    // Screenshot ทุก 5 นาที (10 รอบ × 30 วินาที)
-    const SCREENSHOT_INTERVAL: u64 = 10;
+    const SCREENSHOT_INTERVAL: u64 = 10; // ทุก 10 รอบ × 30 วินาที = 5 นาที
 
     loop {
-        // ลอง flush pending events ขึ้น server
+        // พยายาม flush ขึ้น server (ถ้ามี token)
         if let Some(state) = app.try_state::<State>() {
-            flush_pending(&state, &monitor).await;
+            flush(&state, &monitor, &queue).await;
         }
 
-        // รอ 30 วินาที + random jitter
         let jitter = (Uuid::new_v4().as_bytes()[0] as u64) % 6;
         tokio::time::sleep(Duration::from_secs(30 + jitter)).await;
         check_count += 1;
@@ -244,7 +284,7 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
                 &sys,
             );
             monitor.add_event(ev.clone());
-            capture_and_upload(&app, &ev).await;
+            capture_to_queue(&queue, &ev.id).await;
         }
 
         // ตรวจ process
@@ -253,19 +293,15 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
             let names: Vec<&str> = suspicious.iter().map(|p| p.name.as_str()).collect();
             let ev = build_event(
                 SecurityEventType::SuspiciousProcess,
-                if suspicious.len() > 2 {
-                    SecuritySeverity::Critical
-                } else {
-                    SecuritySeverity::High
-                },
+                if suspicious.len() > 2 { SecuritySeverity::Critical } else { SecuritySeverity::High },
                 json!({"processes": names, "count": suspicious.len(), "check": check_count}),
                 &sys,
             );
             monitor.add_event(ev.clone());
-            capture_and_upload(&app, &ev).await;
+            capture_to_queue(&queue, &ev.id).await;
         }
 
-        // จับ screenshot ตามรอบ (ทุก ~5 นาที) — ทุกจอ
+        // จับ screenshot ทุก 5 นาที — เสมอ
         if check_count % SCREENSHOT_INTERVAL == 0 {
             let ev = build_event(
                 SecurityEventType::PeriodicCheck,
@@ -273,29 +309,8 @@ pub async fn run(app: tauri::AppHandle, monitor: SecurityMonitor) {
                 json!({"check": check_count, "type": "periodic_screenshot"}),
                 &sys,
             );
-            capture_and_upload(&app, &ev).await;
-        }
-    }
-}
-
-/// พยายามส่ง event ที่ค้างใน buffer ขึ้น server
-async fn flush_pending(state: &State, monitor: &SecurityMonitor) {
-    let events = monitor.get_events();
-    let mut sent_ids = Vec::new();
-
-    for event in &events {
-        if send_event(state, event).await {
-            sent_ids.push(event.id.clone());
-        } else {
-            // server ไม่ตอบ — หยุด flush เพื่อรักษาลำดับ
-            break;
-        }
-    }
-
-    // ลบ event ที่ส่งแล้วออกจาก buffer
-    if !sent_ids.is_empty() {
-        if let Ok(mut events) = monitor.events.lock() {
-            events.retain(|e| !sent_ids.contains(&e.id));
+            monitor.add_event(ev.clone());
+            capture_to_queue(&queue, &ev.id).await;
         }
     }
 }
