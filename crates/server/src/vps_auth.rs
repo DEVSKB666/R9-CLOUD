@@ -260,6 +260,32 @@ struct Identity {
     email_verified: bool,
     nonce: String,
     azp: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+/// A display name for the account menu: trimmed, single-line, length-bounded.
+/// Returns None for anything empty or suspect, so the UI falls back to the email.
+fn clean_name(name: Option<&str>) -> Option<String> {
+    let name = name?.trim();
+    (!name.is_empty() && name.len() <= 120 && !name.chars().any(char::is_control))
+        .then(|| name.to_string())
+}
+
+/// A Google avatar URL to show in the app: https only, length-bounded, on a
+/// Google user-content host so a tampered id_token cannot point it elsewhere.
+fn clean_avatar(url: Option<&str>) -> Option<String> {
+    let raw = url?.trim();
+    if raw.is_empty() || raw.len() > 512 {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?;
+    (parsed.scheme() == "https"
+        && (host == "lh3.googleusercontent.com" || host.ends_with(".googleusercontent.com")))
+    .then(|| raw.to_string())
 }
 
 async fn identity(s: &AppState, code: &str, verifier: &str, nonce: &str) -> ApiResult<Identity> {
@@ -342,6 +368,8 @@ async fn identity(s: &AppState, code: &str, verifier: &str, nonce: &str) -> ApiR
 }
 
 async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
+    let display_name = clean_name(identity.name.as_deref());
+    let avatar_url = clean_avatar(identity.picture.as_deref());
     let mut tx = s.db.begin().await?;
     if let Some(id) =
         sqlx::query_scalar::<_, String>("SELECT user_id FROM google_identities WHERE google_sub=$1")
@@ -352,8 +380,11 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
         if s.config.owner_only && id != s.config.owner_user_id {
             return Err(ApiError::forbidden());
         }
-        sqlx::query("UPDATE users SET email=$1 WHERE id=$2 AND email<>$1")
+        // Refresh the profile each sign-in: the name or avatar may have changed.
+        sqlx::query("UPDATE users SET email=$1, display_name=$2, avatar_url=$3 WHERE id=$4")
             .bind(identity.email)
+            .bind(&display_name)
+            .bind(&avatar_url)
             .bind(&id)
             .execute(&mut *tx)
             .await?;
@@ -382,8 +413,8 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
         if linked != 0 {
             return Err(ApiError::forbidden());
         }
-        sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'active',$3) ON CONFLICT(id) DO NOTHING")
-            .bind(id).bind(&identity.email).bind(crate::routes::now()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO users(id,email,status,display_name,avatar_url,created_at) VALUES($1,$2,'active',$3,$4,$5) ON CONFLICT(id) DO NOTHING")
+            .bind(id).bind(&identity.email).bind(&display_name).bind(&avatar_url).bind(crate::routes::now()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO google_identities(google_sub,user_id) VALUES($1,$2)")
             .bind(identity.sub)
             .bind(id)
@@ -410,9 +441,11 @@ async fn account(s: &AppState, identity: Identity) -> ApiResult<String> {
     let id = uuid::Uuid::new_v4().to_string();
     // New accounts can use the app at once; there is no approval step. An
     // admin can still suspend an account from the Admin's Users page.
-    sqlx::query("INSERT INTO users(id,email,status,created_at) VALUES($1,$2,'active',$3)")
+    sqlx::query("INSERT INTO users(id,email,status,display_name,avatar_url,created_at) VALUES($1,$2,'active',$3,$4,$5)")
         .bind(&id)
         .bind(identity.email)
+        .bind(&display_name)
+        .bind(&avatar_url)
         .bind(crate::routes::now())
         .execute(&mut *tx)
         .await?;
@@ -691,6 +724,8 @@ mod pilot_tests {
             email_verified: true,
             nonce: String::new(),
             azp: None,
+            name: None,
+            picture: None,
         };
         assert_eq!(
             account(&s, identity("other-google", "other@gmail.com"))
@@ -734,6 +769,8 @@ mod pilot_tests {
             email_verified: true,
             nonce: String::new(),
             azp: None,
+            name: None,
+            picture: None,
         };
         assert_eq!(
             account(&s, identity("owner-google", "pilot-owner@gmail.com")).await.unwrap(),

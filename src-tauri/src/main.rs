@@ -3,6 +3,7 @@ mod listen_source;
 mod stream_player;
 mod appearance;
 mod artwork;
+mod accounts;
 mod waveform_store;
 mod catalog_transfer;
 mod drive;
@@ -618,7 +619,32 @@ async fn sign_out(state: tauri::State<'_, State>) -> Response<()> {
 }
 #[tauri::command]
 async fn get_session(state: tauri::State<'_, State>) -> Response<Value> {
-    remote::session(&state).await.map_err(err)
+    let session = remote::session(&state).await.map_err(err)?;
+    remember_account(&state, &session);
+    Ok(session)
+}
+/// Keep the one-tap sign-in list current whenever a session is confirmed. The
+/// write is small; a failure only means the list misses this sign-in.
+fn remember_account(state: &tauri::State<'_, State>, session: &Value) {
+    let library = state.library.clone();
+    let snapshot = session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = accounts::remember(&library, &snapshot) {
+            tracing::debug!(%error, "Could not record the signed-in account");
+        }
+    });
+}
+/// The accounts this computer has signed in with, newest first (sign-in screen).
+#[tauri::command]
+async fn known_accounts(state: tauri::State<'_, State>) -> Response<Value> {
+    let library = state.library.clone();
+    blocking(move || Ok(Value::Array(accounts::list(&library)))).await
+}
+/// Remove one account from the one-tap sign-in list.
+#[tauri::command]
+async fn forget_account(state: tauri::State<'_, State>, email: String) -> Response<()> {
+    let library = state.library.clone();
+    blocking(move || accounts::forget(&library, &email)).await
 }
 #[tauri::command]
 async fn sign_in_google(
@@ -627,6 +653,9 @@ async fn sign_in_google(
 ) -> Response<Value> {
     let result = google_login::sign_in(&state).await.map_err(err);
     let _ = window.set_focus();
+    if let Ok(session) = &result {
+        remember_account(&state, session);
+    }
     result
 }
 #[tauri::command]
@@ -774,6 +803,8 @@ fn main() {
             refresh_catalog,
             notifications,
             prepare_sample,
+            known_accounts,
+            forget_account,
             warm_sample,
             start_sample_drag,
             cancel_sample_drag,

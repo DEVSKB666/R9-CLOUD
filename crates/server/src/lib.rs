@@ -157,6 +157,10 @@ const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
     ("login_sessions", "created_at", "BIGINT"),
     ("login_sessions", "last_seen_at", "BIGINT"),
     ("login_sessions", "mfa_at", "BIGINT"),
+    // Google profile name and avatar, shown on the desktop sign-in screen and in
+    // the account menu. Nullable, so externally managed schemas gain them too.
+    ("users", "display_name", "TEXT"),
+    ("users", "avatar_url", "TEXT"),
 ];
 
 #[derive(Clone)]

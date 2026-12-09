@@ -23,6 +23,8 @@
     "allow-refresh-catalog",
     "allow-notifications",
     "allow-prepare-sample",
+    "allow-known-accounts",
+    "allow-forget-account",
     "allow-warm-sample",
     "allow-start-sample-drag",
     "allow-cancel-sample-drag",

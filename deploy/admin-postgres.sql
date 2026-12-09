@@ -52,6 +52,8 @@ ALTER TABLE login_sessions ADD COLUMN IF NOT EXISTS ip_hash TEXT;
 ALTER TABLE login_sessions ADD COLUMN IF NOT EXISTS created_at BIGINT;
 ALTER TABLE login_sessions ADD COLUMN IF NOT EXISTS last_seen_at BIGINT;
 ALTER TABLE login_sessions ADD COLUMN IF NOT EXISTS mfa_at BIGINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 
 -- Admin Web realtime + monitoring. Additive only.
 -- admin_events is the persistent, replayable event store behind GET /v1/admin/stream.

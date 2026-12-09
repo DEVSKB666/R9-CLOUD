@@ -276,8 +276,12 @@ pub async fn me(State(s): State<AppState>, User(user): User) -> ApiResult<Json<V
         .fetch_one(&s.db)
         .await?
         .try_get("balance")?;
+    let profile = sqlx::query("SELECT status,display_name,avatar_url FROM users WHERE id=$1")
+        .bind(&user.sub)
+        .fetch_one(&s.db)
+        .await?;
     Ok(Json(
-        json!({"authenticated":true,"userId":user.sub,"email":user.email,"isOwner":user.sub==s.config.owner_user_id,"role":if user.sub==s.config.owner_user_id {"owner"} else {"customer"},"credits":balance,"accessStatus":sqlx::query("SELECT status FROM users WHERE id=$1").bind(&user.sub).fetch_one(&s.db).await?.try_get::<String,_>("status")?}),
+        json!({"authenticated":true,"userId":user.sub,"email":user.email,"isOwner":user.sub==s.config.owner_user_id,"role":if user.sub==s.config.owner_user_id {"owner"} else {"customer"},"credits":balance,"accessStatus":profile.try_get::<String,_>("status")?,"name":profile.try_get::<Option<String>,_>("display_name")?,"picture":profile.try_get::<Option<String>,_>("avatar_url")?}),
     ))
 }
 pub async fn licenses(State(s): State<AppState>, User(user): User) -> ApiResult<Json<Value>> {
