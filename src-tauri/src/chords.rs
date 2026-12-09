@@ -227,25 +227,31 @@ pub async fn chords_fl_icon(app: tauri::AppHandle, state: tauri::State<'_, State
 }
 
 pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    locate(&FL_STUDIO, app).or_else(|| {
-        // Installed outside Program Files: FL records where in the registry.
-        #[cfg(target_os = "windows")]
+    if let Some(path) = locate(&FL_STUDIO, app) {
+        tracing::info!(?path, "FL Studio exe located (Program Files glob)");
+        return Some(path);
+    }
+    // Installed outside Program Files: FL records where in the registry.
+    #[cfg(target_os = "windows")]
+    {
         for path in crate::fl_windows::fl_registry_paths() {
             for exe in [path.clone(), path.join("FL64.exe"), path.join("FL.exe")] {
                 let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
                 if (name == "fl64.exe" || name == "fl.exe") && exe.is_file() {
+                    tracing::info!(?exe, "FL Studio exe located (registry)");
                     return Some(exe);
                 }
             }
         }
         // Last resort: the path of FL if it is running right now — wherever it
         // was installed.
-        #[cfg(target_os = "windows")]
         if let Some(path) = crate::fl_windows::fl_process_path() {
+            tracing::info!(?path, "FL Studio exe located (running process)");
             return Some(path);
         }
-        None
-    })
+        tracing::info!("FL Studio exe NOT found (Program Files glob + registry + running process all empty)");
+    }
+    None
 }
 
 /// FL Studio's user data folder (the "Image-Line" folder holding

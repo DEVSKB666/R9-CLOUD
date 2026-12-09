@@ -190,6 +190,11 @@ fn open_ports(app: &tauri::AppHandle) -> Result<Ports> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        // Which MIDI ports exist right now — so a log shows whether loopMIDI or
+        // Windows MIDI Services actually created "R9 Chords"/"R9 Chords Reply".
+        let out_names: Vec<String> = output.ports().iter().filter_map(|p| output.port_name(p).ok()).collect();
+        let in_names: Vec<String> = input.ports().iter().filter_map(|p| input.port_name(p).ok()).collect();
+        tracing::info!(outputs = ?out_names, inputs = ?in_names, want_out = PORT_NAME, want_in = REPLY_PORT_NAME, "MIDI ports present");
         let find_out = output
             .ports()
             .into_iter()
@@ -217,9 +222,11 @@ fn ensure_ports(app: &tauri::AppHandle) -> Result<()> {
         Ok(ports) => {
             s.ports = Some(ports);
             s.port_error = None;
+            tracing::info!("MIDI ports connected (R9 Chords ready)");
             Ok(())
         }
         Err(error) => {
+            tracing::info!(error = %error, "MIDI ports not ready");
             s.port_error = Some(error.to_string());
             Err(error)
         }
@@ -383,7 +390,7 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
     let script = hardware_dir(app).map(|d| d.join(LINK_FOLDER).join(LINK_FILE));
     let current = script.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let s = shared().lock().unwrap_or_else(|e| e.into_inner());
-    LinkStatus {
+    let out = LinkStatus {
         port_ready: s.ports.is_some(),
         port_error: s.port_error.clone(),
         fl: s.fl.clone(),
@@ -397,7 +404,31 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
         chord_channel: settings.chord_channel,
         fl_found: fl_found(app),
         needs_loop_midi: cfg!(not(target_os = "macos")) && s.ports.is_none(),
+    };
+    drop(s);
+    // One line that says, in plain terms, exactly where the link stands — logged
+    // only when it changes, so a status poll does not flood the file. Read this
+    // first when diagnosing "FL not found": it names the failing stage.
+    let snap = format!(
+        "port_ready={} port_error={:?} fl_replying={} seen_ago={:?}s script_installed={} script_up_to_date={} fl_found={} needs_loop_midi={}",
+        out.port_ready,
+        out.port_error,
+        out.fl.is_some(),
+        out.seen_ago.map(|s| s.round() as i64),
+        out.script_installed,
+        out.script_up_to_date,
+        out.fl_found,
+        out.needs_loop_midi,
+    );
+    {
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != snap {
+            tracing::info!(status = %snap, "FL link status");
+            *last = snap;
+        }
     }
+    out
 }
 
 /// Register (or clear) the system-wide shortcut.
@@ -704,6 +735,7 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
         let step = |name: &str| {
             let _ = app.emit("fl-setup-progress", json!({ "step": name }));
         };
+        tracing::info!("FL link setup started (Windows)");
         if ensure_ports(&app).is_err() {
             // Prefer the native Windows MIDI Services loopback (Win11 25H2+): no
             // third-party driver, and the port names are the same as loopMIDI's.
@@ -712,12 +744,14 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
                 tauri::async_runtime::spawn_blocking(crate::fl_windows::midi_services_available)
                     .await
                     .unwrap_or(false);
+            tracing::info!(have_midi_services, "setup: MIDI Services availability");
             if have_midi_services {
                 step("midi-services");
                 let made = tauri::async_runtime::spawn_blocking(crate::fl_windows::configure_midi_services)
                     .await
                     .map_err(err)?
                     .unwrap_or(false);
+                tracing::info!(made, "setup: configured MIDI Services loopback");
                 if made {
                     let since = Instant::now();
                     while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(15) {
@@ -728,7 +762,10 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
             }
             // Fall back to loopMIDI when MIDI Services is absent or its ports did
             // not appear.
+            tracing::info!(ready_via_midi_services = ready, "setup: falling back to loopMIDI?");
             if !ready {
+                let have_loopmidi = crate::fl_windows::loopmidi_exe().is_some();
+                tracing::info!(have_loopmidi, "setup: loopMIDI present before install");
                 let exe = match crate::fl_windows::loopmidi_exe() {
                     Some(exe) => exe,
                     None => {
@@ -755,10 +792,13 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
         if let Some(dir) = crate::logs::dir() {
             let _ = tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_fl(&dir.join("FL Studio backups"))).await;
         }
-        let _ = install_link_script(&app);
+        let script = install_link_script(&app);
+        tracing::info!(script_ok = script.is_ok(), "setup: installed Link script");
     }
     let _ = ensure_ports(&app);
-    Ok(status(&app, &state))
+    let out = status(&app, &state);
+    tracing::info!(port_ready = out.port_ready, fl_found = out.fl_found, needs_loop_midi = out.needs_loop_midi, "FL link setup finished");
+    Ok(out)
 }
 
 #[tauri::command]
