@@ -207,10 +207,16 @@ pub async fn capture_screenshot(monitor_index: Option<usize>) -> Result<Screensh
     }
 
     let screen = &screens[idx];
-    let image = screen.capture().map_err(|e| format!("capture: {e}"))?;
+    let shot = screen.capture().map_err(|e| format!("capture: {e}"))?;
+
+    // `screenshots` ใช้ image crate คนละเวอร์ชันกับที่ resize ใช้ — สะพานด้วย raw
+    // RGBA8 bytes (layout เดียวกัน) ให้เป็น RgbaImage ของ image เวอร์ชันหลัก
+    let (w, h) = (shot.width(), shot.height());
+    let image = image::RgbaImage::from_raw(w, h, shot.into_raw())
+        .ok_or_else(|| "screenshot buffer size mismatch".to_string())?;
 
     // Resize ให้ด้านยาวสุดไม่เกิน 1920px แล้วบันทึกเป็น JPEG quality 85
-    let resized = resize_for_upload(image.width(), image.height(), &image);
+    let resized = resize_for_upload(w, h, &image);
     let file_path = save_jpeg(&resized)?;
 
     Ok(ScreenshotInfo {
