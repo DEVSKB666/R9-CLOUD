@@ -42,6 +42,7 @@ midir = "0.10"
 tauri-plugin-notification = "2"
 whoami = "1.5"
 screenshots = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os="windows")'.dependencies]
 winreg = "0.55"

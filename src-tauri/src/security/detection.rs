@@ -169,6 +169,33 @@ pub fn check_processes(_suspicious: &HashSet<u64>) -> Vec<ProcessInfo> {
 
 // ── Screenshot ──────────────────────────────────────────────────────────────
 
+/// Resize screenshot ให้ด้านยาวสุดไม่เกิน 1920px แล้ว encode เป็น JPEG quality 85
+fn resize_for_upload(w: u32, h: u32, img: &image::RgbaImage) -> image::DynamicImage {
+    const MAX_EDGE: u32 = 1920;
+    let dynamic = image::DynamicImage::ImageRgba8(img.clone());
+    if w <= MAX_EDGE && h <= MAX_EDGE {
+        return dynamic;
+    }
+    dynamic.resize(MAX_EDGE, MAX_EDGE, image::imageops::FilterType::Lanczos3)
+}
+
+/// บันทึก DynamicImage เป็น JPEG ลง temp file, return path
+fn save_jpeg(img: &image::DynamicImage) -> Result<std::path::PathBuf, String> {
+    use std::io::Cursor;
+    let mut buf = Cursor::new(Vec::new());
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85);
+    img.write_with_encoder(encoder).map_err(|e| format!("jpeg: {e}"))?;
+    let temp_dir = std::env::temp_dir();
+    let file_name = format!(
+        "sv_sec_{}_{}.jpg",
+        Uuid::new_v4(),
+        Utc::now().format("%Y%m%d_%H%M%S"),
+    );
+    let path = temp_dir.join(&file_name);
+    std::fs::write(&path, buf.into_inner()).map_err(|e| format!("write: {e}"))?;
+    Ok(path)
+}
+
 #[cfg(target_os = "windows")]
 pub async fn capture_screenshot(monitor_index: Option<usize>) -> Result<ScreenshotInfo, String> {
     use screenshots::Screen;
@@ -182,14 +209,9 @@ pub async fn capture_screenshot(monitor_index: Option<usize>) -> Result<Screensh
     let screen = &screens[idx];
     let image = screen.capture().map_err(|e| format!("capture: {e}"))?;
 
-    let temp_dir = std::env::temp_dir();
-    let file_name = format!(
-        "sv_sec_{}_{}.png",
-        Uuid::new_v4(),
-        Utc::now().format("%Y%m%d_%H%M%S"),
-    );
-    let file_path = temp_dir.join(&file_name);
-    image.save(&file_path).map_err(|e| format!("save: {e}"))?;
+    // Resize ให้ด้านยาวสุดไม่เกิน 1920px แล้วบันทึกเป็น JPEG quality 85
+    let resized = resize_for_upload(image.width(), image.height(), &image);
+    let file_path = save_jpeg(&resized)?;
 
     Ok(ScreenshotInfo {
         id: Uuid::new_v4().to_string(),
@@ -204,28 +226,29 @@ pub async fn capture_screenshot(monitor_index: Option<usize>) -> Result<Screensh
 pub async fn capture_screenshot(monitor_index: Option<usize>) -> Result<ScreenshotInfo, String> {
     use std::process::Command;
     let temp_dir = std::env::temp_dir();
-    let file_name = format!(
-        "sv_sec_{}_{}.png",
-        Uuid::new_v4(),
-        Utc::now().format("%Y%m%d_%H%M%S"),
-    );
-    let file_path = temp_dir.join(&file_name);
+    let tmp_png = temp_dir.join(format!("sv_sec_tmp_{}.png", Uuid::new_v4()));
 
     let status = Command::new("screencapture")
-        .arg("-x") // เงียบ
+        .arg("-x")
         .arg("-S")
-        .arg(&file_path)
+        .arg(&tmp_png)
         .status()
         .map_err(|e| format!("screencapture: {e}"))?;
     if !status.success() {
         return Err("screencapture failed".into());
     }
-    // ตรวจว่าได้ไฟล์จริง (ถ้าไม่ได้ permission จะได้ไฟล์ 0 bytes)
-    let meta = std::fs::metadata(&file_path).map_err(|e| format!("stat: {e}"))?;
+    let meta = std::fs::metadata(&tmp_png).map_err(|e| format!("stat: {e}"))?;
     if meta.len() == 0 {
-        let _ = std::fs::remove_file(&file_path);
+        let _ = std::fs::remove_file(&tmp_png);
         return Err("ต้องให้ Screen Recording permission ก่อน".into());
     }
+
+    // อ่าน PNG → resize → save เป็น JPEG
+    let img = image::open(&tmp_png).map_err(|e| format!("decode png: {e}"))?;
+    let _ = std::fs::remove_file(&tmp_png);
+    let rgba = img.to_rgba8();
+    let resized = resize_for_upload(rgba.width(), rgba.height(), &rgba);
+    let file_path = save_jpeg(&resized)?;
 
     Ok(ScreenshotInfo {
         id: Uuid::new_v4().to_string(),

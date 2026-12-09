@@ -704,6 +704,10 @@ pub fn router(state: AppState) -> Router {
             post(routes::complete_upload),
         )
         .merge(security::routes())
+        .route(
+            "/v1/security/screenshot",
+            post(security::upload_screenshot).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(
             CorsLayer::new()
