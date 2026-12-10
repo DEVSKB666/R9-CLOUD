@@ -115,14 +115,9 @@ fn asset_json(r: &AnyRow, s: &AppState) -> ApiResult<Value> {
         "previewState": r.try_get::<String,_>("preview_state")?,
         "previewUrl": preview_key.as_deref().and_then(|k| presign_get(s, k)),
     });
-    if let Ok(Some(overview)) = r.try_get::<Option<String>, _>("overview") {
-        value["waveform"] = json!({
-            "peaks": overview,
-            "frames": r.try_get::<i64,_>("waveform_frames").unwrap_or(0),
-            "rate": r.try_get::<i64,_>("waveform_rate").unwrap_or(0),
-            "lanes": r.try_get::<i64,_>("waveform_lanes").unwrap_or(1),
-            "version": r.try_get::<String,_>("waveform_version").unwrap_or_default(),
-        });
+    if let Ok(Some(peaks)) = r.try_get::<Option<String>, _>("wf_peaks") {
+        // Base64 of the legacy min/max envelope: one (i8 low, i8 high) pair per bin.
+        value["waveform"] = json!(peaks);
     }
     Ok(value)
 }
@@ -339,11 +334,9 @@ pub async fn list_project_assets(
     let limit: i64 = 100;
     let offset = q.offset.max(0);
     let rows = sqlx::query(
-        "SELECT a.*, d.overview, d.frames AS waveform_frames, w.rate AS waveform_rate, \
-                d.lanes AS waveform_lanes, d.content_key AS waveform_version \
+        "SELECT a.*, w.peaks AS wf_peaks \
          FROM project_assets a \
          LEFT JOIN project_sample_waveforms pw ON pw.project_asset_id=a.id \
-         LEFT JOIN waveform_details d ON d.content_key=pw.content_key \
          LEFT JOIN waveform_peak_cache w ON w.content_key=pw.content_key \
          WHERE a.project_id=$1 AND ($2='' OR a.kind=$2) \
          ORDER BY a.kind, a.filename LIMIT $3 OFFSET $4",
