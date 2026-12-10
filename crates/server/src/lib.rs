@@ -21,6 +21,7 @@ pub mod billing;
 mod catalog_audio;
 mod catalog_ingest;
 pub mod catalog_extras;
+pub mod projects;
 mod midi;
 pub mod production;
 mod drive_scan;
@@ -714,6 +715,18 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/uploads/{id}/complete",
             post(routes::complete_upload),
         )
+        .route(
+            "/v1/admin/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
+        .route(
+            "/v1/admin/projects/{id}",
+            get(projects::get_project).patch(projects::patch_project).delete(projects::delete_project),
+        )
+        .route("/v1/admin/projects/{id}/complete", post(projects::complete_project))
+        .route("/v1/admin/projects/{id}/assets", get(projects::list_project_assets))
+        .route("/v1/admin/projects/{id}/plugins", get(projects::list_project_plugins))
+        .route("/v1/admin/projects/{id}/retry", post(projects::retry_project))
         .merge(security::routes())
         .route(
             "/v1/security/screenshot",
