@@ -224,6 +224,7 @@ fn mapping(action: &str) -> (String, String, String) {
          WHEN {a} LIKE 'notification%' THEN 'notification.updated' \
          WHEN {a} LIKE 'release%' THEN 'release.updated' \
          WHEN {a} LIKE 'plugin%' THEN 'plugin.updated' \
+         WHEN {a} LIKE 'project%' THEN 'project.updated' \
          WHEN {a} LIKE 'storage%' THEN 'storage.updated' \
          WHEN {a} LIKE 'backup%' THEN 'backup.updated' \
          WHEN {a} LIKE 'audit.%' THEN 'audit.exported' \
@@ -235,7 +236,7 @@ fn mapping(action: &str) -> (String, String, String) {
          WHEN {a} LIKE 'pack%' THEN 'pack' WHEN {a} LIKE 'artist.%' THEN 'artist' \
          WHEN {a} LIKE 'source%' OR {a} LIKE 'drive%' OR {a} LIKE 'sampledrive%' OR {a} LIKE 'archive%' THEN 'source' \
          WHEN {a} LIKE 'settings.%' OR {a} LIKE 'flag.%' THEN 'setting' WHEN {a} LIKE 'job%' THEN 'job' \
-         WHEN {a} LIKE 'release%' THEN 'release' WHEN {a} LIKE 'plugin%' THEN 'plugin' WHEN {a} LIKE 'backup%' THEN 'backup' \
+         WHEN {a} LIKE 'release%' THEN 'release' WHEN {a} LIKE 'plugin%' THEN 'plugin' WHEN {a} LIKE 'project%' THEN 'project' WHEN {a} LIKE 'backup%' THEN 'backup' \
          WHEN {a} LIKE 'notification%' THEN 'notification' WHEN {a} LIKE 'storage%' THEN 'storage' \
          WHEN {a} LIKE 'plan.%' OR {a} LIKE 'charge.%' OR {a} LIKE 'invoice.%' OR {a} LIKE 'checkout.%' OR {a} LIKE 'customer.%' THEN 'billing' \
          WHEN {a} LIKE 'audit.%' THEN 'audit' ELSE 'asset' END",
