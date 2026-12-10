@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion, useAnimationControls } from "motion/react";
-import { AlertTriangle, LoaderCircle, Piano, Wand2 } from "lucide-react";
+import { AlertTriangle, LoaderCircle, Piano, RefreshCw, Wand2 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
@@ -196,6 +196,14 @@ export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChanne
             <button type="button" className="button primary fl-setup" onClick={onSetup} disabled={settingUp}>
               {settingUp ? <LoaderCircle size={16} className="spin" /> : <Wand2 size={16} />}
               {settingUp ? t("Setting up…") : t("Set up automatically")}
+            </button>
+          )}
+          {/* Port is ready but FL is not replying ("Waiting for FL Studio"):
+              give a manual way to rebuild the link and re-arm FL's MIDI device. */}
+          {onSetup && status?.portReady && !ready && (
+            <button type="button" className="button fl-setup" onClick={onSetup} disabled={settingUp}>
+              {settingUp ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}
+              {settingUp ? t("Setting up…") : t("Reconnect FL Studio")}
             </button>
           )}
           {status?.menuProblem && (
