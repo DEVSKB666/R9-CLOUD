@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, Tip } from "@/components/ui/overlay";
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import type { ProjectAsset, ProjectDetail, ProjectPlugin } from "@/features/types";
-import { CoverArt, PluginIcon, ProjectStatusBadge, Waveform } from "@/features/projects/shared";
+import { CoverArt, PluginCard, ProjectStatusBadge, Waveform } from "@/features/projects/shared";
 import { api } from "@/lib/api";
 import { formatBytes, formatDuration, formatNumber, formatRelative } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
@@ -274,14 +274,7 @@ export default function ProjectDetailPage() {
           ) : (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
               {plugins.map((p) => (
-                <Panel key={p.pluginKey} className="flex items-center gap-3 p-3">
-                  <PluginIcon name={p.displayName} url={p.iconUrl} className="size-12 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-fg">{p.displayName}</p>
-                    <p className="text-[12px] text-muted">{p.kind || "ปลั๊กอิน"}</p>
-                    <p className="num text-[12px] text-subtle">{formatNumber(p.assetCount)} ไฟล์</p>
-                  </div>
-                </Panel>
+                <PluginCard key={p.pluginKey} plugin={p} canUpload={write} onUploaded={() => void pluginsQ.refetch()} />
               ))}
             </div>
           )}

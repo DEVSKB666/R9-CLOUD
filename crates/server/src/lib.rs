@@ -23,6 +23,7 @@ mod catalog_ingest;
 pub mod catalog_extras;
 pub mod projects;
 pub mod project_extract;
+pub mod plugin_icons;
 mod midi;
 pub mod production;
 mod drive_scan;
@@ -728,6 +729,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/projects/{id}/assets", get(projects::list_project_assets))
         .route("/v1/admin/projects/{id}/plugins", get(projects::list_project_plugins))
         .route("/v1/admin/projects/{id}/retry", post(projects::retry_project))
+        .route("/v1/admin/plugin-icons/{key}", post(plugin_icons::upload_plugin_icon))
+        .route("/v1/admin/plugin-icons/{key}/complete", post(plugin_icons::complete_plugin_icon))
         .merge(security::routes())
         .route(
             "/v1/security/screenshot",

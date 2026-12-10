@@ -143,6 +143,26 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         .context("extracting project audio")?;
     let audio_root = audio_dir.canonicalize().unwrap_or(audio_dir.clone());
 
+    // 3b. Extract the project file(s) and candidate cover images (non-audio).
+    let aux_dir = work.join("aux");
+    let flp_paths = r9_cloud_library::archive::extract_members(&zip_path, &aux_dir, 64 * 1024 * 1024, 8, |p| p.to_ascii_lowercase().ends_with(".flp"))
+        .unwrap_or_default();
+    let image_paths = r9_cloud_library::archive::extract_members(&zip_path, &aux_dir, 48 * 1024 * 1024, 16, is_image_path)
+        .unwrap_or_default();
+
+    // Read tempo and plugin dependencies out of the first readable .flp.
+    let mut flp_bpm: Option<f64> = None;
+    let mut flp_plugins: Vec<String> = Vec::new();
+    for path in &flp_paths {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        if let Ok(info) = r9_cloud_library::flp::analyze(&bytes) {
+            if flp_bpm.is_none() {
+                flp_bpm = info.bpm;
+            }
+            flp_plugins.extend(info.plugins);
+        }
+    }
+
     // Reprocessing: clear prior derived rows for this project first (idempotent).
     sqlx::query("DELETE FROM project_sample_waveforms WHERE project_asset_id IN (SELECT id FROM project_assets WHERE project_id=$1)")
         .bind(project).execute(&s.db).await?;
@@ -151,7 +171,8 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
 
     let mut sample_count = 0_i64;
     let mut asset_count = 0_i64;
-    let mut plugins: std::collections::BTreeMap<String, (String, String)> = std::collections::BTreeMap::new();
+    // key -> (display, kind, source)
+    let mut plugins: std::collections::BTreeMap<String, (String, String, String)> = std::collections::BTreeMap::new();
 
     // 4. Samples: upload a playable copy + derive a waveform + classify.
     for path in &audio_paths {
@@ -238,21 +259,29 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         asset_count += 1;
 
         if let Some((key, display, pkind)) = plugin {
-            let entry = plugins.entry(key.to_string()).or_insert((display.to_string(), pkind.to_string()));
-            entry.0 = display.to_string();
-            entry.1 = pkind.to_string();
+            plugins.insert(key.to_string(), (display.to_string(), pkind.to_string(), "preset".to_string()));
         }
     }
 
+    // 5b. Plugins named by the project file itself (native plugins / VST hosts).
+    for name in &flp_plugins {
+        let key = plugin_slug(name);
+        if key.is_empty() {
+            continue;
+        }
+        plugins.entry(key).or_insert_with(|| (name.clone(), "plugin".to_string(), "flp".to_string()));
+    }
+
     // 6. Persist plugin dependencies + queue their icons for resolution.
-    for (key, (display, pkind)) in &plugins {
+    for (key, (display, pkind, source)) in &plugins {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_assets WHERE project_id=$1 AND plugin_key=$2")
             .bind(project).bind(key).fetch_one(&s.db).await?;
+        let shown = count.max(i64::from(source == "flp"));
         sqlx::query(
             "INSERT INTO project_plugins(project_id,plugin_key,display_name,kind,source,asset_count) \
-             VALUES($1,$2,$3,$4,'preset',$5) ON CONFLICT(project_id,plugin_key) DO UPDATE SET display_name=excluded.display_name,kind=excluded.kind,asset_count=excluded.asset_count",
+             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,plugin_key) DO UPDATE SET display_name=excluded.display_name,kind=excluded.kind,source=excluded.source,asset_count=excluded.asset_count",
         )
-        .bind(project).bind(key).bind(display).bind(pkind).bind(count)
+        .bind(project).bind(key).bind(display).bind(pkind).bind(source).bind(shown)
         .execute(&s.db).await?;
         sqlx::query(
             "INSERT INTO plugin_icons(plugin_key,display_name,state,created_at,updated_at) \
@@ -262,9 +291,25 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         .execute(&s.db).await?;
     }
 
+    // 6b. Cover: upload the largest candidate image (best effort).
+    let mut cover_key = String::new();
+    if let Some(path) = image_paths.iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)) {
+        if let Ok(bytes) = std::fs::read(path) {
+            let ext = extension(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let key = format!("projects/{project}/cover.{ext}");
+            match put_object(s, &key, bytes, image_content_type(&ext)).await {
+                Ok(()) => cover_key = key,
+                Err(error) => tracing::warn!(%error, "Project cover upload failed"),
+            }
+        }
+    }
+
     // 7. Mark ready + publish counts; emit a realtime admin event.
-    sqlx::query("UPDATE projects SET status='ready',error='',daw='fl-studio',asset_count=$2,sample_count=$3,plugin_count=$4,updated_at=$5 WHERE id=$1")
-        .bind(project).bind(asset_count).bind(sample_count).bind(plugins.len() as i64).bind(now())
+    sqlx::query("UPDATE projects SET status='ready',error='',daw='fl-studio',bpm=CAST($2 AS DOUBLE PRECISION),cover_object_key=$3,asset_count=$4,sample_count=$5,plugin_count=$6,updated_at=$7 WHERE id=$1")
+        .bind(project)
+        .bind(crate::storage::optional_real(flp_bpm))
+        .bind(&cover_key)
+        .bind(asset_count).bind(sample_count).bind(plugins.len() as i64).bind(now())
         .execute(&s.db).await?;
     let _ = crate::admin::audit_now(s, "system", "project.ready", project, json!({"status": "ready", "assetCount": asset_count, "sampleCount": sample_count, "pluginCount": plugins.len()}), "Project processing complete").await;
     Ok(())
@@ -308,6 +353,37 @@ fn extension(filename: &str) -> String {
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+fn is_image_path(path: &str) -> bool {
+    let ext = extension(path);
+    matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif")
+}
+
+fn image_content_type(ext: &str) -> &'static str {
+    match ext {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A stable key for a plugin named by a project file: lowercased, non-alphanumerics folded to dashes.
+fn plugin_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(48).collect()
 }
 
 fn content_type(ext: &str) -> &'static str {

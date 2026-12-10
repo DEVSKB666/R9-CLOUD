@@ -52,6 +52,92 @@ pub fn sample_paths(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// What a project analysis reads out of a `.flp`.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct FlpInfo {
+    /// Project tempo in BPM, when present and plausible.
+    pub bpm: Option<f64>,
+    /// Distinct generator/effect names the project references (native plugins
+    /// and, for VST hosts, the wrapper). Generic wrappers are dropped.
+    pub plugins: Vec<String>,
+}
+
+const EVT_TEMPO: u8 = 156; // dword: tempo in milli-BPM.
+const EVT_DEF_PLUGIN_NAME: u8 = 201; // text: native plugin identifier.
+const EVT_PLUGIN_NAME: u8 = 203; // text: plugin instance display name.
+
+/// Walk a project's event stream (every event's size is known from its id
+/// class) and read its tempo and the plugins it references. Bounds-checked:
+/// a malformed stream stops the walk, it never reads out of range.
+pub fn analyze(bytes: &[u8]) -> Result<FlpInfo> {
+    ensure!(bytes.len() >= 22 && &bytes[..4] == b"FLhd", "Not an FL Studio project");
+    // The event data follows the "FLdt" chunk header (4-byte tag + 4-byte length).
+    let start = find(bytes, b"FLdt").map(|p| p + 8).unwrap_or(22).min(bytes.len());
+    let mut info = FlpInfo::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut at = start;
+    while at < bytes.len() {
+        let id = bytes[at];
+        at += 1;
+        if id < 0x40 {
+            at += 1;
+        } else if id < 0x80 {
+            at += 2;
+        } else if id < 0xC0 {
+            if id == EVT_TEMPO {
+                if let Some(raw) = bytes.get(at..at + 4) {
+                    let milli = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                    let bpm = f64::from(milli) / 1000.0;
+                    if info.bpm.is_none() && (10.0..=1000.0).contains(&bpm) {
+                        info.bpm = Some((bpm * 1000.0).round() / 1000.0);
+                    }
+                }
+            }
+            at += 4;
+        } else {
+            // Text/data event: 7-bit varint length, then the payload.
+            let mut size = 0usize;
+            let mut shift = 0;
+            while let Some(&byte) = bytes.get(at) {
+                at += 1;
+                size |= ((byte & 0x7f) as usize) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 || shift > 28 {
+                    break;
+                }
+            }
+            if (id == EVT_PLUGIN_NAME || id == EVT_DEF_PLUGIN_NAME) && size >= 2 && size % 2 == 0 {
+                if let Some(data) = bytes.get(at..at + size) {
+                    let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    if let Ok(text) = String::from_utf16(&units) {
+                        let name = text.trim_end_matches('\0').trim();
+                        if plugin_name_ok(name) && seen.insert(name.to_ascii_lowercase()) {
+                            info.plugins.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            at = at.saturating_add(size);
+        }
+    }
+    info.plugins.sort();
+    Ok(info)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn plugin_name_ok(name: &str) -> bool {
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    // Generic hosts carry no dependency information of their own.
+    !["fruity wrapper", "wrapper", "vst", "vst2", "vst3", "midi out", "control surface"].contains(&lower.as_str())
+        && !lower.contains("wrapper")
+}
+
 fn looks_like_path(text: &str) -> bool {
     let b = text.as_bytes();
     let absolute = text.starts_with('/') || text.starts_with('%') || text.starts_with("\\\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':');

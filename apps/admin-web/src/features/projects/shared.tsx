@@ -78,6 +78,76 @@ export function PluginIcon({ name, url, className }: { name: string; url?: strin
   );
 }
 
+function iconContentType(file: File): string {
+  if (file.type) return file.type;
+  if (/\.png$/i.test(file.name)) return "image/png";
+  if (/\.jpe?g$/i.test(file.name)) return "image/jpeg";
+  if (/\.webp$/i.test(file.name)) return "image/webp";
+  if (/\.svg$/i.test(file.name)) return "image/svg+xml";
+  return "";
+}
+
+/** A plugin dependency with its logo. Staff can upload a real logo; by default
+ *  the generated initials badge stands in. */
+export function PluginCard({
+  plugin,
+  canUpload,
+  onUploaded,
+}: {
+  plugin: { pluginKey: string; displayName: string; kind: string; assetCount: number; iconUrl: string | null };
+  canUpload: boolean;
+  onUploaded: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function upload(file: File) {
+    const contentType = iconContentType(file);
+    if (!["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(contentType)) {
+      toast.error("รองรับไฟล์ PNG, JPEG, WebP หรือ SVG");
+      return;
+    }
+    try {
+      setBusy(true);
+      const digest = await sha256(file);
+      const created = await api<{ uploadUrl: string }>(`v1/admin/plugin-icons/${plugin.pluginKey}`, { method: "POST", body: { bytes: file.size, sha256: digest, contentType } });
+      const put = await fetch(created.uploadUrl, { method: "PUT", headers: { "content-type": contentType }, body: file });
+      if (!put.ok) throw new ApiError(put.status, "UPLOAD_FAILED", "อัปโหลดรูปไม่สำเร็จ");
+      await api(`v1/admin/plugin-icons/${plugin.pluginKey}/complete`, { method: "POST" });
+      toast.success("อัปเดตรูปปลั๊กอินแล้ว");
+      onUploaded();
+    } catch (error) {
+      toast.error(error instanceof ApiError ? errorMessage(error) : error instanceof Error ? error.message : "อัปโหลดไม่สำเร็จ");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="group relative flex items-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface p-3">
+      <PluginIcon name={plugin.displayName} url={plugin.iconUrl} className="size-12 shrink-0" />
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium text-fg">{plugin.displayName}</p>
+        <p className="text-[12px] text-muted">{plugin.kind || "ปลั๊กอิน"}</p>
+        <p className="num text-[12px] text-subtle">{plugin.assetCount} ไฟล์</p>
+      </div>
+      {canUpload ? (
+        <>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={busy}
+            className="absolute inset-0 grid place-items-center rounded-[var(--radius-panel)] bg-bg/70 text-[12px] font-medium text-fg opacity-0 transition-opacity group-hover:opacity-100 disabled:opacity-100"
+          >
+            {busy ? <Loader2 className="size-4 animate-spin" /> : "เปลี่ยนรูป"}
+          </button>
+          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- waveform */
 
 function decodePeaks(data: string | undefined, buckets: number): number[] {
