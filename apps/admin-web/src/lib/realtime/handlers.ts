@@ -25,6 +25,7 @@ export const keys = {
   backups: ["backups"] as const,
   releases: ["releases"] as const,
   plugins: ["plugins"] as const,
+  projects: ["projects"] as const,
   billing: ["billing"] as const,
   artists: ["artists"] as const,
   securityMonitoring: ["security-monitoring"] as const,
@@ -66,6 +67,8 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType"> & { p
       return [keys.releases];
     case "plugin.updated":
       return [keys.plugins];
+    case "project.updated":
+      return [keys.projects, keys.overview];
     case "billing.updated":
       return [keys.billing, keys.accounts];
     case "security.alert":

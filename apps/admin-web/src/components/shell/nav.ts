@@ -7,6 +7,7 @@ import {
   CreditCard,
   DatabaseBackup,
   FolderInput,
+  FolderOpen,
   HardDrive,
   Images,
   LayoutDashboard,
@@ -44,6 +45,7 @@ export const NAV: NavGroup[] = [
     items: [
       { href: "/library", label: "Audio Library", icon: AudioLines, perm: "admin.read", keywords: "samples เสียง metadata duplicate" },
       { href: "/packs", label: "Sample Packs", icon: Package, perm: "admin.read", keywords: "pack cover artist แพ็ก" },
+      { href: "/projects", label: "Project Library", icon: FolderOpen, perm: "admin.read", keywords: "fl studio flp project โปรเจกต์ zip เพลง" },
       { href: "/files", label: "คลังไฟล์", icon: Images, perm: "admin.read", keywords: "uploads files covers รูปปก" },
       { href: "/sources", label: "Sources & Imports", icon: FolderInput, perm: "admin.read", keywords: "drive import zip นำเข้า" },
       { href: "/plugins", label: "Plugins", icon: Blocks, perm: "admin.read", when: (me) => me.features?.plugins !== false, keywords: "vst au clap" },

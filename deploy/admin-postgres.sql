@@ -245,6 +245,112 @@ CREATE TABLE IF NOT EXISTS security_screenshots (
 CREATE INDEX IF NOT EXISTS security_screenshots_event ON security_screenshots(event_id);
 CREATE INDEX IF NOT EXISTS security_screenshots_created ON security_screenshots(created_at);
 
+-- Project Library (Phase 1): a staff-managed catalog of FL Studio projects.
+-- Staff upload a project ZIP; a background worker extracts it, derives previews
+-- and waveforms for each sample, and classifies samples/presets/plugins.
+-- TEXT ids and BIGINT timestamps, matching the rest of the schema. Additive
+-- only (CREATE TABLE/INDEX IF NOT EXISTS), safe on SQLite and PostgreSQL.
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    cover_object_key TEXT,
+    source_object_key TEXT NOT NULL DEFAULT '',
+    source_sha256 TEXT NOT NULL DEFAULT '',
+    daw TEXT NOT NULL DEFAULT 'fl-studio',
+    daw_version TEXT NOT NULL DEFAULT '',
+    bpm DOUBLE PRECISION,
+    audio_key TEXT,
+    byte_size BIGINT NOT NULL DEFAULT 0,
+    asset_count BIGINT NOT NULL DEFAULT 0,
+    sample_count BIGINT NOT NULL DEFAULT 0,
+    plugin_count BIGINT NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'uploading',
+    favorite BIGINT NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS projects_status ON projects(status, created_at, id);
+CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner_user_id, created_at);
+CREATE INDEX IF NOT EXISTS projects_category ON projects(category, created_at);
+CREATE INDEX IF NOT EXISTS projects_favorite ON projects(favorite, created_at);
+
+-- One row per file pulled out of the project ZIP (samples, presets, the .flp,
+-- MIDI, and anything else kept). Audio samples also get a preview + waveform.
+CREATE TABLE IF NOT EXISTS project_assets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    entry_path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    folder_path TEXT NOT NULL DEFAULT '',
+    byte_size BIGINT NOT NULL DEFAULT 0,
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    plugin_key TEXT NOT NULL DEFAULT '',
+    instrument TEXT NOT NULL DEFAULT '',
+    sound_types TEXT NOT NULL DEFAULT '[]',
+    genres TEXT NOT NULL DEFAULT '[]',
+    duration DOUBLE PRECISION,
+    preview_object_key TEXT,
+    preview_state TEXT NOT NULL DEFAULT 'pending',
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_assets_project ON project_assets(project_id, kind, filename);
+CREATE INDEX IF NOT EXISTS project_assets_kind ON project_assets(kind, created_at);
+
+-- Links a project sample to the shared content-addressed waveform cache
+-- (waveform_peak_cache / waveform_details), mirroring sample_waveforms.
+CREATE TABLE IF NOT EXISTS project_sample_waveforms (
+    project_asset_id TEXT PRIMARY KEY REFERENCES project_assets(id) ON DELETE CASCADE,
+    content_key TEXT NOT NULL
+);
+
+-- Plugins a project depends on, aggregated from its preset files (Phase 1) and
+-- later from the .flp channel rack (Phase 2).
+CREATE TABLE IF NOT EXISTS project_plugins (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    plugin_key TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'preset',
+    asset_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, plugin_key)
+);
+CREATE INDEX IF NOT EXISTS project_plugins_plugin ON project_plugins(plugin_key);
+
+-- Cache of plugin icon images, keyed by a normalized plugin key. Fetched once
+-- from an allowlisted external source and stored in object storage; shared
+-- across every project that references the plugin.
+CREATE TABLE IF NOT EXISTS plugin_icons (
+    plugin_key TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    object_key TEXT,
+    source_url TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts BIGINT NOT NULL DEFAULT 0,
+    next_attempt BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plugin_icons_pending ON plugin_icons(state, next_attempt);
+
+-- Public, read-only share links for Project Library projects (Phase 4).
+-- A token is an unguessable handle; the public endpoint reads through the
+-- server's own connection, so row-level security still shields the table from
+-- the anon/authenticated roles.
+CREATE TABLE IF NOT EXISTS project_shares(
+  token TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL DEFAULT 0,
+  revoked BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS project_shares_project ON project_shares(project_id);
+
 -- Every audit row becomes an ordered, permissioned admin event.
 CREATE OR REPLACE FUNCTION admin_events_from_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE n BIGINT;
@@ -252,7 +358,7 @@ BEGIN
   UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
   INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,'audit.created','audit',NEW.id,'audit.read',json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
   UPDATE admin_event_clock SET value=value+1 WHERE id=1 RETURNING value INTO n;
-  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,CASE WHEN NEW.action LIKE 'account.%' THEN 'user.updated' WHEN NEW.action LIKE 'session.%' THEN 'session.ended' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'staff.updated' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.updated' WHEN NEW.action LIKE 'pack%' THEN 'pack.updated' WHEN NEW.action LIKE 'artist.%' THEN 'artist.updated' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source.updated' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'settings.updated' WHEN NEW.action LIKE 'job%' THEN 'job.updated' WHEN NEW.action LIKE 'notification%' THEN 'notification.updated' WHEN NEW.action LIKE 'release%' THEN 'release.updated' WHEN NEW.action LIKE 'plugin%' THEN 'plugin.updated' WHEN NEW.action LIKE 'storage%' THEN 'storage.updated' WHEN NEW.action LIKE 'backup%' THEN 'backup.updated' WHEN NEW.action LIKE 'audit.%' THEN 'audit.exported' ELSE 'library.updated' END,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' OR NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' OR NEW.action LIKE 'credits.%' THEN 'user' WHEN NEW.action LIKE 'pack%' THEN 'pack' WHEN NEW.action LIKE 'artist.%' THEN 'artist' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'setting' WHEN NEW.action LIKE 'job%' THEN 'job' WHEN NEW.action LIKE 'release%' THEN 'release' WHEN NEW.action LIKE 'plugin%' THEN 'plugin' WHEN NEW.action LIKE 'backup%' THEN 'backup' WHEN NEW.action LIKE 'notification%' THEN 'notification' WHEN NEW.action LIKE 'storage%' THEN 'storage' WHEN NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing' WHEN NEW.action LIKE 'audit.%' THEN 'audit' ELSE 'asset' END,NEW.target_id,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' THEN 'users.read' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'security.manage' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.manage' WHEN NEW.action LIKE 'audit.%' THEN 'audit.read' ELSE 'admin.read' END,json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
+  INSERT INTO admin_events(id,type,resource_type,resource_id,perm,payload,created_at) VALUES (n,CASE WHEN NEW.action LIKE 'account.%' THEN 'user.updated' WHEN NEW.action LIKE 'session.%' THEN 'session.ended' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'staff.updated' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.updated' WHEN NEW.action LIKE 'pack%' THEN 'pack.updated' WHEN NEW.action LIKE 'artist.%' THEN 'artist.updated' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source.updated' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'settings.updated' WHEN NEW.action LIKE 'job%' THEN 'job.updated' WHEN NEW.action LIKE 'notification%' THEN 'notification.updated' WHEN NEW.action LIKE 'release%' THEN 'release.updated' WHEN NEW.action LIKE 'plugin%' THEN 'plugin.updated' WHEN NEW.action LIKE 'project%' THEN 'project.updated' WHEN NEW.action LIKE 'storage%' THEN 'storage.updated' WHEN NEW.action LIKE 'backup%' THEN 'backup.updated' WHEN NEW.action LIKE 'audit.%' THEN 'audit.exported' ELSE 'library.updated' END,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' OR NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' OR NEW.action LIKE 'credits.%' THEN 'user' WHEN NEW.action LIKE 'pack%' THEN 'pack' WHEN NEW.action LIKE 'artist.%' THEN 'artist' WHEN NEW.action LIKE 'source%' OR NEW.action LIKE 'drive%' OR NEW.action LIKE 'sampledrive%' OR NEW.action LIKE 'archive%' THEN 'source' WHEN NEW.action LIKE 'settings.%' OR NEW.action LIKE 'flag.%' THEN 'setting' WHEN NEW.action LIKE 'job%' THEN 'job' WHEN NEW.action LIKE 'release%' THEN 'release' WHEN NEW.action LIKE 'plugin%' THEN 'plugin' WHEN NEW.action LIKE 'project%' THEN 'project' WHEN NEW.action LIKE 'backup%' THEN 'backup' WHEN NEW.action LIKE 'notification%' THEN 'notification' WHEN NEW.action LIKE 'storage%' THEN 'storage' WHEN NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing' WHEN NEW.action LIKE 'audit.%' THEN 'audit' ELSE 'asset' END,NEW.target_id,CASE WHEN NEW.action LIKE 'account.%' OR NEW.action LIKE 'session.%' THEN 'users.read' WHEN NEW.action LIKE 'staff.%' OR NEW.action LIKE 'mfa.%' THEN 'security.manage' WHEN NEW.action LIKE 'credits.%' OR NEW.action LIKE 'plan.%' OR NEW.action LIKE 'charge.%' OR NEW.action LIKE 'invoice.%' OR NEW.action LIKE 'checkout.%' OR NEW.action LIKE 'customer.%' THEN 'billing.manage' WHEN NEW.action LIKE 'audit.%' THEN 'audit.read' ELSE 'admin.read' END,json_build_object('action',NEW.action,'actorId',NEW.actor_id,'targetId',NEW.target_id,'auditId',NEW.id)::text,NEW.created_at);
   RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS admin_events_from_audit ON audit_log;

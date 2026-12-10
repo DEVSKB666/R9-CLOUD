@@ -46,6 +46,8 @@
     "allow-cancel-google-sign-in",
     "allow-sign-out",
     "allow-get-session",
+    "allow-scan-plugins",
+    "allow-open-project-in-fl",
     "allow-preset-search",
     "allow-sync-presets",
     "allow-prepare-preset",

@@ -255,3 +255,65 @@ export interface LibraryIssueSummary {
   corrupt: number;
   missingSource: number;
 }
+
+/* ---------------------------------------------------------------- project library */
+
+export type ProjectStatus = "uploading" | "processing" | "ready" | "failed";
+
+export interface Project {
+  id: string;
+  title: string;
+  slug: string;
+  category: string;
+  coverObjectKey: string | null;
+  coverUrl: string | null;
+  daw: string;
+  dawVersion: string;
+  bpm: number | null;
+  key: string | null;
+  bytes: number;
+  assetCount: number;
+  sampleCount: number;
+  pluginCount: number;
+  status: ProjectStatus;
+  favorite: boolean;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectDetail extends Project {
+  downloadUrl: string | null;
+  shareToken: string | null;
+  shareUrl: string | null;
+}
+
+export type ProjectAssetKind = "sample" | "preset" | "flp" | "midi" | "image" | "other";
+
+export interface ProjectAsset {
+  id: string;
+  kind: ProjectAssetKind;
+  filename: string;
+  entryPath: string;
+  folderPath: string;
+  bytes: number;
+  plugin: string;
+  instrument: string;
+  soundTypes: string[];
+  genres: string[];
+  duration: number | null;
+  previewState: string;
+  previewUrl: string | null;
+  /** Base64 of the legacy min/max envelope: one (i8 low, i8 high) pair per bin. */
+  waveform?: string;
+}
+
+export interface ProjectPlugin {
+  pluginKey: string;
+  displayName: string;
+  kind: string;
+  source: string;
+  assetCount: number;
+  iconState: string;
+  iconUrl: string | null;
+}

@@ -1,6 +1,8 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "scan_plugins",
+            "open_project_in_fl",
             "preset_search",
             "sync_presets",
             "prepare_preset",

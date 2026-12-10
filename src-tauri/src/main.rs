@@ -25,6 +25,7 @@ mod fl_link;
 mod fl_windows;
 mod stems;
 mod chord_ai;
+mod project_bridge;
 use r9_cloud_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
     SearchResult, Settings,
@@ -783,6 +784,8 @@ fn main() {
             updates::update_install,
             updates::update_restart,
             updates::update_notify,
+            project_bridge::scan_plugins,
+            project_bridge::open_project_in_fl,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,
