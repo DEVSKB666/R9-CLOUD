@@ -145,6 +145,11 @@ const PROTECTED_TABLES:&[&str]=&[
                 "plugin_versions",
                 "security_events",
                 "security_screenshots",
+                "projects",
+                "project_assets",
+                "project_sample_waveforms",
+                "project_plugins",
+                "plugin_icons",
             ];
 
 /// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
@@ -198,6 +203,9 @@ impl AppState {
             // Playback and sign-in record usage; without migration 019 those inserts only log, but the admin pages would fail.
             sqlx::query("SELECT u.id,n.id,r.user_id,b.id,p.id,v.id FROM usage_events u,admin_notifications n,admin_notification_reads r,backup_runs b,plugins p,plugin_versions v LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 019) is missing: {e}"))?;
+            // Project Library tables; without migration 024 the projects pages and worker would fail.
+            sqlx::query("SELECT p.id,a.id,w.content_key,pp.plugin_key,pi.plugin_key FROM projects p,project_assets a,project_sample_waveforms w,project_plugins pp,plugin_icons pi LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 024) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -297,6 +305,7 @@ impl AppState {
             include_str!("../migrations/021_app_installs.sql"),
             include_str!("../migrations/022_catalog_latest.sql"),
             include_str!("../migrations/023_security_monitoring.sql"),
+            include_str!("../migrations/024_project_library.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
@@ -464,6 +473,8 @@ pub fn admin_postgres_sql() -> String {
     sql.push_str(include_str!("../migrations/022_catalog_latest.sql"));
     sql.push('\n');
     sql.push_str(include_str!("../migrations/023_security_monitoring.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/024_project_library.sql"));
     sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
     sql.push_str(&admin_events::audit_trigger_postgres());
     sql.push_str("\n\n-- The audit log is append-only.\n");
