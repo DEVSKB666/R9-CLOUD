@@ -102,7 +102,14 @@ pub fn plan_devices(d: &Devices) -> Vec<Write> {
             }
         }
     }
-    if port_of(d.output.get(PORT_NAME)) == Some(port) {
+    // The "R9 Chords" command cable has an OUTPUT side too (loopMIDI ports are
+    // bidirectional). FL links a controller's reply output by port number, so if
+    // this output carries ANY real port — not only when it happens to share the
+    // reply port right now — FL can send the script's reply here instead of to
+    // "R9 Chords Reply"; it then loops back into FL and never reaches R9
+    // ("Waiting for FL Studio" forever). FL often assigns this output a port only
+    // after the first setup, so force it off whenever it is enabled at all.
+    if port_of(d.output.get(PORT_NAME)).is_some() {
         writes.push(Write { section: "MIDI output", device: PORT_NAME, name: "Port", value: "-1".into() });
     }
     writes
@@ -473,7 +480,8 @@ mod imp {
                 let (key, _) = devices.create_subkey(format!(r"{}\{}", w.section, w.device))?;
                 key.set_value(w.name, &w.value)?;
             }
-            tracing::info!(%version, changes = plan.len(), "Set up R9 Chords in FL Studio's MIDI settings");
+            let detail = plan.iter().map(|w| format!("{}/{}.{}={}", w.section, w.device, w.name, w.value)).collect::<Vec<_>>().join(", ");
+            tracing::info!(%version, changes = plan.len(), %detail, "Set up R9 Chords in FL Studio's MIDI settings");
             changed = true;
         }
         Ok(changed)
