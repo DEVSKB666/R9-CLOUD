@@ -68,6 +68,9 @@ async fn main() -> anyhow::Result<()> {
         anyhow::ensure!(r9_cloud_server::production::enabled(&state), "Production catalog must be enabled");
         return r9_cloud_server::catalog_extras::run(state).await;
     }
+    if std::env::args().nth(1).as_deref() == Some("--project-worker") {
+        return r9_cloud_server::project_extract::run(state).await;
+    }
     if std::env::args().nth(1).as_deref() == Some("--recover-owner-catalog") {
         let report = r9_cloud_server::owner_recovery::rebuild(&state).await?;
         println!("{}", serde_json::to_string(&report)?);

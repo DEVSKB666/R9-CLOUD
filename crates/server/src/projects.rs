@@ -339,11 +339,12 @@ pub async fn list_project_assets(
     let limit: i64 = 100;
     let offset = q.offset.max(0);
     let rows = sqlx::query(
-        "SELECT a.*, d.overview, d.frames AS waveform_frames, d.rate AS waveform_rate, \
+        "SELECT a.*, d.overview, d.frames AS waveform_frames, w.rate AS waveform_rate, \
                 d.lanes AS waveform_lanes, d.content_key AS waveform_version \
          FROM project_assets a \
          LEFT JOIN project_sample_waveforms pw ON pw.project_asset_id=a.id \
          LEFT JOIN waveform_details d ON d.content_key=pw.content_key \
+         LEFT JOIN waveform_peak_cache w ON w.content_key=pw.content_key \
          WHERE a.project_id=$1 AND ($2='' OR a.kind=$2) \
          ORDER BY a.kind, a.filename LIMIT $3 OFFSET $4",
     )

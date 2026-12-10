@@ -154,6 +154,34 @@ pub(crate) fn measure(mut decoder: PacketDecoder) -> Result<Waveform> {
         frames: peaks.frames, rate, channels, lanes })
 }
 
+/// Decode a local audio file, measure its V4 waveform, and store it in the shared
+/// content-addressed cache under `content_key`. Returns the clip's duration in
+/// seconds. Used by the Project Library extract worker for project samples; the
+/// private `Waveform` fields stay inside this module.
+pub(crate) async fn measure_and_store_file(
+    s: &AppState,
+    content_key: &str,
+    path: &std::path::Path,
+    extension: &str,
+) -> Result<f64> {
+    let file = std::fs::File::open(path)?;
+    let waveform = measure(PacketDecoder::new(Box::new(file), extension)?)?;
+    let duration = waveform.duration();
+    let mut tx = s.db.begin().await?;
+    sqlx::query("INSERT INTO waveform_peak_cache(content_key,peaks,duration,coverage,rate,channels)
+        VALUES($1,$2,$3,$3,$4,$5) ON CONFLICT(content_key) DO NOTHING")
+        .bind(content_key).bind(STANDARD.encode(waveform.legacy())).bind(waveform.duration())
+        .bind(i64::from(waveform.rate)).bind(i64::from(waveform.channels)).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO waveform_details(content_key,frames,bins,lanes,overview,detail)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_key) DO NOTHING")
+        .bind(content_key).bind(waveform.frames as i64)
+        .bind((waveform.detail.len() / (2 * waveform.lanes.max(1))) as i64)
+        .bind(waveform.lanes as i64).bind(STANDARD.encode(&waveform.overview))
+        .bind(STANDARD.encode(&waveform.detail)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(duration)
+}
+
 #[derive(Deserialize)]
 pub struct Demand {
     ids: Vec<String>,

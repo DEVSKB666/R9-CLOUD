@@ -22,6 +22,7 @@ mod catalog_audio;
 mod catalog_ingest;
 pub mod catalog_extras;
 pub mod projects;
+pub mod project_extract;
 mod midi;
 pub mod production;
 mod drive_scan;
