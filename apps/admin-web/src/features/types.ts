@@ -284,6 +284,8 @@ export interface Project {
 
 export interface ProjectDetail extends Project {
   downloadUrl: string | null;
+  shareToken: string | null;
+  shareUrl: string | null;
 }
 
 export type ProjectAssetKind = "sample" | "preset" | "flp" | "midi" | "image" | "other";

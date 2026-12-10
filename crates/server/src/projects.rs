@@ -313,6 +313,12 @@ pub async fn get_project(
     let mut value = project_json(&row, &s)?;
     let source_key: String = row.try_get("source_object_key")?;
     value["downloadUrl"] = json!(presign_get(&s, &source_key));
+    let share: Option<String> = sqlx::query_scalar("SELECT token FROM project_shares WHERE project_id=$1 AND revoked=0 ORDER BY created_at DESC LIMIT 1")
+        .bind(&project)
+        .fetch_optional(&s.db)
+        .await?;
+    value["shareToken"] = json!(share);
+    value["shareUrl"] = json!(share.as_deref().map(|t| share_url(&s, t)));
     Ok(Json(value))
 }
 
@@ -491,5 +497,54 @@ pub async fn retry_project(
         .await?;
     enqueue_extract(&s, &project).await?;
     crate::admin::audit_now(&s, &owner.sub, "project.processing", &project, json!({"status": "processing"}), "Project reprocess requested").await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---- Public sharing --------------------------------------------------------
+
+fn share_url(s: &AppState, token: &str) -> String {
+    format!("{}/share/{token}", s.config.public_api_url.trim_end_matches('/'))
+}
+
+/// Create (or return the existing) public read-only share link for a project.
+pub async fn create_share(
+    State(s): State<AppState>,
+    Staff(owner, ..): Staff<perm::CatalogWrite>,
+    Path(project): Path<String>,
+) -> ApiResult<Json<Value>> {
+    project_id_ok(&project)?;
+    let exists = sqlx::query("SELECT id FROM projects WHERE id=$1").bind(&project).fetch_optional(&s.db).await?.is_some();
+    if !exists {
+        return Err(ApiError::not_found());
+    }
+    let existing: Option<String> = sqlx::query_scalar("SELECT token FROM project_shares WHERE project_id=$1 AND revoked=0 ORDER BY created_at DESC LIMIT 1")
+        .bind(&project)
+        .fetch_optional(&s.db)
+        .await?;
+    let token = match existing {
+        Some(token) => token,
+        None => {
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            sqlx::query("INSERT INTO project_shares(token,project_id,created_by,created_at) VALUES($1,$2,$3,$4)")
+                .bind(&token).bind(&project).bind(&owner.sub).bind(now())
+                .execute(&s.db).await?;
+            crate::admin::audit_now(&s, &owner.sub, "project.shared", &project, json!({"shared": true}), "Project share link created").await?;
+            token
+        }
+    };
+    Ok(Json(json!({ "token": token, "url": share_url(&s, &token) })))
+}
+
+/// Revoke every active share link for a project.
+pub async fn revoke_share(
+    State(s): State<AppState>,
+    Staff(owner, ..): Staff<perm::CatalogWrite>,
+    Path(project): Path<String>,
+) -> ApiResult<Json<Value>> {
+    project_id_ok(&project)?;
+    sqlx::query("UPDATE project_shares SET revoked=$2 WHERE project_id=$1 AND revoked=0")
+        .bind(&project).bind(now())
+        .execute(&s.db).await?;
+    crate::admin::audit_now(&s, &owner.sub, "project.unshared", &project, json!({"shared": false}), "Project share link revoked").await?;
     Ok(Json(json!({"ok": true})))
 }

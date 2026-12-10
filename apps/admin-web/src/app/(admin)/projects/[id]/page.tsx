@@ -1,10 +1,11 @@
 "use client";
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Download, FileAudio, Folder, Music2, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Download, FileAudio, Folder, Music2, Pause, Play, RefreshCw, Share2, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useConfirm } from "@/components/confirm";
 import { Empty, Mono, QueryError } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -81,6 +82,12 @@ export default function ProjectDetailPage() {
 
   const remove = useAction(() => api(`v1/admin/projects/${id}`, { method: "DELETE" }), { success: "ลบโปรเจกต์แล้ว", invalidate: [keys.projects] });
   const retry = useAction(() => api(`v1/admin/projects/${id}/retry`, { method: "POST" }), { success: "ส่งประมวลผลใหม่แล้ว", invalidate: [keys.projects] });
+  const share = useAction(() => api<{ url: string }>(`v1/admin/projects/${id}/share`, { method: "POST" }), { success: "สร้างลิงก์แชร์แล้ว", invalidate: [keys.projects] });
+  const unshare = useAction(() => api(`v1/admin/projects/${id}/share`, { method: "DELETE" }), { success: "ยกเลิกการแชร์แล้ว", invalidate: [keys.projects] });
+  const copyLink = (url: string) => {
+    void navigator.clipboard?.writeText(url);
+    toast.success("คัดลอกลิงก์แล้ว");
+  };
 
   if (detailQ.error) {
     return (
@@ -142,6 +149,22 @@ export default function ProjectDetailPage() {
                     <Button variant="secondary" loading={retry.isPending} onClick={() => retry.mutate(undefined)}>
                       <RefreshCw /> ประมวลผลใหม่
                     </Button>
+                  ) : null}
+                  {write && project.status === "ready" ? (
+                    project.shareUrl ? (
+                      <>
+                        <Button variant="secondary" onClick={() => copyLink(project.shareUrl!)}>
+                          <Copy /> คัดลอกลิงก์แชร์
+                        </Button>
+                        <Button variant="ghost" loading={unshare.isPending} onClick={() => unshare.mutate(undefined)}>
+                          ยกเลิกแชร์
+                        </Button>
+                      </>
+                    ) : (
+                      <Button variant="secondary" loading={share.isPending} onClick={() => share.mutate(undefined, { onSuccess: (r) => copyLink(r.url) })}>
+                        <Share2 /> แชร์ลิงก์
+                      </Button>
+                    )
                   ) : null}
                   {write ? (
                     <Button
