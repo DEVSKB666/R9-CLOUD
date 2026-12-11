@@ -74,24 +74,31 @@ async fn access_token(s: &AppState) -> Result<String> {
 
 /// Open a resumable upload session in `folder_id` and return the session URI the
 /// browser uploads to. `size` is advisory (`X-Upload-Content-Length`).
+///
+/// `web_origin` is the browser origin that will PUT the chunks. Google only adds
+/// CORS headers to the session URI when the initiating request carries a matching
+/// `Origin`; without it a browser upload is blocked by CORS. A server-side caller
+/// passes `None`.
 pub async fn begin_resumable(
     s: &AppState,
     folder_id: &str,
     name: &str,
     size: i64,
+    web_origin: Option<&str>,
 ) -> Result<String> {
     let token = access_token(s).await?;
     let metadata = json!({ "name": name, "parents": [folder_id] });
-    let resp = s
+    let mut req = s
         .http
         .post(UPLOAD_URL)
         .query(&[("uploadType", "resumable"), ("supportsAllDrives", "true")])
         .bearer_auth(&token)
         .header("X-Upload-Content-Type", "application/zip")
-        .header("X-Upload-Content-Length", size.max(0).to_string())
-        .json(&metadata)
-        .send()
-        .await?;
+        .header("X-Upload-Content-Length", size.max(0).to_string());
+    if let Some(origin) = web_origin.filter(|o| !o.is_empty()) {
+        req = req.header(reqwest::header::ORIGIN, origin);
+    }
+    let resp = req.json(&metadata).send().await?;
     ensure!(
         resp.status().is_success(),
         "Google Drive refused the upload session ({})",
