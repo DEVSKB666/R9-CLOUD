@@ -11,6 +11,7 @@ import {
   CircleAlert,
   Heart,
   ExternalLink,
+  FolderOpen,
   Info,
   KeyboardMusic,
   Layers,
@@ -47,6 +48,7 @@ const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default:
 const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
 const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
 const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
+const ProjectsPage = lazy(() => import("../pages/projects/ProjectsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -377,6 +379,10 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <StudioPage w={w} />
             </Suspense>
+          ) : w.page === "projects" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <ProjectsPage notify={w.notify} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -472,6 +478,7 @@ export default function App() {
             { label: t("All sounds"), icon: <AudioLines size={20} />, onClick: () => navigate("library"), active: w.page === "library" },
             { label: t("Favorites"), icon: <Heart size={20} />, onClick: () => navigate("favorites"), active: w.page === "favorites" },
             { label: t("Sample packs"), icon: <Package size={20} />, onClick: () => navigate("packs"), active: w.page === "packs" },
+            { label: t("Project Library"), icon: <FolderOpen size={20} />, onClick: () => navigate("projects"), active: w.page === "projects" },
             { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
@@ -597,6 +604,12 @@ function Sidebar({
               label: "Sample packs",
               Icon: Package,
               count: w.packs.length,
+            },
+            {
+              page: "projects",
+              label: "Project Library",
+              Icon: FolderOpen,
+              count: 0,
             },
             {
               page: "artists",

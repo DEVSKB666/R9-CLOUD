@@ -638,6 +638,11 @@ pub fn router(state: AppState) -> Router {
             post(archive_inspector::retry),
         )
         .route("/v1/packs", get(routes::packs))
+        .route("/v1/projects", get(projects::user_list_projects))
+        .route("/v1/projects/{id}", get(projects::user_get_project))
+        .route("/v1/projects/{id}/assets", get(projects::user_list_assets))
+        .route("/v1/projects/{id}/plugins", get(projects::user_list_plugins))
+        .route("/v1/projects/{id}/archive", get(projects::user_archive))
         .route("/v1/collections/featured", get(ai_studio::featured))
         .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/plans", get(routes::plans))

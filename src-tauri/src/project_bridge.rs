@@ -135,6 +135,105 @@ pub fn open_project_in_fl(app: tauri::AppHandle, path: String) -> Response<()> {
     open::that(&flp).map_err(crate::err)
 }
 
+/// Project archives extract here, one folder per project id, so a second
+/// "open in FL" reuses the files instead of downloading again.
+fn project_cache_root() -> PathBuf {
+    std::env::temp_dir().join("r9-cloud-projects")
+}
+
+/// Walk an extracted project dir and collect every `.flp`, bounded in depth.
+fn collect_flp(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 16 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(ft) if ft.is_dir() => collect_flp(&path, depth + 1, out),
+            Ok(_) if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flp")) => {
+                out.push(path);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The project's main `.flp` — the shallowest, then shortest-named one.
+fn find_flp(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut found = Vec::new();
+    collect_flp(dir, 0, &mut found);
+    found.into_iter().min_by_key(|p| (p.components().count(), p.as_os_str().len()))
+}
+
+/// Extract the archive into `dest` (replacing any previous copy), guarding
+/// against zip-slip, and return the project's main `.flp`.
+fn extract_and_find_flp(zip_path: &Path, dest: &Path) -> anyhow::Result<PathBuf> {
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(dest);
+    }
+    std::fs::create_dir_all(dest)?;
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        // enclosed_name() drops any `..` / absolute path; re-check the join stays under dest.
+        let rel = match entry.enclosed_name() {
+            Some(name) => PathBuf::from(name),
+            None => continue,
+        };
+        let out = dest.join(&rel);
+        if !out.starts_with(dest) {
+            continue;
+        }
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut writer = std::fs::File::create(&out)?;
+            std::io::copy(&mut entry, &mut writer)?;
+        }
+    }
+    find_flp(dest).ok_or_else(|| anyhow::anyhow!("ไม่พบไฟล์ .flp ในโปรเจกต์นี้"))
+}
+
+/// Download a project's ZIP from the cloud, extract it to a local cache, and
+/// return the path of its `.flp` ready for [`open_project_in_fl`].
+#[tauri::command]
+pub async fn prepare_project(state: tauri::State<'_, crate::State>, project_id: String) -> Response<String> {
+    if project_id.is_empty()
+        || project_id.len() > 64
+        || !project_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("โปรเจกต์ไม่ถูกต้อง".into());
+    }
+    let dir = project_cache_root().join(&project_id);
+    // Already extracted from an earlier open — reuse it.
+    if let Some(flp) = find_flp(&dir) {
+        return Ok(flp.to_string_lossy().into_owned());
+    }
+
+    let zip_path = project_cache_root().join(format!("{project_id}.zip"));
+    // Matches the server's 64 GiB extract ceiling.
+    const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    crate::remote::download_to_file(&state, &format!("/v1/projects/{project_id}/archive"), &zip_path, MAX_BYTES)
+        .await
+        .map_err(crate::err)?;
+
+    let source = zip_path.clone();
+    let target = dir.clone();
+    let flp = crate::blocking(move || extract_and_find_flp(&source, &target)).await?;
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(flp.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
