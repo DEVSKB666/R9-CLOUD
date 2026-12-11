@@ -567,6 +567,143 @@ pub async fn retry_project(
     Ok(Json(json!({"ok": true})))
 }
 
+// ---- User-facing reads (desktop app) ---------------------------------------
+//
+// These carry NO admin RBAC: a signed-in desktop user browses the ready catalog
+// exactly like `/v1/packs`. They expose only `status='ready'` projects, and the
+// json builders above already omit every staff-only field (owner, source key,
+// checksums) — only short-lived presigned preview/cover URLs are handed out.
+
+async fn ready_exists(s: &AppState, project: &str) -> ApiResult<()> {
+    let ok = sqlx::query("SELECT id FROM projects WHERE id=$1 AND status='ready'")
+        .bind(project)
+        .fetch_optional(&s.db)
+        .await?
+        .is_some();
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
+pub async fn user_list_projects(State(s): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
+    let limit: i64 = 48;
+    let offset = q.offset.max(0);
+    let order = match q.sort.as_str() {
+        "title" => "title ASC, created_at DESC",
+        "oldest" => "created_at ASC",
+        "size" => "byte_size DESC, created_at DESC",
+        _ => "created_at DESC",
+    };
+    let like = format!("%{}%", q.q.trim().to_lowercase());
+    let rows = sqlx::query(&format!(
+        "SELECT * FROM projects \
+         WHERE status='ready' \
+         AND ($1='%%' OR LOWER(title) LIKE $1) \
+         AND ($2='' OR category=$2) \
+         ORDER BY {order} LIMIT $3 OFFSET $4",
+    ))
+    .bind(&like)
+    .bind(&q.category)
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(&s.db)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let items = rows
+        .iter()
+        .take(limit as usize)
+        .map(|r| project_json(r, &s))
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(json!({
+        "items": items,
+        "nextOffset": has_more.then_some(offset + limit),
+    })))
+}
+
+pub async fn user_get_project(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Json<Value>> {
+    project_id_ok(&project)?;
+    let row = sqlx::query("SELECT * FROM projects WHERE id=$1 AND status='ready'")
+        .bind(&project)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(project_json(&row, &s)?))
+}
+
+pub async fn user_list_assets(
+    State(s): State<AppState>,
+    Path(project): Path<String>,
+    Query(q): Query<AssetQuery>,
+) -> ApiResult<Json<Value>> {
+    project_id_ok(&project)?;
+    ready_exists(&s, &project).await?;
+    let limit: i64 = 100;
+    let offset = q.offset.max(0);
+    let rows = sqlx::query(
+        "SELECT a.*, w.peaks AS wf_peaks \
+         FROM project_assets a \
+         LEFT JOIN project_sample_waveforms pw ON pw.project_asset_id=a.id \
+         LEFT JOIN waveform_peak_cache w ON w.content_key=pw.content_key \
+         WHERE a.project_id=$1 AND ($2='' OR a.kind=$2) \
+         ORDER BY a.kind, a.filename LIMIT $3 OFFSET $4",
+    )
+    .bind(&project)
+    .bind(&q.kind)
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(&s.db)
+    .await?;
+    let has_more = rows.len() as i64 > limit;
+    let items = rows
+        .iter()
+        .take(limit as usize)
+        .map(|r| asset_json(r, &s))
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(json!({
+        "items": items,
+        "nextOffset": has_more.then_some(offset + limit),
+    })))
+}
+
+pub async fn user_list_plugins(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Json<Value>> {
+    project_id_ok(&project)?;
+    ready_exists(&s, &project).await?;
+    let rows = sqlx::query(
+        "SELECT pp.*, pi.object_key AS icon_object_key, pi.state AS icon_state \
+         FROM project_plugins pp \
+         LEFT JOIN plugin_icons pi ON pi.plugin_key=pp.plugin_key \
+         WHERE pp.project_id=$1 ORDER BY pp.display_name",
+    )
+    .bind(&project)
+    .fetch_all(&s.db)
+    .await?;
+    let items = rows.iter().map(|r| plugin_json(r, &s)).collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Stream a ready project's source ZIP from Drive to a signed-in desktop user.
+/// The server proxies the bytes so the OAuth token never leaves it.
+pub async fn user_archive(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Response> {
+    project_id_ok(&project)?;
+    let key: String = sqlx::query_scalar("SELECT source_object_key FROM projects WHERE id=$1 AND status='ready'")
+        .bind(&project)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let file_id = drive_storage::file_id(&key).ok_or_else(ApiError::not_found)?;
+    let resp = drive_storage::open_stream(&s, file_id)
+        .await
+        .map_err(|_| ApiError::bad("ดาวน์โหลดไฟล์จาก Google Drive ไม่สำเร็จ"))?;
+    let short = &project[..project.find('-').unwrap_or(8).min(project.len())];
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"project-{short}.zip\""))
+        .body(Body::from_stream(resp.bytes_stream()))
+        .map_err(|_| ApiError::bad("Could not start the download"))
+}
+
 // ---- Public sharing --------------------------------------------------------
 
 fn share_url(s: &AppState, token: &str) -> String {

@@ -3,6 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "scan_plugins",
             "open_project_in_fl",
+            "prepare_project",
             "preset_search",
             "sync_presets",
             "prepare_preset",

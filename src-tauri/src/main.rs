@@ -786,6 +786,7 @@ fn main() {
             updates::update_notify,
             project_bridge::scan_plugins,
             project_bridge::open_project_in_fl,
+            project_bridge::prepare_project,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,

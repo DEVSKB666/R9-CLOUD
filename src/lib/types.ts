@@ -145,7 +145,7 @@ export interface KnownAccount {
   picture?: string;
   lastLogin: number;
 }
-export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "stems" | "chords" | "studio";
+export type Page = "library" | "favorites" | "packs" | "artists" | "presets" | "midi" | "settings" | "stems" | "chords" | "studio" | "projects";
 export interface Preset {
   id: string;
   name: string;

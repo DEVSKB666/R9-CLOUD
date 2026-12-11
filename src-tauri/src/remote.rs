@@ -253,6 +253,53 @@ pub async fn request(
     )
     .await
 }
+/// Download an authenticated binary GET straight to a file, streaming so there
+/// is no in-memory size cap: a project archive can be large. Returns the byte
+/// count written. Uses a dedicated client without the shared one's 300s request
+/// timeout — a big project can take minutes.
+pub async fn download_to_file(
+    state: &State,
+    path: &str,
+    dest: &std::path::Path,
+    max_bytes: u64,
+) -> Result<u64> {
+    use tokio::io::AsyncWriteExt;
+    let settings = state.library.settings()?;
+    let url = api_url(&settings, path)?;
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("R9-CLOUD/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut req = http.get(url);
+    if let Some(token) = access_token(&settings, &state.http).await? {
+        req = req.bearer_auth(token);
+    }
+    let mut resp = req
+        .send()
+        .await
+        .context("Cannot reach the backend. Check the API URL and server status.")?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let value: Value = serde_json::from_str(&body)
+            .unwrap_or_else(|_| json!({"error": format!("Server returned HTTP {}", status.as_u16())}));
+        return Err(HttpFailure::from_body(status, &value).into());
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut total: u64 = 0;
+    while let Some(chunk) = resp.chunk().await? {
+        total += chunk.len() as u64;
+        ensure!(total <= max_bytes, "Project is too large to download");
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(total)
+}
+
 pub(crate) fn auth_base(settings: &Settings) -> Result<String> {
     let url = url::Url::parse(&settings.supabase_url)
         .context("Cannot start sign-in. Ask the workspace Owner to check the connection.")?;
