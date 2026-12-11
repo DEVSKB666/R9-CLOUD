@@ -8,7 +8,7 @@ import { useUrlState } from "@/components/range";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
 import { AiSection, type AiStatus, aiKeys } from "@/features/settings/ai-section";
-import { CloudflareCard, DiscordCard, DriveCard, SerperCard } from "@/features/settings/connections";
+import { CloudflareCard, DiscordCard, DriveCard, ProjectFolderCard, SerperCard } from "@/features/settings/connections";
 import { FeaturedPacks } from "@/features/settings/featured";
 import { Fact, Group, onOff, Toggle } from "@/features/settings/parts";
 import type { SettingsResponse } from "@/features/types";
@@ -170,6 +170,7 @@ function SettingsContent() {
         {active === "connections" ? (
           <>
             <DriveCard editable={editable} />
+            <ProjectFolderCard editable={editable} />
             <SerperCard editable={editable} />
             <CloudflareCard editable={editable} />
             <DiscordCard configured={!!server.discord?.configured} source={server.discord?.source ?? null} editable={editable} />

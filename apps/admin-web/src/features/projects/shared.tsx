@@ -198,26 +198,91 @@ export function Waveform({ data, bars = 64, className, active = false }: { data?
 
 /* ---------------------------------------------------------------- upload */
 
+/** SHA-256 of a (small) file — used only for plugin-icon uploads, which are
+ *  capped at a couple of MB. Project ZIPs are never hashed in the browser. */
 async function sha256(file: File): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function putWithProgress(url: string, file: File, onProgress: (ratio: number) => void): Promise<void> {
+// Google Drive resumable uploads accept chunks that are a multiple of 256 KiB.
+// 32 MiB keeps round-trips low (fast) while allowing resume on a dropped chunk.
+const CHUNK = 32 * 1024 * 1024;
+
+type ChunkResult = { status: number; body: string };
+
+/** PUT one chunk to the Drive resumable session URI. Uses XHR so a 308
+ *  "resume incomplete" is read directly (fetch would try to follow it) and so
+ *  upload progress and abort work. */
+function putChunk(
+  url: string,
+  blob: Blob,
+  start: number,
+  total: number,
+  onLoaded: (loaded: number) => void,
+  signal: AbortSignal,
+): Promise<ChunkResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
-    xhr.setRequestHeader("content-type", "application/zip");
+    xhr.setRequestHeader("Content-Range", `bytes ${start}-${start + blob.size - 1}/${total}`);
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress(e.loaded / e.total);
+      if (e.lengthComputable) onLoaded(start + e.loaded);
     };
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`อัปโหลดไม่สำเร็จ (${xhr.status})`)));
-    xhr.onerror = () => reject(new Error("อัปโหลดไปที่ที่เก็บไฟล์ไม่สำเร็จ"));
-    xhr.send(file);
+    xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText });
+    xhr.onerror = () => reject(new Error("เครือข่ายขัดข้อง"));
+    const onAbort = () => xhr.abort();
+    xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    xhr.send(blob);
   });
 }
 
-type Phase = "idle" | "hashing" | "uploading" | "finishing";
+/** Stream a file to a Drive resumable session in chunks; returns the Drive file
+ *  id. Retries a failed chunk a few times (resume) and honors cancellation.
+ *  Never reads the whole file into memory — each chunk is a lazy Blob slice. */
+async function uploadResumable(
+  url: string,
+  file: File,
+  onProgress: (ratio: number) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  const total = file.size;
+  let start = 0;
+  while (start < total) {
+    const slice = file.slice(start, Math.min(start + CHUNK, total));
+    let attempt = 0;
+    for (;;) {
+      try {
+        const { status, body } = await putChunk(url, slice, start, total, (loaded) => onProgress(loaded / total), signal);
+        if (status === 200 || status === 201) {
+          const id = (() => {
+            try {
+              return JSON.parse(body).id as string | undefined;
+            } catch {
+              return undefined;
+            }
+          })();
+          if (id) return id;
+          throw new Error("ไม่ได้รับรหัสไฟล์จาก Google Drive");
+        }
+        if (status === 308) {
+          start += slice.size;
+          break;
+        }
+        if (status === 404 || status === 410) throw new Error("เซสชันอัปโหลดหมดอายุ ลองอัปโหลดใหม่");
+        throw new Error(`อัปโหลดไม่สำเร็จ (${status})`);
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") throw e;
+        if (++attempt > 5) throw e instanceof Error ? e : new Error("อัปโหลดไม่สำเร็จ");
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+      }
+    }
+  }
+  throw new Error("อัปโหลดไม่สมบูรณ์");
+}
+
+type Phase = "idle" | "uploading" | "finishing";
 
 export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: boolean; onOpenChange: (v: boolean) => void; onDone: () => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -227,6 +292,7 @@ export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: bool
   const [ratio, setRatio] = useState(0);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const busy = phase !== "idle";
 
   const pick = useCallback((f: File | null) => {
@@ -247,33 +313,65 @@ export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: bool
     setRatio(0);
   }
 
+  function cancel() {
+    if (phase === "uploading") {
+      abortRef.current?.abort();
+      return;
+    }
+    onOpenChange(false);
+    reset();
+  }
+
   async function submit() {
-    if (!file || !title.trim()) return;
+    if (!file || !title.trim() || busy) return;
+    let projectId: string | null = null;
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      setPhase("hashing");
-      const digest = await sha256(file);
-      const created = await api<{ id: string; uploadUrl: string }>("v1/admin/projects", {
-        method: "POST",
-        body: { title: title.trim(), category: category.trim(), bytes: file.size, sha256: digest },
-      });
       setPhase("uploading");
       setRatio(0);
-      await putWithProgress(created.uploadUrl, file, setRatio);
+      const created = await api<{ id: string; uploadUrl: string }>("v1/admin/projects", {
+        method: "POST",
+        body: { title: title.trim(), category: category.trim(), bytes: file.size },
+      });
+      projectId = created.id;
+      const fileId = await uploadResumable(created.uploadUrl, file, setRatio, controller.signal);
       setPhase("finishing");
-      await api(`v1/admin/projects/${created.id}/complete`, { method: "POST" });
+      await api(`v1/admin/projects/${created.id}/complete`, { method: "POST", body: { fileId } });
       toast.success("อัปโหลดโปรเจกต์แล้ว กำลังประมวลผล…");
       onDone();
       onOpenChange(false);
       reset();
     } catch (error) {
-      toast.error(error instanceof ApiError ? errorMessage(error) : error instanceof Error ? error.message : "อัปโหลดไม่สำเร็จ");
+      // Roll back the half-made project so nothing is left in "uploading".
+      if (projectId) void api(`v1/admin/projects/${projectId}`, { method: "DELETE" }).catch(() => {});
+      if (error instanceof DOMException && error.name === "AbortError") {
+        toast.info("ยกเลิกการอัปโหลดแล้ว");
+      } else {
+        toast.error(error instanceof ApiError ? errorMessage(error) : error instanceof Error ? error.message : "อัปโหลดไม่สำเร็จ");
+      }
       setPhase("idle");
+      setRatio(0);
+    } finally {
+      abortRef.current = null;
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(v) => (busy ? null : (onOpenChange(v), v || reset()))}>
-      <DialogContent title="อัปโหลดโปรเจกต์" description="ไฟล์ .zip ของโปรเจกต์ FL Studio — อัปโหลดตรงไปที่ที่เก็บไฟล์ ไม่ผ่านเซิร์ฟเวอร์ API" wide>
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (v) {
+          onOpenChange(true);
+        } else if (phase === "uploading" || phase === "finishing") {
+          // Don't let an outside click drop an in-flight upload silently.
+        } else {
+          onOpenChange(false);
+          reset();
+        }
+      }}
+    >
+      <DialogContent title="อัปโหลดโปรเจกต์" description="ไฟล์ .zip ของโปรเจกต์ FL Studio — อัปโหลดตรงเข้า Google Drive ไม่ผ่านเซิร์ฟเวอร์ API" wide>
         <div className="grid gap-4">
           <button
             type="button"
@@ -293,15 +391,16 @@ export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: bool
               dragging ? "border-primary bg-primary-soft" : "border-border hover:border-border-strong",
             )}
           >
-            <UploadCloud className={cn("size-7", dragging ? "text-primary" : "text-subtle")} />
+            <UploadCloud className={cn("size-7 shrink-0", dragging ? "text-primary" : "text-subtle")} />
             {file ? (
-              <span className="text-sm text-fg">
-                {file.name} <span className="num text-muted">· {formatBytes(file.size)}</span>
+              <span className="flex min-w-0 max-w-full items-baseline justify-center gap-1 text-sm text-fg">
+                <span className="min-w-0 truncate">{file.name}</span>
+                <span className="num shrink-0 text-muted">· {formatBytes(file.size)}</span>
               </span>
             ) : (
               <>
                 <span className="text-sm font-medium text-fg">ลากไฟล์ .zip มาวาง หรือคลิกเพื่อเลือก</span>
-                <span className="text-[13px] text-muted">สูงสุด 2 GB ต่อโปรเจกต์</span>
+                <span className="text-[13px] text-muted">ไม่จำกัดขนาดไฟล์</span>
               </>
             )}
             <input ref={inputRef} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
@@ -321,21 +420,24 @@ export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: bool
               <div className="flex items-center justify-between text-[13px] text-muted">
                 <span className="flex items-center gap-2">
                   <Loader2 className="size-3.5 animate-spin" />
-                  {phase === "hashing" ? "กำลังคำนวณ checksum…" : phase === "uploading" ? "กำลังอัปโหลด…" : "กำลังเริ่มประมวลผล…"}
+                  {phase === "uploading" ? "กำลังอัปโหลดไป Google Drive…" : "กำลังเริ่มประมวลผล…"}
                 </span>
                 {phase === "uploading" ? <span className="num">{Math.round(ratio * 100)}%</span> : null}
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${phase === "uploading" ? Math.round(ratio * 100) : phase === "finishing" ? 100 : 8}%` }} />
+                <div
+                  className={cn("h-full rounded-full bg-primary", phase === "finishing" && "animate-pulse")}
+                  style={{ width: `${phase === "uploading" ? Math.max(2, Math.round(ratio * 100)) : 100}%`, transition: "width 150ms linear" }}
+                />
               </div>
             </div>
           ) : null}
 
           <div className="flex justify-end gap-2">
-            <Button onClick={() => (onOpenChange(false), reset())} disabled={busy}>
+            <Button onClick={cancel} disabled={phase === "finishing"}>
               <X /> ยกเลิก
             </Button>
-            <Button variant="primary" onClick={submit} loading={busy} disabled={!file || !title.trim()}>
+            <Button variant="primary" onClick={submit} loading={busy} disabled={!file || !title.trim() || busy}>
               <UploadCloud /> อัปโหลด
             </Button>
           </div>
