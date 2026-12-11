@@ -142,7 +142,19 @@ export default function ProjectDetailPage() {
                       </Button>
                     </span>
                   </Tip>
-                  <Button variant="secondary" disabled={!project.downloadUrl} onClick={() => project.downloadUrl && window.open(project.downloadUrl, "_blank")}>
+                  <Button
+                    variant="secondary"
+                    disabled={!project.downloadUrl}
+                    onClick={() => {
+                      if (!project.downloadUrl) return;
+                      // Drive-backed sources come back as an API path streamed
+                      // through the BFF proxy; legacy R2 sources are absolute.
+                      const href = /^https?:\/\//.test(project.downloadUrl)
+                        ? project.downloadUrl
+                        : `/api/core/${project.downloadUrl.replace(/^\/+/, "")}`;
+                      window.open(href, "_blank");
+                    }}
+                  >
                     <Download /> ดาวน์โหลด ZIP
                   </Button>
                   {write && project.status === "failed" ? (

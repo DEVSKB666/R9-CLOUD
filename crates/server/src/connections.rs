@@ -463,3 +463,78 @@ pub async fn set_client(
     tx.commit().await?;
     Ok(Json(json!({"ok":true,"clientId":id,"redirectUri":s.config.google_redirect_uri})))
 }
+
+// ---- Project Library storage folder ---------------------------------------
+// Staff pick the Google Drive folder that uploaded project ZIPs land in. The id
+// is kept in app_settings['project_drive_folder'] and read by projects.rs.
+
+fn folder_id_ok(id: &str) -> ApiResult<()> {
+    if !id.is_empty() && id.len() <= 256 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        Ok(())
+    } else {
+        Err(ApiError::bad("Invalid Drive folder id"))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FolderQuery {
+    #[serde(default)]
+    pub parent: String,
+}
+
+/// List Drive folders (id + name), optionally only the children of `parent`.
+pub async fn project_folders(
+    State(s): State<AppState>,
+    _: crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
+    Query(q): Query<FolderQuery>,
+) -> ApiResult<Json<Value>> {
+    let parent = (!q.parent.is_empty()).then_some(q.parent.as_str());
+    if let Some(parent) = parent {
+        folder_id_ok(parent)?;
+    }
+    let folders = crate::drive_storage::list_folders(&s, parent)
+        .await
+        .map_err(|e| ApiError::bad(format!("ดึงรายชื่อโฟลเดอร์จาก Google Drive ไม่สำเร็จ: {e}")))?;
+    Ok(Json(json!({ "folders": folders })))
+}
+
+/// The currently chosen destination folder id (empty if unset).
+pub async fn get_project_folder(
+    State(s): State<AppState>,
+    _: crate::rbac::Staff<crate::rbac::perm::Read>,
+) -> ApiResult<Json<Value>> {
+    let id: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key=$1")
+        .bind("project_drive_folder")
+        .fetch_optional(&s.db)
+        .await?;
+    Ok(Json(json!({ "folderId": id.unwrap_or_default() })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFolder {
+    pub folder_id: String,
+    #[serde(default)]
+    pub folder_name: String,
+}
+
+/// Choose the destination folder for project uploads.
+pub async fn set_project_folder(
+    State(s): State<AppState>,
+    crate::rbac::Staff(owner, ..): crate::rbac::Staff<crate::rbac::perm::SettingsWrite>,
+    Json(b): Json<SetFolder>,
+) -> ApiResult<Json<Value>> {
+    folder_id_ok(&b.folder_id)?;
+    sqlx::query(
+        "INSERT INTO app_settings(key,value,updated_by,updated_at) VALUES($1,$2,$3,$4) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+    )
+    .bind("project_drive_folder")
+    .bind(&b.folder_id)
+    .bind(&owner.sub)
+    .bind(chrono::Utc::now().timestamp())
+    .execute(&s.db)
+    .await?;
+    crate::admin::audit_now(&s, &owner.sub, "settings.project_folder", "project-drive-folder", json!({"folderId": b.folder_id, "folderName": b.folder_name}), "Set project Drive folder").await?;
+    Ok(Json(json!({ "ok": true, "folderId": b.folder_id })))
+}

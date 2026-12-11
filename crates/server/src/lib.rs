@@ -23,6 +23,7 @@ mod catalog_ingest;
 pub mod catalog_extras;
 pub mod projects;
 pub mod project_extract;
+pub mod drive_storage;
 pub mod plugin_icons;
 pub mod share;
 mod midi;
@@ -598,6 +599,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/preset-media/{id}", get(presets::media))
         .route("/v1/admin/drive/oauth/start", post(connections::start))
         .route("/v1/admin/drive/connection", get(connections::status))
+        .route("/v1/admin/drive/folders", get(connections::project_folders))
+        .route("/v1/admin/settings/project-folder", get(connections::get_project_folder).put(connections::set_project_folder))
         .route("/v1/admin/drive/client", put(connections::set_client).layer(DefaultBodyLimit::max(4096)))
         .route("/v1/admin/drive/disconnect", post(connections::disconnect))
         .route("/v1/oauth/google/callback", get(connections::callback))
@@ -733,6 +736,7 @@ pub fn router(state: AppState) -> Router {
             get(projects::get_project).patch(projects::patch_project).delete(projects::delete_project),
         )
         .route("/v1/admin/projects/{id}/complete", post(projects::complete_project))
+        .route("/v1/admin/projects/{id}/source", get(projects::download_source))
         .route("/v1/admin/projects/{id}/assets", get(projects::list_project_assets))
         .route("/v1/admin/projects/{id}/plugins", get(projects::list_project_plugins))
         .route("/v1/admin/projects/{id}/retry", post(projects::retry_project))

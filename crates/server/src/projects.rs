@@ -10,20 +10,51 @@
 //! log, which also fans out as a realtime admin event.
 
 use crate::{
+    drive_storage,
     error::{ApiError, ApiResult},
     rbac::{perm, Staff},
     routes::now,
     storage, AppState,
 };
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
+    http::header,
+    response::Response,
     Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{any::AnyRow, Row};
 
-const MAX_ZIP_BYTES: i64 = 2 * 1024 * 1024 * 1024; // 2 GiB per project upload.
+/// The `app_settings` key holding the Google Drive folder id project ZIPs land in.
+const PROJECT_FOLDER_KEY: &str = "project_drive_folder";
+
+/// Resolve the configured Drive destination folder, or ask the user to pick one.
+async fn project_folder(s: &AppState) -> ApiResult<String> {
+    let folder: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key=$1")
+        .bind(PROJECT_FOLDER_KEY)
+        .fetch_optional(&s.db)
+        .await?;
+    folder
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| ApiError::bad("เลือกโฟลเดอร์ปลายทางใน Google Drive ที่หน้า Settings ก่อนอัปโหลด"))
+}
+
+/// A Drive-safe file name for a project's source archive.
+fn source_name(title: &str, project: &str) -> String {
+    let base: String = title
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\') { ' ' } else { c })
+        .collect();
+    let base = base.trim();
+    let short = &project[..project.find('-').unwrap_or(8).min(project.len())];
+    if base.is_empty() {
+        format!("project-{short}.zip")
+    } else {
+        format!("{base} ({short}).zip")
+    }
+}
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -40,14 +71,6 @@ fn printable(value: &str, max: usize) -> ApiResult<()> {
         return Err(ApiError::bad(format!("Use 1–{max} printable characters")));
     }
     Ok(())
-}
-
-fn sha256_ok(value: &str) -> ApiResult<()> {
-    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Ok(())
-    } else {
-        Err(ApiError::bad("Invalid SHA-256"))
-    }
 }
 
 /// A short, URL-safe slug from the title (lowercased, non-alphanumerics folded to dashes).
@@ -156,7 +179,6 @@ pub struct CreateProject {
     #[serde(default)]
     pub category: String,
     pub bytes: i64,
-    pub sha256: String,
 }
 
 pub async fn create_project(
@@ -168,27 +190,30 @@ pub async fn create_project(
     if !p.category.is_empty() {
         printable(&p.category, 60)?;
     }
-    if !(1..=MAX_ZIP_BYTES).contains(&p.bytes) {
-        return Err(ApiError::bad("Project ZIP is empty or too large"));
+    if p.bytes < 1 {
+        return Err(ApiError::bad("Project ZIP is empty"));
     }
-    sha256_ok(&p.sha256)?;
 
+    // Open a Google Drive resumable session in the configured folder. The
+    // session URI is an unguessable capability the browser streams the file to;
+    // the OAuth token never leaves the server. There is no fixed size limit.
+    let folder = project_folder(&s).await?;
     let project = new_id();
-    let key = format!("projects/{project}/source.zip");
-    let url = storage::presign(&s.config, "PUT", &key, 900)?;
+    let session = drive_storage::begin_resumable(&s, &folder, &source_name(&p.title, &project), p.bytes)
+        .await
+        .map_err(|e| ApiError::bad(format!("เปิดการอัปโหลดไป Google Drive ไม่สำเร็จ: {e}")))?;
+
     let ts = now();
     let mut tx = s.db.begin().await?;
     sqlx::query(
         "INSERT INTO projects(id,owner_user_id,title,slug,category,source_object_key,source_sha256,byte_size,status,created_at,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'uploading',$9,$9)",
+         VALUES($1,$2,$3,$4,$5,'','',$6,'uploading',$7,$7)",
     )
     .bind(&project)
     .bind(&owner.sub)
     .bind(&p.title)
     .bind(slugify(&p.title))
     .bind(&p.category)
-    .bind(&key)
-    .bind(&p.sha256)
     .bind(p.bytes)
     .bind(ts)
     .execute(&mut *tx)
@@ -198,43 +223,48 @@ pub async fn create_project(
 
     Ok(Json(json!({
         "id": project,
-        "uploadUrl": url,
-        "headers": {"Content-Type": "application/zip"},
-        "expiresIn": 900,
+        "uploadUrl": session,
+        "storage": "drive-resumable",
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompleteProject {
+    pub file_id: String,
 }
 
 pub async fn complete_project(
     State(s): State<AppState>,
     Staff(owner, ..): Staff<perm::CatalogWrite>,
     Path(project): Path<String>,
+    Json(body): Json<CompleteProject>,
 ) -> ApiResult<Json<Value>> {
     project_id_ok(&project)?;
-    let row = sqlx::query("SELECT source_object_key,byte_size,status FROM projects WHERE id=$1")
+    if body.file_id.is_empty()
+        || !body.file_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(ApiError::bad("Invalid Drive file id"));
+    }
+    let row = sqlx::query("SELECT byte_size,status FROM projects WHERE id=$1")
         .bind(&project)
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let key: String = row.try_get("source_object_key")?;
     let expected: i64 = row.try_get("byte_size")?;
 
-    let head = s
-        .http
-        .head(storage::presign(&s.config, "HEAD", &key, 60)?)
-        .send()
+    // Confirm the file really landed in Drive at the expected size.
+    let got = drive_storage::file_size(&s, &body.file_id)
         .await
-        .map_err(|_| ApiError::bad("Could not verify the uploaded ZIP"))?;
-    let got = head
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok());
-    if !head.status().is_success() || got != Some(expected) {
-        return Err(ApiError::bad("Uploaded ZIP is missing or has the wrong size"));
+        .map_err(|_| ApiError::bad("ยืนยันไฟล์ที่อัปโหลดไป Google Drive ไม่สำเร็จ"))?;
+    if got != expected {
+        return Err(ApiError::bad("ไฟล์ที่อัปโหลดขนาดไม่ตรง ลองอัปโหลดใหม่"));
     }
 
-    sqlx::query("UPDATE projects SET status='processing',error='',updated_at=$2 WHERE id=$1")
+    let key = format!("{}{}", drive_storage::PREFIX, body.file_id);
+    sqlx::query("UPDATE projects SET source_object_key=$2,status='processing',error='',updated_at=$3 WHERE id=$1")
         .bind(&project)
+        .bind(&key)
         .bind(now())
         .execute(&s.db)
         .await?;
@@ -312,7 +342,15 @@ pub async fn get_project(
         .ok_or_else(ApiError::not_found)?;
     let mut value = project_json(&row, &s)?;
     let source_key: String = row.try_get("source_object_key")?;
-    value["downloadUrl"] = json!(presign_get(&s, &source_key));
+    // Drive-backed sources download through the authenticated server route
+    // below; legacy R2 sources keep their presigned link.
+    value["downloadUrl"] = if drive_storage::file_id(&source_key).is_some() {
+        json!(format!("v1/admin/projects/{project}/source"))
+    } else if source_key.is_empty() {
+        Value::Null
+    } else {
+        json!(presign_get(&s, &source_key))
+    };
     let share: Option<String> = sqlx::query_scalar("SELECT token FROM project_shares WHERE project_id=$1 AND revoked=0 ORDER BY created_at DESC LIMIT 1")
         .bind(&project)
         .fetch_optional(&s.db)
@@ -444,6 +482,31 @@ pub async fn patch_project(
     Ok(Json(json!({"ok": true})))
 }
 
+/// Stream a Drive-backed source ZIP to an authenticated staff client. The
+/// server proxies the bytes so the OAuth token is never exposed to the browser.
+pub async fn download_source(
+    State(s): State<AppState>,
+    _: Staff<perm::Read>,
+    Path(project): Path<String>,
+) -> ApiResult<Response> {
+    project_id_ok(&project)?;
+    let key: String = sqlx::query_scalar("SELECT source_object_key FROM projects WHERE id=$1")
+        .bind(&project)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let file_id = drive_storage::file_id(&key).ok_or_else(ApiError::not_found)?;
+    let resp = drive_storage::open_stream(&s, file_id)
+        .await
+        .map_err(|_| ApiError::bad("ดาวน์โหลดไฟล์จาก Google Drive ไม่สำเร็จ"))?;
+    let short = &project[..project.find('-').unwrap_or(8).min(project.len())];
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"project-{short}.zip\""))
+        .body(Body::from_stream(resp.bytes_stream()))
+        .map_err(|_| ApiError::bad("Could not start the download"))
+}
+
 pub async fn delete_project(
     State(s): State<AppState>,
     Staff(owner, ..): Staff<perm::CatalogWrite>,
@@ -457,14 +520,18 @@ pub async fn delete_project(
         .ok_or_else(ApiError::not_found)?;
 
     // Best-effort removal of stored objects before the row (and its cascade) go.
-    for key in [
-        row.try_get::<String, _>("source_object_key").unwrap_or_default(),
-        row.try_get::<Option<String>, _>("cover_object_key").ok().flatten().unwrap_or_default(),
-    ] {
-        if !key.is_empty() {
-            if let Ok(url) = storage::presign(&s.config, "DELETE", &key, 60) {
-                let _ = s.http.delete(url).send().await;
-            }
+    let source_key = row.try_get::<String, _>("source_object_key").unwrap_or_default();
+    if let Some(file_id) = drive_storage::file_id(&source_key) {
+        let _ = drive_storage::delete_file(&s, file_id).await;
+    } else if !source_key.is_empty() {
+        if let Ok(url) = storage::presign(&s.config, "DELETE", &source_key, 60) {
+            let _ = s.http.delete(url).send().await;
+        }
+    }
+    let cover_key = row.try_get::<Option<String>, _>("cover_object_key").ok().flatten().unwrap_or_default();
+    if !cover_key.is_empty() {
+        if let Ok(url) = storage::presign(&s.config, "DELETE", &cover_key, 60) {
+            let _ = s.http.delete(url).send().await;
         }
     }
 

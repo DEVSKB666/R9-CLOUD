@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, Link2 } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Folder, FolderOpen, Link2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { BrandIcon, type Brand } from "@/components/brand-icon";
@@ -100,6 +100,106 @@ export function DriveCard({ editable }: { editable: boolean }) {
         </Link>
       </div>
       <p className="mt-3 text-[12px] text-subtle">OAuth client secret ตั้งจาก env บนเซิร์ฟเวอร์เท่านั้น เว็บนี้ไม่รับความลับนี้</p>
+    </ServiceCard>
+  );
+}
+
+/* ---------- Project Library storage folder ---------- */
+
+interface DriveFolder {
+  id: string;
+  name: string;
+}
+
+/** Pick the Google Drive folder that uploaded project ZIPs are stored in.
+ *  Browses folders starting at My Drive; the chosen id is saved server-side. */
+export function ProjectFolderCard({ editable }: { editable: boolean }) {
+  const [stack, setStack] = useState<DriveFolder[]>([{ id: "root", name: "ไดรฟ์ของฉัน" }]);
+  const here = stack[stack.length - 1] ?? { id: "root", name: "ไดรฟ์ของฉัน" };
+  const saved = useQuery({ queryKey: ["project-folder"], queryFn: () => api<{ folderId: string }>("v1/admin/settings/project-folder") });
+  const list = useQuery({
+    queryKey: ["project-folder", "list", here.id],
+    queryFn: () => api<{ folders: DriveFolder[] }>(`v1/admin/drive/folders?parent=${encodeURIComponent(here.id)}`),
+  });
+  const save = useAction((f: DriveFolder) => api("v1/admin/settings/project-folder", { method: "PUT", body: { folderId: f.id, folderName: f.name } }), {
+    success: "ตั้งโฟลเดอร์ปลายทางแล้ว",
+    invalidate: [["project-folder"]],
+  });
+  const savedId = saved.data?.folderId ?? "";
+
+  return (
+    <ServiceCard
+      brand="googledrive"
+      name="โฟลเดอร์เก็บโปรเจกต์ (Google Drive)"
+      purpose="ไฟล์ ZIP ของโปรเจกต์ที่อัปโหลดจะถูกเก็บในโฟลเดอร์นี้บน Google Drive"
+      connected={!!savedId}
+    >
+      {list.error ? (
+        <QueryError error={list.error} retry={() => void list.refetch()} />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-1 text-[13px] text-muted">
+            {stack.map((f, i) => (
+              <span key={f.id} className="inline-flex items-center gap-1">
+                {i > 0 ? <ChevronRight className="size-3.5 text-subtle" /> : null}
+                <button
+                  type="button"
+                  className="rounded px-1 hover:text-fg disabled:hover:text-muted"
+                  disabled={i === stack.length - 1}
+                  onClick={() => setStack((s) => s.slice(0, i + 1))}
+                >
+                  {f.name}
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <div className="mt-3 max-h-64 overflow-auto rounded-[var(--radius-panel)] border border-border">
+            {list.isPending ? (
+              <div className="grid gap-px">
+                <Skeleton className="h-11" />
+                <Skeleton className="h-11" />
+                <Skeleton className="h-11" />
+              </div>
+            ) : (list.data?.folders.length ?? 0) === 0 ? (
+              <p className="p-4 text-[13px] text-muted">ไม่มีโฟลเดอร์ย่อยที่นี่ — เลือกโฟลเดอร์ปัจจุบันด้วยปุ่มด้านล่าง หรือสร้างโฟลเดอร์ใน Google Drive ก่อน</p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {list.data?.folders.map((f) => {
+                  const isSaved = f.id === savedId;
+                  return (
+                    <li key={f.id} className="flex items-center gap-3 px-3 py-2">
+                      <Folder className="size-4 shrink-0 text-subtle" />
+                      <span className="min-w-0 flex-1 truncate text-sm">{f.name}</span>
+                      {isSaved ? <StatusBadge tone="success" label="ปลายทางปัจจุบัน" /> : null}
+                      <Button variant="ghost" onClick={() => setStack((s) => [...s, f])}>
+                        <FolderOpen /> เปิด
+                      </Button>
+                      {editable ? (
+                        <Button variant={isSaved ? "ghost" : "secondary"} loading={save.isPending} disabled={isSaved} onClick={() => save.mutate(f)}>
+                          {isSaved ? <Check /> : null} เลือก
+                        </Button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {here.id !== "root" && editable ? (
+            <div className="mt-3 flex justify-end">
+              <Button variant="secondary" loading={save.isPending} disabled={here.id === savedId} onClick={() => save.mutate(here)}>
+                {here.id === savedId ? <Check /> : null} เลือกโฟลเดอร์ “{here.name}” นี้
+              </Button>
+            </div>
+          ) : null}
+
+          <p className="mt-3 text-[12px] text-subtle">
+            {savedId ? <>ปลายทางปัจจุบัน: <Mono>{savedId}</Mono></> : "ยังไม่ได้เลือกโฟลเดอร์ — ต้องเลือกก่อนจึงจะอัปโหลดโปรเจกต์ได้"}
+          </p>
+        </>
+      )}
     </ServiceCard>
   );
 }

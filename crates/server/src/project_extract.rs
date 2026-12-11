@@ -23,8 +23,12 @@ use tokio::io::AsyncWriteExt;
 
 /// Tighter caps than the catalog's Drive importer: project ZIPs are uploaded by
 /// staff but still treated as untrusted input.
-const MAX_AUDIO_TOTAL: u64 = 1536 * 1024 * 1024; // 1.5 GiB of audio per project.
-const MAX_INVENTORY_EXPANDED: u64 = 4 * 1024 * 1024 * 1024; // declared-size ceiling for the scan.
+// Projects can be any upload size; these are decompression-safety ceilings, not
+// an upload limit — generous, but still bounded so a hostile or runaway archive
+// cannot exhaust the worker's disk. Per-entry ratio/zip-bomb guards live in the
+// archive scanner and stay in force.
+const MAX_AUDIO_TOTAL: u64 = 64 * 1024 * 1024 * 1024; // 64 GiB of extracted audio per project.
+const MAX_INVENTORY_EXPANDED: u64 = 128 * 1024 * 1024 * 1024; // declared-size ceiling for the scan.
 const MAX_PREVIEW_BYTES: usize = 96 * 1024 * 1024; // only upload reasonably sized samples for playback.
 
 pub fn start(s: AppState) {
@@ -316,6 +320,11 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
 }
 
 async fn download(s: &AppState, key: &str, dest: &Path) -> Result<()> {
+    // Project sources live in Google Drive (`drive:<fileId>`); legacy sources are
+    // R2 objects reached with a presigned GET.
+    if let Some(file_id) = crate::drive_storage::file_id(key) {
+        return crate::drive_storage::download_to(s, file_id, dest).await;
+    }
     let url = storage::presign(&s.config, "GET", key, 900).map_err(|e| anyhow::anyhow!("presign GET: {e:?}"))?;
     let mut resp = s.http.get(url).send().await?.error_for_status()?;
     let mut file = tokio::fs::File::create(dest).await?;
