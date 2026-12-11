@@ -48,6 +48,7 @@
     "allow-get-session",
     "allow-scan-plugins",
     "allow-open-project-in-fl",
+    "allow-prepare-project",
     "allow-preset-search",
     "allow-sync-presets",
     "allow-prepare-preset",
