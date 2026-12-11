@@ -1,7 +1,7 @@
 "use client";
 
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { LayoutGrid, List, Plus, Search, Star, UploadCloud } from "lucide-react";
+import { HardDrive, LayoutGrid, List, Plus, Search, Star, UploadCloud } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Empty, PageHeader, QueryError } from "@/components/page";
@@ -9,7 +9,9 @@ import { useUrlState } from "@/components/range";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/field";
+import { Dialog, DialogContent } from "@/components/ui/overlay";
 import { Panel, Skeleton } from "@/components/ui/panel";
+import { ProjectFolderCard } from "@/features/settings/connections";
 import type { Project } from "@/features/types";
 import { CoverArt, ProjectStatusBadge, ProjectUploadDialog } from "@/features/projects/shared";
 import { api } from "@/lib/api";
@@ -117,6 +119,7 @@ export default function ProjectsPage() {
   const me = useMe();
   const url = useUrlState();
   const [upload, setUpload] = useState(false);
+  const [storage, setStorage] = useState(false);
   const q = url.get("q");
   const category = url.get("category");
   const sort = url.get("sort") || "recent";
@@ -146,9 +149,14 @@ export default function ProjectsPage() {
         description="คลังโปรเจกต์ FL Studio บนคลาวด์ — อัปโหลด ZIP แล้วระบบจะแตกไฟล์ วิเคราะห์แซมเปิลและปลั๊กอินให้อัตโนมัติ"
         actions={
           write ? (
-            <Button variant="primary" onClick={() => setUpload(true)}>
-              <UploadCloud /> อัปโหลดโปรเจกต์
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" onClick={() => setStorage(true)}>
+                <HardDrive /> ตั้งค่าที่เก็บไฟล์
+              </Button>
+              <Button variant="primary" onClick={() => setUpload(true)}>
+                <UploadCloud /> อัปโหลดโปรเจกต์
+              </Button>
+            </div>
           ) : null
         }
       />
@@ -238,6 +246,11 @@ export default function ProjectsPage() {
       ) : null}
 
       <ProjectUploadDialog open={upload} onOpenChange={setUpload} onDone={() => void query.refetch()} />
+      <Dialog open={storage} onOpenChange={setStorage}>
+        <DialogContent title="ที่เก็บไฟล์โปรเจกต์" description="เลือกโฟลเดอร์ใน Google Drive ที่จะใช้เก็บไฟล์ ZIP ของโปรเจกต์ที่อัปโหลด" wide>
+          <ProjectFolderCard editable={write} />
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
