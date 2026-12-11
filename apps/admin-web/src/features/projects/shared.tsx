@@ -332,7 +332,9 @@ export function ProjectUploadDialog({ open, onOpenChange, onDone }: { open: bool
       setRatio(0);
       const created = await api<{ id: string; uploadUrl: string }>("v1/admin/projects", {
         method: "POST",
-        body: { title: title.trim(), category: category.trim(), bytes: file.size },
+        // Send our origin so Google enables CORS on the resumable session URI
+        // the browser uploads the chunks to directly.
+        body: { title: title.trim(), category: category.trim(), bytes: file.size, origin: window.location.origin },
       });
       projectId = created.id;
       const fileId = await uploadResumable(created.uploadUrl, file, setRatio, controller.signal);

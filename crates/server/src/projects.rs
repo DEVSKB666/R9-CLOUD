@@ -179,6 +179,19 @@ pub struct CreateProject {
     #[serde(default)]
     pub category: String,
     pub bytes: i64,
+    /// The browser origin uploading the chunks, so Google enables CORS on the
+    /// resumable session URI. Optional; ignored if it is not a plain http(s) origin.
+    #[serde(default)]
+    pub origin: String,
+}
+
+/// A conservative check that `value` is a bare `http(s)://host[:port]` origin,
+/// safe to pass through as an `Origin` request header.
+fn valid_origin(value: &str) -> bool {
+    (value.starts_with("http://") || value.starts_with("https://"))
+        && value.len() <= 255
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && value.matches('/').count() == 2
 }
 
 pub async fn create_project(
@@ -199,7 +212,8 @@ pub async fn create_project(
     // the OAuth token never leaves the server. There is no fixed size limit.
     let folder = project_folder(&s).await?;
     let project = new_id();
-    let session = drive_storage::begin_resumable(&s, &folder, &source_name(&p.title, &project), p.bytes)
+    let origin = Some(p.origin.as_str()).filter(|o| valid_origin(o));
+    let session = drive_storage::begin_resumable(&s, &folder, &source_name(&p.title, &project), p.bytes, origin)
         .await
         .map_err(|e| ApiError::bad(format!("เปิดการอัปโหลดไป Google Drive ไม่สำเร็จ: {e}")))?;
 
