@@ -135,6 +135,8 @@ fn asset_json(r: &AnyRow, s: &AppState) -> ApiResult<Value> {
         "soundTypes": serde_json::from_str::<Value>(&r.try_get::<String,_>("sound_types")?).unwrap_or(json!([])),
         "genres": serde_json::from_str::<Value>(&r.try_get::<String,_>("genres")?).unwrap_or(json!([])),
         "duration": r.try_get::<Option<f64>,_>("duration")?,
+        "bpm": r.try_get::<Option<f64>,_>("bpm").ok().flatten(),
+        "key": r.try_get::<Option<String>,_>("audio_key").ok().flatten(),
         "previewState": r.try_get::<String,_>("preview_state")?,
         "previewUrl": preview_key.as_deref().and_then(|k| presign_get(s, k)),
     });
@@ -427,7 +429,7 @@ pub async fn list_project_plugins(
         "SELECT pp.*, pi.object_key AS icon_object_key, pi.state AS icon_state \
          FROM project_plugins pp \
          LEFT JOIN plugin_icons pi ON pi.plugin_key=pp.plugin_key \
-         WHERE pp.project_id=$1 ORDER BY pp.display_name",
+         WHERE pp.project_id=$1 ORDER BY CASE pp.kind WHEN 'instrument' THEN 0 ELSE 1 END, LOWER(pp.display_name)",
     )
     .bind(&project)
     .fetch_all(&s.db)
@@ -688,7 +690,7 @@ pub async fn user_list_plugins(State(s): State<AppState>, Path(project): Path<St
         "SELECT pp.*, pi.object_key AS icon_object_key, pi.state AS icon_state \
          FROM project_plugins pp \
          LEFT JOIN plugin_icons pi ON pi.plugin_key=pp.plugin_key \
-         WHERE pp.project_id=$1 ORDER BY pp.display_name",
+         WHERE pp.project_id=$1 ORDER BY CASE pp.kind WHEN 'instrument' THEN 0 ELSE 1 END, LOWER(pp.display_name)",
     )
     .bind(&project)
     .fetch_all(&s.db)

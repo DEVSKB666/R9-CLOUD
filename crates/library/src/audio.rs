@@ -443,39 +443,8 @@ pub fn analyze(audio: &Audio) -> Analysis {
     for v in &mut chroma {
         *v /= chroma_total;
     }
-    let major = [
-        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
-    ];
-    let minor = [
-        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
-    ];
-    let mut keys = vec![];
-    for tonic in 0..12 {
-        for (mode, profile) in [("major", major), ("minor", minor)] {
-            let xmean = chroma.iter().sum::<f32>() / 12.;
-            let ymean = profile.iter().sum::<f32>() / 12.;
-            let dot: f32 = (0..12)
-                .map(|i| (chroma[(i + tonic) % 12] - xmean) * (profile[i] - ymean))
-                .sum();
-            let norm = (chroma.iter().map(|x| (x - xmean).powi(2)).sum::<f32>()
-                * profile.iter().map(|y| (y - ymean).powi(2)).sum::<f32>())
-            .sqrt();
-            let score = dot / norm.max(1e-9);
-            keys.push((score, tonic, mode));
-        }
-    }
-    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let names = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
-    let key = if rms > 0.002
-        && zcr < 0.28
-        && pitched_bins >= 3
-        && keys[0].0 > 0.65
-        && keys[0].0 - keys[1].0 > 0.08
-    {
-        Some(format!("{} {}", names[keys[0].1], keys[0].2))
+    let key = if rms > 0.002 && zcr < 0.28 {
+        key_from_chroma(&chroma)
     } else {
         None
     };
@@ -489,6 +458,36 @@ pub fn analyze(audio: &Audio) -> Analysis {
     features.extend(bands);
     features.extend(chroma);
     Analysis { bpm, key, features }
+}
+
+/// The musical key a pitch-class profile best fits (Krumhansl-Schmuckler), as
+/// "A minor" / "C# major", or `None` when the profile is too flat or too close
+/// between two keys to call. `chroma[0]` is C; any non-negative weights work.
+pub fn key_from_chroma(chroma: &[f32; 12]) -> Option<String> {
+    let total = chroma.iter().sum::<f32>();
+    if !(total > 0.0) {
+        return None;
+    }
+    let chroma: Vec<f32> = chroma.iter().map(|v| v / total).collect();
+    let major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+    let minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    let mut keys = vec![];
+    for tonic in 0..12 {
+        for (mode, profile) in [("major", major), ("minor", minor)] {
+            let xmean = chroma.iter().sum::<f32>() / 12.;
+            let ymean = profile.iter().sum::<f32>() / 12.;
+            let dot: f32 = (0..12).map(|i| (chroma[(i + tonic) % 12] - xmean) * (profile[i] - ymean)).sum();
+            let norm = (chroma.iter().map(|x| (x - xmean).powi(2)).sum::<f32>()
+                * profile.iter().map(|y| (y - ymean).powi(2)).sum::<f32>())
+            .sqrt();
+            keys.push((dot / norm.max(1e-9), tonic, mode));
+        }
+    }
+    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
+    (pitched_bins >= 3 && keys[0].0 > 0.65 && keys[0].0 - keys[1].0 > 0.08)
+        .then(|| format!("{} {}", names[keys[0].1], keys[0].2))
 }
 
 fn estimate_bpm(mono: &[f32], rate: u32) -> Option<f64> {

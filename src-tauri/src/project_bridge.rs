@@ -208,12 +208,7 @@ fn extract_and_find_flp(zip_path: &Path, dest: &Path) -> anyhow::Result<PathBuf>
 /// return the path of its `.flp` ready for [`open_project_in_fl`].
 #[tauri::command]
 pub async fn prepare_project(state: tauri::State<'_, crate::State>, project_id: String) -> Response<String> {
-    if project_id.is_empty()
-        || project_id.len() > 64
-        || !project_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
-        return Err("โปรเจกต์ไม่ถูกต้อง".into());
-    }
+    project_id_ok(&project_id)?;
     let dir = project_cache_root().join(&project_id);
     // Already extracted from an earlier open — reuse it.
     if let Some(flp) = find_flp(&dir) {
@@ -232,6 +227,82 @@ pub async fn prepare_project(state: tauri::State<'_, crate::State>, project_id: 
     let flp = crate::blocking(move || extract_and_find_flp(&source, &target)).await?;
     let _ = std::fs::remove_file(&zip_path);
     Ok(flp.to_string_lossy().into_owned())
+}
+
+fn project_id_ok(project_id: &str) -> Result<(), String> {
+    if project_id.is_empty() || project_id.len() > 64 || !project_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("โปรเจกต์ไม่ถูกต้อง".into());
+    }
+    Ok(())
+}
+
+/// Bytes under `dir`, not following links, bounded in depth.
+fn dir_size(dir: &Path, depth: usize) -> u64 {
+    if depth > 16 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => dir_size(&entry.path(), depth + 1),
+            Ok(meta) if meta.is_file() => meta.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectLocal {
+    /// FL Studio is installed on this computer.
+    pub fl_installed: bool,
+    /// The project is already downloaded and extracted (opens offline).
+    pub cached: bool,
+    pub cache_bytes: u64,
+}
+
+/// What this computer has for a project: FL Studio, and a local copy.
+#[tauri::command]
+pub async fn project_local_info(app: tauri::AppHandle, project_id: String) -> Response<ProjectLocal> {
+    project_id_ok(&project_id)?;
+    crate::blocking(move || {
+        let dir = project_cache_root().join(&project_id);
+        let cached = find_flp(&dir).is_some();
+        Ok(ProjectLocal {
+            fl_installed: crate::chords::fl_studio_path(&app).is_some(),
+            cached,
+            cache_bytes: if cached { dir_size(&dir, 0) } else { 0 },
+        })
+    })
+    .await
+}
+
+/// Save a project's ZIP where the user picks. Returns the saved path, or
+/// `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn export_project_zip(
+    state: tauri::State<'_, crate::State>,
+    project_id: String,
+    file_name: String,
+) -> Response<Option<String>> {
+    project_id_ok(&project_id)?;
+    let safe: String = file_name
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { ' ' } else { c })
+        .collect();
+    let safe = safe.trim();
+    let name = if safe.is_empty() { format!("{project_id}.zip") } else { format!("{safe}.zip") };
+    let Some(target) = rfd::AsyncFileDialog::new().set_title("Download project ZIP").set_file_name(&name).save_file().await else {
+        return Ok(None);
+    };
+    let destination = target.path().to_path_buf();
+    // Same ceiling as opening a project.
+    const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    crate::remote::download_to_file(&state, &format!("/v1/projects/{project_id}/archive"), &destination, MAX_BYTES)
+        .await
+        .map_err(crate::err)?;
+    Ok(Some(destination.to_string_lossy().into_owned()))
 }
 
 #[cfg(test)]

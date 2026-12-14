@@ -4,6 +4,8 @@ fn main() {
             "scan_plugins",
             "open_project_in_fl",
             "prepare_project",
+            "project_local_info",
+            "export_project_zip",
             "preset_search",
             "sync_presets",
             "prepare_preset",

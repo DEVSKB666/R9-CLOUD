@@ -186,10 +186,10 @@ pub(crate) async fn attach_verified(
     publish_missing(s, pack, &approved).await
 }
 /// Until when the image search rests after Serper refused the key (ms).
-static KEY_REFUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+pub(crate) static KEY_REFUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Serper refuses a wrong key, or one out of credits, with 401/403 (429 when rate limited).
-fn refused(error: &anyhow::Error) -> Option<u16> {
+pub(crate) fn refused(error: &anyhow::Error) -> Option<u16> {
     let status = error.downcast_ref::<reqwest::Error>()?.status()?.as_u16();
     matches!(status, 401 | 403 | 429).then_some(status)
 }
@@ -376,14 +376,14 @@ pub struct Control {
 
 /// One image search result the owner can pick from.
 #[derive(Debug, PartialEq)]
-struct Candidate {
-    image: String,
-    title: String,
-    source: String,
+pub(crate) struct Candidate {
+    pub(crate) image: String,
+    pub(crate) title: String,
+    pub(crate) source: String,
 }
 
 /// HTTPS image results from a Serper response, unfiltered: the owner chooses.
-fn parse_candidates(data: &Value) -> Vec<Candidate> {
+pub(crate) fn parse_candidates(data: &Value) -> Vec<Candidate> {
     data["images"]
         .as_array()
         .map(Vec::as_slice)
@@ -402,7 +402,7 @@ fn parse_candidates(data: &Value) -> Vec<Candidate> {
         .collect()
 }
 
-fn serper_url() -> String {
+pub(crate) fn serper_url() -> String {
     std::env::var("SERPER_IMAGES_URL").unwrap_or_else(|_| "https://google.serper.dev/images".into())
 }
 
@@ -419,7 +419,7 @@ fn search_query(title: &str, custom: Option<&str>) -> Result<String, ApiError> {
 
 /// Download an image from a public URL, following up to 4 redirects; every hop
 /// is re-checked against private networks (and DNS-pinned in `public_get`).
-async fn fetch_image(url: &str) -> Result<Vec<u8>> {
+pub(crate) async fn fetch_image(url: &str) -> Result<Vec<u8>> {
     let mut url = crate::sampledrive::safe_url(url)?;
     for _ in 0..5 {
         let response = crate::sampledrive::public_get(&url, Arc::new(reqwest::cookie::Jar::default())).await?;

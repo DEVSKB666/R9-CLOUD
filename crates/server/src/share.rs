@@ -45,7 +45,7 @@ pub async fn shared_project(State(s): State<AppState>, Path(token): Path<String>
 }
 
 async fn build(s: &AppState, project: &str) -> ApiResult<Value> {
-    let row = sqlx::query("SELECT title,category,bpm,audio_key,cover_object_key,daw_version,bytes,sample_count,plugin_count FROM projects WHERE id=$1 AND status='ready'")
+    let row = sqlx::query("SELECT title,category,bpm,audio_key,cover_object_key,daw_version,byte_size AS bytes,sample_count,plugin_count FROM projects WHERE id=$1 AND status='ready'")
         .bind(project)
         .fetch_optional(&s.db)
         .await?
@@ -80,7 +80,7 @@ async fn build(s: &AppState, project: &str) -> ApiResult<Value> {
     let plugin_rows = sqlx::query(
         "SELECT pp.display_name,pp.kind,pi.object_key AS icon_object_key \
          FROM project_plugins pp LEFT JOIN plugin_icons pi ON pi.plugin_key=pp.plugin_key \
-         WHERE pp.project_id=$1 ORDER BY pp.display_name",
+         WHERE pp.project_id=$1 ORDER BY CASE pp.kind WHEN 'instrument' THEN 0 ELSE 1 END, LOWER(pp.display_name)",
     )
     .bind(project)
     .fetch_all(&s.db)
@@ -192,7 +192,7 @@ function render(p){
     (p.bpm?'<span class="tag">'+Math.round(p.bpm)+' BPM</span>':'')+(p.key?'<span class="tag">'+esc(p.key)+'</span>':'')+
     '</div><h1>'+esc(p.title)+'</h1><div class="meta">'+esc(meta)+'</div></div></div>';
   const samples=(p.samples||[]).map(s=>'<div class="srow"><button class="play" onclick=\'toggle(this,'+JSON.stringify(s.previewUrl||"")+')\'>►</button><div class="wave">'+bars(s.waveform)+'</div><div style="min-width:0;flex:1"><div class="trunc">'+esc(s.filename)+'</div><div class="muted">'+esc(s.instrument||"")+'</div></div><div class="muted">'+fmtDur(s.duration)+'</div></div>').join("")||'<div class="srow muted">ไม่มีแซมเปิล</div>';
-  const plugins=(p.plugins||[]).map(pl=>'<div class="pcard">'+(pl.iconUrl?'<img class="picon" src="'+esc(pl.iconUrl)+'">':'<div class="picon ph">'+esc(initials(pl.displayName))+'</div>')+'<div style="min-width:0"><div class="trunc">'+esc(pl.displayName)+'</div><div class="muted">'+esc(pl.kind||"ปลั๊กอิน")+'</div></div></div>').join("")||'<div class="muted">ไม่พบปลั๊กอิน</div>';
+  const plugins=(p.plugins||[]).map(pl=>'<div class="pcard">'+(pl.iconUrl?'<img class="picon" src="'+esc(pl.iconUrl)+'">':'<div class="picon ph">'+esc(initials(pl.displayName))+'</div>')+'<div style="min-width:0"><div class="trunc">'+esc(pl.displayName)+'</div><div class="muted">'+esc(({instrument:"เครื่องดนตรี",effect:"เอฟเฟกต์"})[pl.kind]||"ปลั๊กอิน")+'</div></div></div>').join("")||'<div class="muted">ไม่พบปลั๊กอิน</div>';
   document.getElementById("app").className="";
   document.getElementById("app").innerHTML=hero+
     '<div class="tabs"><button class="on" data-t="s">แซมเปิล</button><button data-t="p">ปลั๊กอิน</button></div>'+
