@@ -3,13 +3,11 @@
 //! Processes `project-extract` jobs: downloads a project's uploaded ZIP from
 //! object storage, inventories it with the hardened `archive` scanner, extracts
 //! its audio members, and for each sample derives a V4 waveform (shared cache)
-//! and uploads a playable copy. Presets are classified into the plugins the
-//! project depends on. Everything untrusted goes through the existing zip-slip /
-//! symlink / zip-bomb / ratio / entry-count protections in `crates/library`.
-//!
-//! Out of Phase 1 scope (left for Phase 2): parsing `.flp` for referenced
-//! samples / BPM / key, and extracting an embedded cover image — the UI shows a
-//! generated placeholder until then.
+//! and uploads a playable copy with its own tempo and key. The `.flp` gives the
+//! project's tempo, FL version, the plugins it loads (instruments and mixer
+//! effects, VSTs named from their state) and a key estimated from its notes.
+//! Everything untrusted goes through the existing zip-slip / symlink / zip-bomb
+//! / ratio / entry-count protections in `crates/library`.
 
 use crate::{routes::now, storage, AppState};
 use anyhow::{ensure, Context, Result};
@@ -40,6 +38,8 @@ pub fn start(s: AppState) {
 }
 
 pub async fn run(s: AppState) -> Result<()> {
+    // Plugin pictures for the dependencies this worker records.
+    crate::plugin_icons::start(s.clone());
     loop {
         match work_one(&s).await {
             Ok(true) => continue,
@@ -154,18 +154,25 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
     let image_paths = r9_cloud_library::archive::extract_members(&zip_path, &aux_dir, 48 * 1024 * 1024, 16, is_image_path)
         .unwrap_or_default();
 
-    // Read tempo and plugin dependencies out of the first readable .flp.
-    let mut flp_bpm: Option<f64> = None;
-    let mut flp_plugins: Vec<String> = Vec::new();
-    for path in &flp_paths {
+    // Read tempo, key, FL version and plugins out of the project file. A ZIP can
+    // carry autosaves next to the project, so the largest .flp is taken as the
+    // project, preferring one that parsed cleanly.
+    let mut flp_candidates: Vec<(u64, &std::path::PathBuf)> =
+        flp_paths.iter().map(|p| (std::fs::metadata(p).map(|m| m.len()).unwrap_or(0), p)).collect();
+    flp_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut flp: Option<r9_cloud_library::flp::FlpInfo> = None;
+    for (_, path) in flp_candidates {
         let Ok(bytes) = std::fs::read(path) else { continue };
-        if let Ok(info) = r9_cloud_library::flp::analyze(&bytes) {
-            if flp_bpm.is_none() {
-                flp_bpm = info.bpm;
-            }
-            flp_plugins.extend(info.plugins);
+        let Ok(info) = r9_cloud_library::flp::analyze(&bytes) else { continue };
+        let better = flp.as_ref().is_none_or(|have| !have.reliable && info.reliable);
+        if better {
+            flp = Some(info);
+        }
+        if flp.as_ref().is_some_and(|i| i.reliable) {
+            break;
         }
     }
+    let flp = flp.unwrap_or_default();
 
     // Reprocessing: clear prior derived rows for this project first (idempotent).
     sqlx::query("DELETE FROM project_sample_waveforms WHERE project_asset_id IN (SELECT id FROM project_assets WHERE project_id=$1)")
@@ -175,8 +182,9 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
 
     let mut sample_count = 0_i64;
     let mut asset_count = 0_i64;
-    // key -> (display, kind, source)
-    let mut plugins: std::collections::BTreeMap<String, (String, String, String)> = std::collections::BTreeMap::new();
+    // key -> (display, kind, source, uses). kind: instrument | effect;
+    // source: vst | native (read from the .flp) | preset (from preset files).
+    let mut plugins: std::collections::BTreeMap<String, (String, String, String, i64)> = std::collections::BTreeMap::new();
 
     // 4. Samples: upload a playable copy + derive a waveform + classify.
     for path in &audio_paths {
@@ -216,13 +224,30 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         let genres = json!(sound.genres).to_string();
         let instrument = sound.instrument.unwrap_or_default();
 
+        // Tempo and key of the sample itself (loops have both; one-shots
+        // usually neither). Best effort, off the async runtime.
+        let (sample_bpm, sample_key) = {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || {
+                r9_cloud_library::audio::decode(&path)
+                    .map(|audio| {
+                        let analysis = r9_cloud_library::audio::analyze(&audio);
+                        (analysis.bpm, analysis.key)
+                    })
+                    .unwrap_or((None, None))
+            })
+            .await
+            .unwrap_or((None, None))
+        };
+
         sqlx::query(
-            "INSERT INTO project_assets(id,project_id,kind,entry_path,filename,folder_path,byte_size,content_sha256,instrument,sound_types,genres,duration,preview_object_key,preview_state,created_at) \
-             VALUES($1,$2,'sample',$3,$4,$5,$6,$7,$8,$9,$10,CAST($11 AS DOUBLE PRECISION),$12,$13,$14)",
+            "INSERT INTO project_assets(id,project_id,kind,entry_path,filename,folder_path,byte_size,content_sha256,instrument,sound_types,genres,duration,preview_object_key,preview_state,created_at,bpm,audio_key) \
+             VALUES($1,$2,'sample',$3,$4,$5,$6,$7,$8,$9,$10,CAST($11 AS DOUBLE PRECISION),$12,$13,$14,CAST($15 AS DOUBLE PRECISION),$16)",
         )
         .bind(&asset_id).bind(project).bind(&entry_path).bind(&filename).bind(&folder)
         .bind(byte_size).bind(&sha).bind(&instrument).bind(&sound_types).bind(&genres)
         .bind(crate::storage::optional_real(duration)).bind(&stored_key).bind(preview_state).bind(now())
+        .bind(crate::storage::optional_real(sample_bpm)).bind(sample_key)
         .execute(&s.db).await?;
 
         if has_waveform {
@@ -247,7 +272,7 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         let kind = match ext.as_str() {
             "flp" => "flp",
             "mid" | "midi" => "midi",
-            _ if plugin.is_some() => "preset",
+            _ if is_preset(&ext) => "preset",
             "jpg" | "jpeg" | "png" | "webp" | "gif" => "image",
             _ => "other",
         };
@@ -262,30 +287,33 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
         .execute(&s.db).await?;
         asset_count += 1;
 
-        if let Some((key, display, pkind)) = plugin {
-            plugins.insert(key.to_string(), (display.to_string(), pkind.to_string(), "preset".to_string()));
+        if let Some((key, display)) = plugin {
+            // Presets for a synth imply the synth; uses = preset files for it.
+            let entry = plugins
+                .entry(key.to_string())
+                .or_insert_with(|| (display.to_string(), "instrument".to_string(), "preset".to_string(), 0));
+            entry.3 += 1;
         }
     }
 
-    // 5b. Plugins named by the project file itself (native plugins / VST hosts).
-    for name in &flp_plugins {
-        let key = plugin_slug(name);
+    // 5b. Plugins the project file loads (VST/AU and FL's own). These are what
+    // the project needs; they win over the preset-derived guess for the same key.
+    for p in &flp.plugins {
+        let key = plugin_slug(&p.name);
         if key.is_empty() {
             continue;
         }
-        plugins.entry(key).or_insert_with(|| (name.clone(), "plugin".to_string(), "flp".to_string()));
+        let source = if p.native { "native" } else { "vst" };
+        plugins.insert(key, (p.name.clone(), p.kind.as_str().to_string(), source.to_string(), i64::from(p.instances)));
     }
 
     // 6. Persist plugin dependencies + queue their icons for resolution.
-    for (key, (display, pkind, source)) in &plugins {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_assets WHERE project_id=$1 AND plugin_key=$2")
-            .bind(project).bind(key).fetch_one(&s.db).await?;
-        let shown = count.max(i64::from(source == "flp"));
+    for (key, (display, pkind, source, shown)) in &plugins {
         sqlx::query(
             "INSERT INTO project_plugins(project_id,plugin_key,display_name,kind,source,asset_count) \
              VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,plugin_key) DO UPDATE SET display_name=excluded.display_name,kind=excluded.kind,source=excluded.source,asset_count=excluded.asset_count",
         )
-        .bind(project).bind(key).bind(display).bind(pkind).bind(source).bind(shown)
+        .bind(project).bind(key).bind(display).bind(pkind).bind(source).bind(*shown)
         .execute(&s.db).await?;
         sqlx::query(
             "INSERT INTO plugin_icons(plugin_key,display_name,state,created_at,updated_at) \
@@ -309,11 +337,13 @@ async fn extract_inner(s: &AppState, project: &str, source_key: &str, work: &Pat
     }
 
     // 7. Mark ready + publish counts; emit a realtime admin event.
-    sqlx::query("UPDATE projects SET status='ready',error='',daw='fl-studio',bpm=CAST($2 AS DOUBLE PRECISION),cover_object_key=$3,asset_count=$4,sample_count=$5,plugin_count=$6,updated_at=$7 WHERE id=$1")
+    sqlx::query("UPDATE projects SET status='ready',error='',daw='fl-studio',bpm=CAST($2 AS DOUBLE PRECISION),cover_object_key=$3,asset_count=$4,sample_count=$5,plugin_count=$6,updated_at=$7,audio_key=$8,daw_version=$9 WHERE id=$1")
         .bind(project)
-        .bind(crate::storage::optional_real(flp_bpm))
+        .bind(crate::storage::optional_real(flp.bpm))
         .bind(&cover_key)
         .bind(asset_count).bind(sample_count).bind(plugins.len() as i64).bind(now())
+        .bind(flp.key.as_deref())
+        .bind(flp.fl_version.as_str())
         .execute(&s.db).await?;
     let _ = crate::admin::audit_now(s, "system", "project.ready", project, json!({"status": "ready", "assetCount": asset_count, "sampleCount": sample_count, "pluginCount": plugins.len()}), "Project processing complete").await;
     Ok(())
@@ -409,17 +439,21 @@ fn content_type(ext: &str) -> &'static str {
 
 /// Map a preset/instrument file extension to the plugin it belongs to.
 /// `(plugin_key, display_name, kind)`.
-fn plugin_of(ext: &str) -> Option<(&'static str, &'static str, &'static str)> {
+/// A preset or patch file (recorded as a "preset" asset).
+fn is_preset(ext: &str) -> bool {
+    matches!(ext, "fst" | "serumpreset" | "vital" | "nmsv" | "nmsvx" | "fxp" | "fxb" | "vstpreset" | "sf2" | "sfz" | "h2p")
+}
+
+/// The synth a preset file belongs to, when its format names one. Generic
+/// formats (FL .fst, VST .fxp/.vstpreset, SoundFonts) say nothing about which
+/// plugin the project needs, so they imply none.
+fn plugin_of(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
-        "flp" => ("fl-studio", "FL Studio", "daw"),
-        "fst" => ("fl-studio", "FL Studio", "preset"),
-        "serumpreset" => ("serum", "Serum", "synth"),
-        "vital" => ("vital", "Vital", "synth"),
-        "nmsv" => ("massive", "Massive", "synth"),
-        "nmsvx" => ("massive-x", "Massive X", "synth"),
-        "fxp" | "fxb" | "vstpreset" => ("vst-preset", "VST Preset", "preset"),
-        "sf2" | "sfz" => ("soundfont", "SoundFont", "sampler"),
-        "h2p" => ("serum", "u-he", "synth"),
+        "serumpreset" => ("serum", "Serum"),
+        "vital" => ("vital", "Vital"),
+        "nmsv" => ("massive", "Massive"),
+        "nmsvx" => ("massive-x", "Massive X"),
+        "h2p" => ("u-he", "u-he"),
         _ => return None,
     })
 }

@@ -49,6 +49,8 @@
     "allow-scan-plugins",
     "allow-open-project-in-fl",
     "allow-prepare-project",
+    "allow-project-local-info",
+    "allow-export-project-zip",
     "allow-preset-search",
     "allow-sync-presets",
     "allow-prepare-preset",

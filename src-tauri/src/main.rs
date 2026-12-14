@@ -787,6 +787,8 @@ fn main() {
             project_bridge::scan_plugins,
             project_bridge::open_project_in_fl,
             project_bridge::prepare_project,
+            project_bridge::project_local_info,
+            project_bridge::export_project_zip,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,

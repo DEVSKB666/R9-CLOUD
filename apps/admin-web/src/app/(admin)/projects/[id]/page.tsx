@@ -157,9 +157,14 @@ export default function ProjectDetailPage() {
                   >
                     <Download /> ดาวน์โหลด ZIP
                   </Button>
-                  {write && project.status === "failed" ? (
-                    <Button variant="secondary" loading={retry.isPending} onClick={() => retry.mutate(undefined)}>
-                      <RefreshCw /> ประมวลผลใหม่
+                  {write && (project.status === "failed" || project.status === "ready") ? (
+                    <Button
+                      variant="secondary"
+                      loading={retry.isPending}
+                      onClick={() => retry.mutate(undefined)}
+                      title="อ่านไฟล์โปรเจกต์ใหม่: BPM, คีย์, ปลั๊กอิน และแซมเปิล"
+                    >
+                      <RefreshCw /> {project.status === "failed" ? "ประมวลผลใหม่" : "วิเคราะห์ใหม่"}
                     </Button>
                   ) : null}
                   {write && project.status === "ready" ? (
@@ -221,7 +226,7 @@ export default function ProjectDetailPage() {
             {project ? (
               <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-3 [&>*]:border-border">
                 <Field label="DAW">FL Studio {project.dawVersion || ""}</Field>
-                <Field label="BPM">{project.bpm ?? "—"}</Field>
+                <Field label="BPM">{project.bpm ? Math.round(project.bpm * 100) / 100 : "—"}</Field>
                 <Field label="Key">{project.key ?? "—"}</Field>
                 <Field label="แซมเปิล">{formatNumber(project.sampleCount)}</Field>
                 <Field label="ปลั๊กอิน">{formatNumber(project.pluginCount)}</Field>
@@ -234,8 +239,8 @@ export default function ProjectDetailPage() {
               <Skeleton className="h-40" />
             )}
           </Panel>
-          {project && project.status !== "ready" ? (
-            <p className="mt-3 text-[13px] text-muted">BPM และ Key จะอ่านจากไฟล์ .flp ใน Phase 2</p>
+          {project && project.status === "ready" && !project.key ? (
+            <p className="mt-3 text-[13px] text-muted">BPM อ่านจากไฟล์ .flp · Key คำนวณจากโน้ตใน pattern — ถ้ายังว่าง กด “วิเคราะห์ใหม่” หรือโปรเจกต์มีโน้ตไม่พอให้ระบุคีย์</p>
           ) : null}
         </TabsContent>
 
@@ -276,6 +281,8 @@ export default function ProjectDetailPage() {
                           ))}
                         </div>
                       </div>
+                      <span className="num hidden w-14 text-right text-[12px] text-muted lg:block" title="BPM">{a.bpm ? `${Math.round(a.bpm)} BPM` : "—"}</span>
+                      <span className="num hidden w-16 text-right text-[12px] text-muted lg:block" title="Key">{a.key ?? "—"}</span>
                       <span className="num hidden text-[12px] text-muted sm:block">{a.duration ? formatDuration(a.duration * 1000) : "—"}</span>
                       <span className="num hidden text-[12px] text-muted md:block">{formatBytes(a.bytes)}</span>
                       {a.previewUrl ? (
@@ -304,13 +311,26 @@ export default function ProjectDetailPage() {
             <Skeleton className="h-40" />
           ) : plugins.length === 0 ? (
             <Panel>
-              <Empty title="ไม่พบปลั๊กอินที่อ้างอิง">โปรเจกต์นี้ไม่มีไฟล์พรีเซ็ตที่ระบุปลั๊กอินได้</Empty>
+              <Empty title="ไม่พบปลั๊กอิน">ไม่พบปลั๊กอินในไฟล์ .flp — ลองกด “วิเคราะห์ใหม่”</Empty>
             </Panel>
           ) : (
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
-              {plugins.map((p) => (
-                <PluginCard key={p.pluginKey} plugin={p} canUpload={write} onUploaded={() => void pluginsQ.refetch()} />
-              ))}
+            <div className="space-y-6">
+              {(["instrument", "effect"] as const).map((kind) => {
+                const group = plugins.filter((p) => (kind === "instrument" ? p.kind === "instrument" : p.kind !== "instrument"));
+                if (group.length === 0) return null;
+                return (
+                  <section key={kind}>
+                    <h3 className="mb-3 text-[13px] font-semibold text-muted">
+                      {kind === "instrument" ? "เครื่องดนตรี" : "เอฟเฟกต์"} <span className="num">({group.length})</span>
+                    </h3>
+                    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                      {group.map((p) => (
+                        <PluginCard key={p.pluginKey} plugin={p} canUpload={write} onUploaded={() => void pluginsQ.refetch()} />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
             </div>
           )}
         </TabsContent>

@@ -302,6 +302,9 @@ export interface ProjectAsset {
   soundTypes: string[];
   genres: string[];
   duration: number | null;
+  /** The sample's own tempo and key, when it has them (loops do, one-shots rarely). */
+  bpm?: number | null;
+  key?: string | null;
   previewState: string;
   previewUrl: string | null;
   /** Base64 of the legacy min/max envelope: one (i8 low, i8 high) pair per bin. */

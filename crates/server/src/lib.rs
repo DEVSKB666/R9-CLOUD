@@ -174,6 +174,13 @@ const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
     ("users", "avatar_url", "TEXT"),
 ];
 
+/// Columns added to Project Library tables after migration 024 created them.
+const PROJECT_COLUMNS: &[(&str, &str, &str)] = &[
+    // A project sample's own tempo and key.
+    ("project_assets", "bpm", "DOUBLE PRECISION"),
+    ("project_assets", "audio_key", "TEXT"),
+];
+
 #[derive(Clone)]
 pub struct AppState {
     pub sources: Arc<sources::Sources>,
@@ -212,6 +219,8 @@ impl AppState {
             // Project Library tables; without migration 024 the projects pages and worker would fail.
             sqlx::query("SELECT p.id,a.id,w.content_key,pp.plugin_key,pi.plugin_key FROM projects p,project_assets a,project_sample_waveforms w,project_plugins pp,plugin_icons pi LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 024) is missing: {e}"))?;
+            sqlx::query("SELECT bpm,audio_key FROM project_assets LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (project_assets.bpm/audio_key) is missing — apply deploy/admin-postgres.sql: {e}"))?;
             sqlx::query("SELECT token,project_id,revoked FROM project_shares LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 025) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
@@ -318,7 +327,7 @@ impl AppState {
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
-        for (table, column, definition) in ADMIN_AUTH_COLUMNS {
+        for (table, column, definition) in ADMIN_AUTH_COLUMNS.iter().chain(PROJECT_COLUMNS) {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM {table} LIMIT 0")).execute(&db).await)? {
                 sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
@@ -486,6 +495,10 @@ pub fn admin_postgres_sql() -> String {
     sql.push_str(include_str!("../migrations/024_project_library.sql"));
     sql.push('\n');
     sql.push_str(include_str!("../migrations/025_project_shares.sql"));
+    sql.push_str("\n-- Project Library columns added after migration 024.\n");
+    for (table, column, definition) in PROJECT_COLUMNS {
+        sql.push_str(&format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition};\n"));
+    }
     sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
     sql.push_str(&admin_events::audit_trigger_postgres());
     sql.push_str("\n\n-- The audit log is append-only.\n");

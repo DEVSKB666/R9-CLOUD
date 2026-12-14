@@ -1509,5 +1509,22 @@
   "No plugins detected.": "ไม่พบปลั๊กอิน",
   "Installed": "ติดตั้งแล้ว",
   "Not installed": "ยังไม่ได้ติดตั้ง",
-  "Missing": "ยังไม่มี"
+  "Missing": "ยังไม่มี",
+  "Key unknown": "ไม่ทราบคีย์",
+  "Download ZIP": "ดาวน์โหลด ZIP",
+  "A downloaded project opens without downloading again.": "โปรเจกต์ที่ดาวน์โหลดแล้วเปิดได้ทันทีโดยไม่ต้องโหลดใหม่",
+  "Offline copy": "สำเนาในเครื่อง",
+  "Available": "พร้อมใช้",
+  "Not downloaded yet": "ยังไม่ได้ดาวน์โหลด",
+  "Compatibility": "ความพร้อมในเครื่องนี้",
+  "FL Studio built-in plugins": "ปลั๊กอินในตัว FL Studio",
+  "Included": "มีให้แล้ว",
+  "Plugin dependencies": "ปลั๊กอินที่ใช้",
+  "Effects": "เอฟเฟกต์",
+  "Built into FL": "มากับ FL Studio",
+  "Needs FL Studio": "ต้องมี FL Studio",
+  "Project samples": "แซมเปิลในโปรเจกต์",
+  "Sample name": "ชื่อแซมเปิล",
+  "Player": "เครื่องเล่น",
+  "Project ZIP saved": "บันทึกไฟล์ ZIP ของโปรเจกต์แล้ว"
 }

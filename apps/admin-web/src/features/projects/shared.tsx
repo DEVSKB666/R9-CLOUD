@@ -87,14 +87,17 @@ function iconContentType(file: File): string {
   return "";
 }
 
-/** A plugin dependency with its logo. Staff can upload a real logo; by default
- *  the generated initials badge stands in. */
+const PLUGIN_KIND: Record<string, string> = { instrument: "เครื่องดนตรี", effect: "เอฟเฟกต์" };
+const PLUGIN_SOURCE: Record<string, string> = { vst: "VST/AU", native: "มากับ FL Studio", preset: "จากไฟล์พรีเซ็ต" };
+
+/** A plugin dependency with its picture: found automatically from the web, or
+ *  uploaded by staff (which always wins). Without one, an initials badge. */
 export function PluginCard({
   plugin,
   canUpload,
   onUploaded,
 }: {
-  plugin: { pluginKey: string; displayName: string; kind: string; assetCount: number; iconUrl: string | null };
+  plugin: { pluginKey: string; displayName: string; kind: string; source?: string; assetCount: number; iconUrl: string | null };
   canUpload: boolean;
   onUploaded: () => void;
 }) {
@@ -124,26 +127,37 @@ export function PluginCard({
   }
 
   return (
-    <div className="group relative flex items-center gap-3 rounded-[var(--radius-panel)] border border-border bg-surface p-3">
-      <PluginIcon name={plugin.displayName} url={plugin.iconUrl} className="size-12 shrink-0" />
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium text-fg">{plugin.displayName}</p>
-        <p className="text-[12px] text-muted">{plugin.kind || "ปลั๊กอิน"}</p>
-        <p className="num text-[12px] text-subtle">{plugin.assetCount} ไฟล์</p>
+    <div className="overflow-hidden rounded-[var(--radius-panel)] border border-border bg-surface">
+      <div className="group relative aspect-[16/10] bg-bg">
+        <PluginIcon name={plugin.displayName} url={plugin.iconUrl} className="size-full rounded-none text-[22px]" />
+        {plugin.assetCount > 1 ? (
+          <span className="num absolute right-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white">×{plugin.assetCount}</span>
+        ) : null}
+        {canUpload ? (
+          <>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              disabled={busy}
+              className="absolute inset-0 grid place-items-center bg-bg/70 text-[12px] font-medium text-fg opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-100"
+            >
+              {busy ? <Loader2 className="size-4 animate-spin" /> : "เปลี่ยนรูป"}
+            </button>
+            <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+          </>
+        ) : null}
       </div>
-      {canUpload ? (
-        <>
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            disabled={busy}
-            className="absolute inset-0 grid place-items-center rounded-[var(--radius-panel)] bg-bg/70 text-[12px] font-medium text-fg opacity-0 transition-opacity group-hover:opacity-100 disabled:opacity-100"
-          >
-            {busy ? <Loader2 className="size-4 animate-spin" /> : "เปลี่ยนรูป"}
-          </button>
-          <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-        </>
-      ) : null}
+      <div className="min-w-0 p-3">
+        <p className="truncate text-sm font-semibold text-fg" title={plugin.displayName}>
+          {plugin.displayName}
+        </p>
+        <p className="truncate text-[12px] text-muted">
+          {[PLUGIN_KIND[plugin.kind] ?? "ปลั๊กอิน", plugin.source ? PLUGIN_SOURCE[plugin.source] : null].filter(Boolean).join(" · ")}
+        </p>
+        <p className="num text-[12px] text-subtle">
+          {plugin.source === "preset" ? `${plugin.assetCount} ไฟล์พรีเซ็ต` : `ใช้ ${plugin.assetCount} ครั้งในโปรเจกต์`}
+        </p>
+      </div>
     </div>
   );
 }

@@ -351,6 +351,10 @@ CREATE TABLE IF NOT EXISTS project_shares(
 );
 CREATE INDEX IF NOT EXISTS project_shares_project ON project_shares(project_id);
 
+-- Project Library columns added after migration 024.
+ALTER TABLE project_assets ADD COLUMN IF NOT EXISTS bpm DOUBLE PRECISION;
+ALTER TABLE project_assets ADD COLUMN IF NOT EXISTS audio_key TEXT;
+
 -- Every audit row becomes an ordered, permissioned admin event.
 CREATE OR REPLACE FUNCTION admin_events_from_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE n BIGINT;
