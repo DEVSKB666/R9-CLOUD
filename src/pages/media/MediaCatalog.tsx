@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BlurText, CountUp, GlareHover } from "../../components/reactbits";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronLeft, ChevronRight, Download, FileMusic, FolderOpen, GripVertical, ListMusic, Music2, Pin, SlidersHorizontal, X } from "lucide-react";
+import { AudioWaveform, Check, ChevronLeft, ChevronRight, Download, FileMusic, FolderOpen, GripVertical, ListMusic, Music2, Piano, Pin, SlidersHorizontal, X } from "lucide-react";
 import { bytes, errorMessage, remote } from "../../lib/api";
 import { readCached } from "../../lib/remoteCache";
 import { useDelivery } from "../../hooks/useDelivery";
@@ -107,9 +107,9 @@ function MidiIllustration() {
 export function PackMediaTabs({w}: {w:Workspace}) {
   if(!w.pack)return null;
   return <nav className="media-pack-tabs" aria-label={t("Pack contents")}>
-    {([["library","Samples"],["midi","MIDI"],["presets","Presets"]] as const).map(([page,label])=>
+    {([["library","Samples",AudioWaveform],["midi","MIDI",Piano],["presets","Presets",SlidersHorizontal]] as const).map(([page,label,Icon])=>
       <button type="button" key={page} aria-current={w.page===page?"page":undefined}
-        onClick={()=>w.setPackView(page)}>{t(label)}</button>)}
+        onClick={()=>w.setPackView(page)}><Icon size={15} aria-hidden="true" />{t(label)}</button>)}
   </nav>;
 }
 

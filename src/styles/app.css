@@ -683,6 +683,9 @@ a {
   scrollbar-width: thin;
 }
 .pack-folder-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   flex: 0 0 auto;
   min-height: 32px;
   padding: 5px 12px;
@@ -691,12 +694,39 @@ a {
   color: var(--muted);
   background: var(--field);
   font-size: calc(12px * var(--font-scale));
+  transition: color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);
 }
 .pack-folder-tabs button.active,
 .pack-folder-tabs button[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
   background: var(--selected);
+}
+/* Colour-coded leaf folders: a dot in the folder's own accent, and when active
+   the whole chip takes that colour so folders stay distinct at a glance. */
+.folder-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--folder-accent, var(--muted));
+  opacity: .72;
+  transition: opacity .16s var(--ease), box-shadow .16s var(--ease);
+}
+.pack-folder-tabs button.folder-leaf:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--folder-accent) 45%, var(--border));
+}
+.pack-folder-tabs button.folder-leaf:hover .folder-dot { opacity: 1; }
+.pack-folder-tabs button.folder-leaf.active {
+  border-color: var(--folder-accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--folder-accent) 15%, transparent);
+  font-weight: 600;
+}
+.pack-folder-tabs button.folder-leaf.active .folder-dot {
+  opacity: 1;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--folder-accent) 28%, transparent);
 }
 .page-layout {
   padding: 14px 30px 32px;
@@ -1375,6 +1405,41 @@ a {
   height: 26px;
   min-width: 26px;
   width: 26px;
+}
+/* Infinite scroll footer: auto-loads, with a visible manual fallback + count. */
+.library-loadmore {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+.loadmore-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.loadmore-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 6px 15px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 10px;
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: calc(12px * var(--font-scale));
+  cursor: pointer;
+  transition: background .16s var(--ease), border-color .16s var(--ease);
+}
+.loadmore-button:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+}
+.loadmore-count {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
 }
 .empty-state {
   flex: 1;
@@ -3504,12 +3569,18 @@ a {
 .catalog-filter-bar { display:flex; flex-wrap:wrap; gap:8px; }
 .catalog-filter { display:inline-flex; align-items:center; gap:8px; min-height:36px; padding:7px 13px; border:1px solid var(--border); border-radius:12px; background:var(--field); color:var(--muted); font-size:12px; transition:background .16s, border-color .16s; }
 .catalog-filter:hover {background:var(--hover);color:var(--text);}
-.catalog-filter.active,.catalog-filter[aria-pressed="true"] {background:var(--selected);border-color:var(--accent);color:var(--accent);}
+.catalog-filter.active,.catalog-filter[aria-pressed="true"] {background:var(--selected);border-color:var(--accent);color:var(--accent);font-weight:600;}
+.catalog-filter-lead {flex:none;opacity:.75;}
+.catalog-filter.active .catalog-filter-lead {opacity:1;}
+.catalog-filter-caret {flex:none;margin-inline-start:-2px;opacity:.6;}
 .catalog-filter-popover {width:280px;max-width:calc(100vw - 32px);padding:14px;}
 .filter-options {display:flex;flex-direction:column;gap:3px;max-height:280px;overflow:auto;}
-.filter-options button {text-align:start;padding:8px 10px;border-radius:8px;font-size:13px;}
+.filter-options button {display:flex;align-items:center;gap:8px;justify-content:space-between;text-align:start;padding:8px 10px;border-radius:8px;font-size:13px;}
 .filter-options button:hover {background:var(--hover);}
 .filter-options button[aria-pressed="true"],.note-grid button[aria-pressed="true"],.catalog-tags button[aria-pressed="true"] {background:var(--selected);color:var(--accent);}
+.filter-options button[aria-pressed="true"] {box-shadow:inset 2px 0 0 var(--accent);}
+.filter-options .filter-count-badge {margin-inline-start:auto;font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;}
+.filter-options button[aria-pressed="true"] .filter-count-badge {color:var(--accent);}
 .key-filter,.bpm-filter {display:flex;flex-direction:column;gap:12px;}
 .form-label {font-size:11px;color:var(--muted);}
 .note-grid {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;}
@@ -4361,13 +4432,18 @@ body { line-height:1.6; }
 .media-plugin-tabs { margin-bottom: 16px; }
 .library-view > .media-pack-tabs { padding: 10px 16px 0; }
 .media-pack-tabs button, .media-plugin-tabs button {
-  min-height: 40px; padding: 8px 14px; border-radius: 10px; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: 40px; padding: 8px 15px; border-radius: 11px; color: var(--muted);
   border: 1px solid transparent; background: transparent; cursor: pointer;
+  font-weight: 500; transition: color .18s var(--ease), background .18s var(--ease), border-color .18s var(--ease);
 }
+.media-pack-tabs button svg, .media-plugin-tabs button svg { flex: none; opacity: .85; transition: color .18s var(--ease); }
 .media-pack-tabs button[aria-current], .media-plugin-tabs button[aria-pressed="true"] {
-  background: var(--selected); color: var(--text); border-color: color-mix(in srgb,var(--accent) 40%,transparent);
+  background: var(--selected); color: var(--text); font-weight: 600;
+  border-color: color-mix(in srgb,var(--accent) 40%,transparent);
 }
-.media-pack-tabs button:hover, .media-plugin-tabs button:hover { color: var(--text); }
+.media-pack-tabs button[aria-current] svg, .media-plugin-tabs button[aria-pressed="true"] svg { color: var(--accent); opacity: 1; }
+.media-pack-tabs button:hover, .media-plugin-tabs button:hover { color: var(--text); background: color-mix(in srgb, var(--selected) 55%, transparent); }
 .media-catalog-grid {
   display: grid; grid-template-columns: minmax(288px, .96fr) minmax(0, 1.55fr);
   gap: 16px; align-items: start;
