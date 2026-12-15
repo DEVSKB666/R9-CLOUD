@@ -160,14 +160,14 @@ fn plugin_json(r: &AnyRow, s: &AppState) -> ApiResult<Value> {
     }))
 }
 
-async fn enqueue_extract(s: &AppState, project_id: &str) -> ApiResult<()> {
+pub(crate) async fn enqueue_extract<'e>(db: impl sqlx::Executor<'e, Database = sqlx::Any>, project_id: &str) -> ApiResult<()> {
     sqlx::query(
         "INSERT INTO source_jobs(id,kind,payload) VALUES($1,'project-extract',$2) \
          ON CONFLICT(id) DO UPDATE SET state='queued',next_attempt=0,attempts=0,error=''",
     )
     .bind(format!("project-extract:{project_id}"))
     .bind(json!({ "projectId": project_id }).to_string())
-    .execute(&s.db)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -284,7 +284,7 @@ pub async fn complete_project(
         .bind(now())
         .execute(&s.db)
         .await?;
-    enqueue_extract(&s, &project).await?;
+    enqueue_extract(&s.db, &project).await?;
     crate::admin::audit_now(&s, &owner.sub, "project.processing", &project, json!({"status": "processing"}), "Project upload complete").await?;
     Ok(Json(json!({"ok": true, "status": "processing"})))
 }
@@ -578,7 +578,7 @@ pub async fn retry_project(
         .bind(now())
         .execute(&s.db)
         .await?;
-    enqueue_extract(&s, &project).await?;
+    enqueue_extract(&s.db, &project).await?;
     crate::admin::audit_now(&s, &owner.sub, "project.processing", &project, json!({"status": "processing"}), "Project reprocess requested").await?;
     Ok(Json(json!({"ok": true})))
 }
