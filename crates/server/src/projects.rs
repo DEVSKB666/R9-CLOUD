@@ -585,10 +585,23 @@ pub async fn retry_project(
 
 // ---- User-facing reads (desktop app) ---------------------------------------
 //
-// These carry NO admin RBAC: a signed-in desktop user browses the ready catalog
-// exactly like `/v1/packs`. They expose only `status='ready'` projects, and the
-// json builders above already omit every staff-only field (owner, source key,
-// checksums) — only short-lived presigned preview/cover URLs are handed out.
+// No admin role needed, but every route takes `Member`: a signed-in account the
+// team has approved. Projects are the team's full source files, so they are
+// never public (a share link is the only anonymous view). Only `status='ready'`
+// projects are exposed, and the json builders above already omit every
+// staff-only field (owner, source key, checksums).
+
+/// A signed-in, approved account.
+pub struct Member;
+
+impl axum::extract::FromRequestParts<AppState> for Member {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, s: &AppState) -> Result<Self, ApiError> {
+        let crate::auth::User(user) = crate::auth::User::from_request_parts(parts, s).await?;
+        crate::catalog_extras::active(s, &user.sub).await?;
+        Ok(Member)
+    }
+}
 
 async fn ready_exists(s: &AppState, project: &str) -> ApiResult<()> {
     let ok = sqlx::query("SELECT id FROM projects WHERE id=$1 AND status='ready'")
@@ -603,7 +616,7 @@ async fn ready_exists(s: &AppState, project: &str) -> ApiResult<()> {
     }
 }
 
-pub async fn user_list_projects(State(s): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
+pub async fn user_list_projects(State(s): State<AppState>, _: Member, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
     let limit: i64 = 48;
     let offset = q.offset.max(0);
     let order = match q.sort.as_str() {
@@ -638,7 +651,7 @@ pub async fn user_list_projects(State(s): State<AppState>, Query(q): Query<ListQ
     })))
 }
 
-pub async fn user_get_project(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn user_get_project(State(s): State<AppState>, _: Member, Path(project): Path<String>) -> ApiResult<Json<Value>> {
     project_id_ok(&project)?;
     let row = sqlx::query("SELECT * FROM projects WHERE id=$1 AND status='ready'")
         .bind(&project)
@@ -650,6 +663,7 @@ pub async fn user_get_project(State(s): State<AppState>, Path(project): Path<Str
 
 pub async fn user_list_assets(
     State(s): State<AppState>,
+    _: Member,
     Path(project): Path<String>,
     Query(q): Query<AssetQuery>,
 ) -> ApiResult<Json<Value>> {
@@ -683,7 +697,7 @@ pub async fn user_list_assets(
     })))
 }
 
-pub async fn user_list_plugins(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn user_list_plugins(State(s): State<AppState>, _: Member, Path(project): Path<String>) -> ApiResult<Json<Value>> {
     project_id_ok(&project)?;
     ready_exists(&s, &project).await?;
     let rows = sqlx::query(
@@ -701,7 +715,7 @@ pub async fn user_list_plugins(State(s): State<AppState>, Path(project): Path<St
 
 /// Stream a ready project's source ZIP from Drive to a signed-in desktop user.
 /// The server proxies the bytes so the OAuth token never leaves it.
-pub async fn user_archive(State(s): State<AppState>, Path(project): Path<String>) -> ApiResult<Response> {
+pub async fn user_archive(State(s): State<AppState>, _: Member, Path(project): Path<String>) -> ApiResult<Response> {
     project_id_ok(&project)?;
     let key: String = sqlx::query_scalar("SELECT source_object_key FROM projects WHERE id=$1 AND status='ready'")
         .bind(&project)
