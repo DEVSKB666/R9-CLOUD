@@ -22,6 +22,7 @@ import { PackCard } from "../packs/PackCard";
 import { AiBadge, AiSearchChips } from "../../app/shell/AiSearch";
 import { FeaturedChip, FeaturedCollections } from "./FeaturedCollections";
 import { usePackInfo } from "../../hooks/usePackInfo";
+import { folderColor } from "../../lib/folderColor";
 
 /** Shows which filters were understood from a natural-language search. */
 function SmartSearchHint({ search }: { search: string }) {
@@ -239,6 +240,13 @@ export function LibraryView({
     const timer = setTimeout(() => prioritizeWaveforms(waveformDemand.split(",")), 300);
     return () => clearTimeout(timer);
   }, [waveformDemand]);
+  // Infinite scroll: load the next window when the view nears the last rows (or
+  // when the whole list fits and more remain), so the list fills without paging.
+  const lastVisible = visible.length ? visible[visible.length - 1].index : 0;
+  const hasMore = w.samples.length < w.total;
+  useEffect(() => {
+    if (hasMore && !w.loading && lastVisible >= w.samples.length - 12) w.loadMore();
+  }, [hasMore, w.loading, lastVisible, w.samples.length, w.loadMore]);
   const filters = [
     w.query.categoryId,
     w.query.instrument,
@@ -360,12 +368,14 @@ export function LibraryView({
           {packFolders.map((name) => (
             <button
               key={name}
-              className={folder === name ? "active" : ""}
+              className={`folder-leaf ${folder === name ? "active" : ""}`}
               aria-pressed={folder === name}
+              style={{ ["--folder-accent" as string]: folderColor(name) }}
               onClick={() => {
                 navigateFolder(folder ? `${folder}/${name}` : name);
               }}
             >
+              <span className="folder-dot" aria-hidden="true" />
               {name}
             </button>
           ))}
@@ -618,35 +628,27 @@ export function LibraryView({
           <CheckCircle2 size={13} />
           <span>{t("DAW files stay in your permanent library")}</span>
         </span>
-        {w.total > 100 && (
-          <nav className="pagination" aria-label={t("Results pages")}>
-            <IconButton
-              label="Previous"
-              disabled={!w.query.offset}
-              onClick={() =>
-                w.setQuery((q) => ({
-                  ...q,
-                  offset: Math.max(0, q.offset - 100),
-                }))
-              }
-            >
-              <ChevronLeft size={17} />
-            </IconButton>
-            <span>
-              {Math.floor(w.query.offset / 100) + 1} /{" "}
-              {Math.ceil(w.total / 100)}
+        {hasMore ? (
+          <div className="library-loadmore" aria-live="polite">
+            {w.loading ? (
+              <span className="loadmore-status">
+                <LoaderCircle size={13} className="spin" />
+                {t("Loading more sounds…")}
+              </span>
+            ) : (
+              <button type="button" className="loadmore-button" onClick={() => w.loadMore()}>
+                {t("Load more")}
+              </button>
+            )}
+            <span className="loadmore-count">
+              {w.samples.length.toLocaleString()} / {w.total.toLocaleString()}
             </span>
-            <IconButton
-              label="Next"
-              disabled={w.query.offset + 100 >= w.total}
-              onClick={() =>
-                w.setQuery((q) => ({ ...q, offset: q.offset + 100 }))
-              }
-            >
-              <ChevronRight size={17} />
-            </IconButton>
-          </nav>
-        )}
+          </div>
+        ) : w.total > 100 ? (
+          <span className="loadmore-count">
+            {w.total.toLocaleString()} {t("sounds")}
+          </span>
+        ) : null}
       </div>
     </section>
   );

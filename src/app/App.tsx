@@ -511,14 +511,15 @@ function NightStage() {
   return (
     <div className="night-stage" data-playing={playing} aria-hidden="true">
       <div className="night-stage-static" />
-      {level !== "off" && (
+      {level === "full" && (
         <Suspense fallback={null}>
         <Aurora
           colorStops={playing ? ["#3A2E8C", "#7CF0D6", "#FFB23F"] : ["#2A2170", "#3A2E8C", "#FFB23F"]}
           amplitude={playing ? 1.35 : 0.85}
           blend={0.55}
           speed={playing ? 1.6 : 0.5}
-          paused={!visible || level !== "full"}
+          paused={!visible}
+          still={!playing}
         />
         </Suspense>
       )}

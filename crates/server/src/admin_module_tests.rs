@@ -718,3 +718,32 @@ async fn a_discord_webhook_is_only_a_discord_url_and_never_shown_back() {
     assert_eq!(settings["server"]["discord"]["configured"], false);
     assert!(!settings.to_string().contains("webhooks/"));
 }
+
+/// Projects are full source files: no token is 401 and an unapproved account is
+/// 403 on every route, the archive included.
+#[tokio::test]
+async fn desktop_project_routes_require_an_approved_account() {
+    let (_dir, s) = setup().await;
+    let id = "29dfc851-80b8-4b5a-8d8b-000000000001";
+    sqlx::query("INSERT INTO projects(id,owner_user_id,title,slug,category,source_object_key,source_sha256,byte_size,status,created_at,updated_at) VALUES($1,$2,'Song','song','','','',1,'ready',0,0)")
+        .bind(id).bind(OWNER).execute(&s.db).await.unwrap();
+    let paths = [
+        "/v1/projects".to_string(),
+        format!("/v1/projects/{id}"),
+        format!("/v1/projects/{id}/assets"),
+        format!("/v1/projects/{id}/plugins"),
+        format!("/v1/projects/{id}/archive"),
+    ];
+    for path in &paths {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = router(s.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "anonymous {path}");
+    }
+    for path in &paths[..4] {
+        assert_eq!(call(&s, "GET", path, CUSTOMER, Value::Null).await.0, StatusCode::OK, "approved {path}");
+    }
+    sqlx::query("UPDATE users SET status='pending' WHERE id=$1").bind(CUSTOMER).execute(&s.db).await.unwrap();
+    for path in &paths {
+        assert_eq!(call(&s, "GET", path, CUSTOMER, Value::Null).await.0, StatusCode::FORBIDDEN, "pending {path}");
+    }
+}

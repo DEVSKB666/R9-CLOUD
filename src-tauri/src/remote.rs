@@ -4,8 +4,12 @@ use r9_cloud_library::Settings;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+// macOS keeps secrets in a file (see `file_store`), so these name the Keychain
+// service only on the other platforms.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const SERVICE: &str = "com.r9clubradio.r9cloud";
 /// Where secrets were kept before the R9 CLOUD rename.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const LEGACY_SERVICE: &str = "studio.samplevault.desktop";
 const AUTH_UNAVAILABLE: &str = "Cloud sign-in is temporarily unavailable. Try again later.";
 // Reuse a validated session in RAM; repeated playback must not query Keychain twice.
@@ -40,26 +44,161 @@ fn session_cache() -> &'static std::sync::Mutex<SessionCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<SessionCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
+// macOS: keep the tokens in the app's own data folder, not the login Keychain.
+// An unsigned/ad-hoc app triggers a "enter your keychain password" prompt on
+// every launch (the ACL cannot anchor to a stable code signature), which looks
+// unfinished. The file sits at 0600 in the app support folder; its contents are
+// obfuscated with a per-machine key kept beside it. The 0600 permission is the
+// real guard — this is a deliberate trade for no Keychain prompt, chosen because
+// the app is not signed with an Apple Developer ID.
+#[cfg(target_os = "macos")]
+mod file_store {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    fn dir() -> PathBuf {
+        if let Some(over) = std::env::var_os("R9_SECRETS_DIR") {
+            return PathBuf::from(over);
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        home.join("Library/Application Support/com.r9clubradio.r9cloud")
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path) {
+            let _ = f.write_all(bytes);
+        }
+    }
+
+    /// A 32-byte key, created once and kept 0600 beside the store. Binds the data
+    /// to this machine (a copied file is useless elsewhere); it is not a secret
+    /// vault — the 0600 permission is.
+    fn key() -> Vec<u8> {
+        let path = dir().join("auth.key");
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() == 32 {
+                return bytes;
+            }
+        }
+        let mut k = Vec::with_capacity(32);
+        k.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        k.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        write_private(&path, &k);
+        k
+    }
+
+    /// SHA-256 keystream (CTR-style) XORed over the data — reversible with the key.
+    fn crypt(key: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let mut counter: u64 = 0;
+        while out.len() < data.len() {
+            let mut h = Sha256::new();
+            h.update(key);
+            h.update(counter.to_le_bytes());
+            let block = h.finalize();
+            for (b, d) in block.iter().zip(&data[out.len()..]) {
+                out.push(b ^ d);
+            }
+            counter += 1;
+        }
+        out
+    }
+
+    fn load() -> BTreeMap<String, String> {
+        let Ok(b64) = std::fs::read(dir().join("auth.dat")) else {
+            return BTreeMap::new();
+        };
+        let Ok(enc) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            return BTreeMap::new();
+        };
+        serde_json::from_slice(&crypt(&key(), &enc)).unwrap_or_default()
+    }
+
+    fn save(map: &BTreeMap<String, String>) {
+        let plain = serde_json::to_vec(map).unwrap_or_default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(crypt(&key(), &plain));
+        write_private(&dir().join("auth.dat"), b64.as_bytes());
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        load().get(name).cloned()
+    }
+    pub fn set(name: &str, value: &str) {
+        let mut map = load();
+        map.insert(name.to_string(), value.to_string());
+        save(&map);
+    }
+    pub fn delete(name: &str) {
+        let mut map = load();
+        if map.remove(name).is_some() {
+            save(&map);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::crypt;
+
+        #[test]
+        fn crypt_round_trips_and_hides_the_token() {
+            let key = [7u8; 32];
+            let plain = br#"{"access_token":"secret-xyz"}"#;
+            let enc = crypt(&key, plain);
+            assert_ne!(enc.as_slice(), &plain[..], "must not store plaintext");
+            assert!(!enc.windows(6).any(|w| w == b"secret"), "token bytes must not appear");
+            assert_eq!(crypt(&key, &enc), plain, "same key must decrypt back");
+            assert_ne!(crypt(&[9u8; 32], &enc), plain, "a different key must not recover it");
+        }
+    }
+}
+
 pub fn secret_get(name: &str) -> Option<String> {
-    if let Some(value) = keyring::Entry::new(SERVICE, name).ok().and_then(|e| e.get_password().ok()) {
-        return Some(value);
+    #[cfg(target_os = "macos")]
+    {
+        return file_store::get(name);
     }
-    // Signed in before the rename: move the secret to the new name so the
-    // update does not sign anyone out.
-    let legacy = keyring::Entry::new(LEGACY_SERVICE, name).ok()?;
-    let value = legacy.get_password().ok()?;
-    if keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(&value)).is_ok() {
-        let _ = legacy.delete_credential();
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(value) = keyring::Entry::new(SERVICE, name).ok().and_then(|e| e.get_password().ok()) {
+            return Some(value);
+        }
+        // Signed in before the rename: move the secret to the new name so the
+        // update does not sign anyone out.
+        let legacy = keyring::Entry::new(LEGACY_SERVICE, name).ok()?;
+        let value = legacy.get_password().ok()?;
+        if keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(&value)).is_ok() {
+            let _ = legacy.delete_credential();
+        }
+        Some(value)
     }
-    Some(value)
 }
 pub fn secret_set(name: &str, value: &str) -> Result<()> {
     session_cache().lock().unwrap().invalidate();
-    keyring::Entry::new(SERVICE, name)?.set_password(value)?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        file_store::set(name, value);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        keyring::Entry::new(SERVICE, name)?.set_password(value)?;
+        Ok(())
+    }
 }
 pub fn secret_delete(name: &str) {
     session_cache().lock().unwrap().invalidate();
+    #[cfg(target_os = "macos")]
+    {
+        file_store::delete(name);
+    }
+    #[cfg(not(target_os = "macos"))]
     for service in [SERVICE, LEGACY_SERVICE] {
         if let Ok(entry) = keyring::Entry::new(service, name) {
             let _ = entry.delete_credential();

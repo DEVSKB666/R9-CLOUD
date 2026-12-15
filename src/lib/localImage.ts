@@ -9,6 +9,8 @@ import { call } from "./api";
  * <img> directly. Outside the desktop app the address is used as it is.
  */
 const known = new Map<string, Promise<string>>();
+/** Photos kept in memory (each can be a megabyte); the rest reload from disk. */
+const KEEP = 40;
 
 export function localImage(url: string): Promise<string> {
   if (!isTauri() || !/^https:\/\//i.test(url)) return Promise.resolve(url);
@@ -19,6 +21,7 @@ export function localImage(url: string): Promise<string> {
       throw error;
     });
     known.set(url, image);
+    if (known.size > KEEP) known.delete(known.keys().next().value!);
   }
   return image;
 }

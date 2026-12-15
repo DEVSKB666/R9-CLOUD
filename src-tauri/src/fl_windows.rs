@@ -102,7 +102,14 @@ pub fn plan_devices(d: &Devices) -> Vec<Write> {
             }
         }
     }
-    if port_of(d.output.get(PORT_NAME)) == Some(port) {
+    // The "R9 Chords" command cable has an OUTPUT side too (loopMIDI ports are
+    // bidirectional). FL links a controller's reply output by port number, so if
+    // this output carries ANY real port — not only when it happens to share the
+    // reply port right now — FL can send the script's reply here instead of to
+    // "R9 Chords Reply"; it then loops back into FL and never reaches R9
+    // ("Waiting for FL Studio" forever). FL often assigns this output a port only
+    // after the first setup, so force it off whenever it is enabled at all.
+    if port_of(d.output.get(PORT_NAME)).is_some() {
         writes.push(Write { section: "MIDI output", device: PORT_NAME, name: "Port", value: "-1".into() });
     }
     writes
@@ -142,6 +149,29 @@ mod imp {
 
     pub fn fl_running() -> bool {
         running("FL64.exe") || running("FL.exe")
+    }
+
+    /// FL Studio's executable path while it is running (FL64.exe/FL.exe), read
+    /// from the live process. The most reliable way to find FL: it works no
+    /// matter where FL was installed (another drive, a per-user folder), as long
+    /// as FL is open. Path travels in stdout, never inside the script text.
+    pub fn fl_process_path() -> Option<PathBuf> {
+        let out = hidden("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Get-Process -Name FL64,FL -ErrorAction SilentlyContinue | \
+                 Select-Object -First 1 -ExpandProperty Path",
+            ])
+            .output()
+            .ok()?;
+        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let found = path.is_file();
+        tracing::info!(?path, found, "FL Studio running-process path");
+        found.then_some(path)
     }
 
     /// loopMIDI.exe, when installed.
@@ -397,7 +427,7 @@ mod imp {
                 }
             }
         }
-        tracing::debug!(count = out.len(), paths = ?out, "FL Studio registry paths");
+        tracing::info!(count = out.len(), paths = ?out, "FL Studio registry paths");
         out
     }
 
@@ -450,19 +480,27 @@ mod imp {
                 let (key, _) = devices.create_subkey(format!(r"{}\{}", w.section, w.device))?;
                 key.set_value(w.name, &w.value)?;
             }
-            tracing::info!(%version, changes = plan.len(), "Set up R9 Chords in FL Studio's MIDI settings");
+            let detail = plan.iter().map(|w| format!("{}/{}.{}={}", w.section, w.device, w.name, w.value)).collect::<Vec<_>>().join(", ");
+            tracing::info!(%version, changes = plan.len(), %detail, "Set up R9 Chords in FL Studio's MIDI settings");
             changed = true;
         }
         Ok(changed)
     }
 
-    /// Keep FL's devices right: check now and every 30 s while FL is closed.
+    /// Keep FL's devices right. `configure_fl` only acts while FL is closed, so
+    /// poll quickly (every 3 s) whenever FL is open to catch the moment it quits
+    /// and set up the R9 Chords device right away — the user then only has to
+    /// reopen FL once, instead of waiting up to 30 s for the next check. While FL
+    /// stays closed (already configured) fall back to a calm 30 s.
     pub fn watch(backup_dir: PathBuf) {
         std::thread::spawn(move || loop {
-            if let Err(error) = configure_fl(&backup_dir) {
-                tracing::warn!(%error, "FL Studio MIDI settings not checked");
+            let running = fl_running();
+            if !running {
+                if let Err(error) = configure_fl(&backup_dir) {
+                    tracing::warn!(%error, "FL Studio MIDI settings not checked");
+                }
             }
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(if running { 3 } else { 30 }));
         });
     }
 }

@@ -16,7 +16,7 @@ type Notify = (message: string, error?: boolean) => void;
 function EffectsSetting() {
   const { choice, setChoice, webgl } = useEffects();
   const options: [EffectsChoice, string, string][] = [
-    ["auto", "Automatic", "Follows Reduce motion"],
+    ["auto", "Automatic", "Calm on Macs with 8 GB"],
     ["full", "Full", "Aurora, sparks and tilt"],
     ["reduced", "Calm", "Short fades only"],
     ["off", "Off", "No decorative motion"],

@@ -46,6 +46,7 @@
     "allow-cancel-google-sign-in",
     "allow-sign-out",
     "allow-get-session",
+    "allow-mac-memory-gb",
     "allow-scan-plugins",
     "allow-open-project-in-fl",
     "allow-prepare-project",

@@ -1,6 +1,7 @@
 import { SavedFilters } from "./SavedFilters";
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, Minus, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, Disc3, Drum, Gauge, Minus, Music2, Repeat, X } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -73,12 +74,21 @@ export function CatalogFilters({ w }: { w: Workspace }) {
   };
   const patch = (value: Partial<Query>) =>
     w.setQuery((q) => ({ ...q, ...value, offset: 0 }));
+  const filterIcons: Record<string, LucideIcon> = {
+    instrument: Drum,
+    genre: Disc3,
+    key: Music2,
+    bpm: Gauge,
+    kind: Repeat,
+  };
   const menu = (
     id: string,
     label: string,
     active: boolean,
     body: React.ReactNode,
-  ) => (
+  ) => {
+    const Icon = filterIcons[id];
+    return (
     <GlassPopover
       key={id}
       label={label}
@@ -90,14 +100,16 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           className={`catalog-filter ${active ? "active" : ""}`}
           aria-label={t(label)}
         >
+          {Icon && <Icon size={15} className="catalog-filter-lead" aria-hidden="true" />}
           {t(label)}
-          <ChevronDown size={14} />
+          <ChevronDown size={14} className="catalog-filter-caret" />
         </button>
       }
     >
       {body}
     </GlassPopover>
-  );
+    );
+  };
   const options = (
     field: "instrument" | "genre" | "kind",
     values: string[],

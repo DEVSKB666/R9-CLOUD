@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { call, remote } from "../../lib/api";
 import { t } from "../../lib/i18n";
+import { controlPlayback, getPlayback } from "../../hooks/playback";
 import { brand } from "../../launch/members";
 import "./projects.css";
 
@@ -74,6 +75,8 @@ interface Local {
   cacheBytes: number;
 }
 
+/** Samples per page from the server. */
+const ASSET_PAGE = 100;
 type Page<T> = { items: T[]; nextOffset: number | null };
 
 // ---- Formatting --------------------------------------------------------------
@@ -196,7 +199,11 @@ function Wave({
 // ---- Player -------------------------------------------------------------------
 
 /** One <audio> for the page: play a sample, step through the list, seek, volume. */
-function usePlayer(list: Asset[]) {
+function usePlayer(list: Asset[], renew: (index: number) => Promise<string | null>) {
+  const renewRef = useRef(renew);
+  renewRef.current = renew;
+  // The sample whose link was renewed last, so a broken file is not retried forever.
+  const renewed = useRef<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
   const listRef = useRef(list);
   listRef.current = list;
@@ -212,6 +219,8 @@ function usePlayer(list: Asset[]) {
     const item = listRef.current[index];
     const a = audio.current;
     if (!a || !item?.previewUrl) return;
+    // One sound at a time: the library's own player gives way.
+    if (getPlayback().playing) void controlPlayback("toggle").catch(() => {});
     a.src = item.previewUrl;
     setCurrent(index);
     setTime(0);
@@ -237,7 +246,21 @@ function usePlayer(list: Asset[]) {
     a.onplay = () => setPlaying(true);
     a.onpause = () => setPlaying(false);
     a.onended = () => step(1);
+    a.onplaying = () => { renewed.current = null; };
+    a.onerror = () => {
+      // Signed links last 15 minutes: get a new one once and go on.
+      const index = currentRef.current;
+      const item = index == null ? undefined : listRef.current[index];
+      if (index == null || !item || renewed.current === item.id) return setPlaying(false);
+      renewed.current = item.id;
+      void renewRef.current(index).then((url) => {
+        if (!url || currentRef.current !== index || audio.current !== a) return;
+        a.src = url;
+        return a.play();
+      }).catch(() => setPlaying(false));
+    };
     return () => {
+      a.onerror = null;
       a.pause();
       a.src = "";
     };
@@ -406,7 +429,15 @@ function ProjectDetail({ id, onBack, notify }: { id: string; onBack: () => void;
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [busy, setBusy] = useState<"open" | "zip" | null>(null);
   const [pluginTab, setPluginTab] = useState<"instrument" | "effect">("instrument");
-  const player = usePlayer(samples);
+  const renewLink = useCallback(async (index: number) => {
+    const offset = Math.floor(index / ASSET_PAGE) * ASSET_PAGE;
+    const page = await remote<Page<Asset>>("GET", `/v1/projects/${id}/assets?kind=sample&offset=${offset}`);
+    const fresh = new Map(page.items.map((item) => [item.id, item]));
+    setSamples((list) => list.map((item) => fresh.get(item.id) ?? item));
+    const wanted = samples[index]?.id;
+    return (wanted && fresh.get(wanted)?.previewUrl) || null;
+  }, [id, samples]);
+  const player = usePlayer(samples, renewLink);
 
   const refreshLocal = useCallback(() => {
     void call<Local>("project_local_info", { projectId: id })

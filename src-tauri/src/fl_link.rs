@@ -190,6 +190,11 @@ fn open_ports(app: &tauri::AppHandle) -> Result<Ports> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        // Which MIDI ports exist right now — so a log shows whether loopMIDI or
+        // Windows MIDI Services actually created "R9 Chords"/"R9 Chords Reply".
+        let out_names: Vec<String> = output.ports().iter().filter_map(|p| output.port_name(p).ok()).collect();
+        let in_names: Vec<String> = input.ports().iter().filter_map(|p| input.port_name(p).ok()).collect();
+        tracing::info!(outputs = ?out_names, inputs = ?in_names, want_out = PORT_NAME, want_in = REPLY_PORT_NAME, "MIDI ports present");
         let find_out = output
             .ports()
             .into_iter()
@@ -217,9 +222,11 @@ fn ensure_ports(app: &tauri::AppHandle) -> Result<()> {
         Ok(ports) => {
             s.ports = Some(ports);
             s.port_error = None;
+            tracing::info!("MIDI ports connected (R9 Chords ready)");
             Ok(())
         }
         Err(error) => {
+            tracing::info!(error = %error, "MIDI ports not ready");
             s.port_error = Some(error.to_string());
             Err(error)
         }
@@ -316,8 +323,10 @@ fn install_script_text(app: &tauri::AppHandle, text: String) -> Result<()> {
 }
 
 fn write_bridge_settings(app: &tauri::AppHandle, settings: &LinkSettings, armed_until: u64) -> Result<()> {
-    if let Err(error) = install_quick_script(app, settings, armed_until) {
-        tracing::warn!(%error, "Could not update R9 Chords to Next Pattern");
+    if fl_files_open() {
+        if let Err(error) = install_quick_script(app, settings, armed_until) {
+            tracing::warn!(%error, "Could not update R9 Chords to Next Pattern");
+        }
     }
     let dir = bridge_dir(app).context("Home folder not found")?;
     std::fs::create_dir_all(&dir)?;
@@ -378,12 +387,38 @@ fn hardware_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     crate::chords::fl_settings_dir(app).map(|settings| settings.join("Hardware"))
 }
 
+/// Whether the link may read and write FL's folder. On macOS it is inside
+/// Documents, which the system asks the user about, and asks again after every
+/// update because the app is not signed with an Apple ID. So nothing there is
+/// touched at launch: only once the user uses the link (see `use_fl_files`).
+static FL_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(not(target_os = "macos")));
+
+fn fl_files_open() -> bool {
+    FL_FILES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The user is using the link now: from here on FL's folder may be read and
+/// written. The first time, the scripts in FL are brought up to date.
+fn use_fl_files(app: &tauri::AppHandle) {
+    if !FL_FILES.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        auto_install(app);
+        crate::chords::remove_old_fl_script(app);
+    }
+}
+
+/// A copy of the Link script last put in FL, kept in the app's own folder so its
+/// state is known without opening FL's.
+fn installed_copy(app: &tauri::AppHandle) -> PathBuf {
+    app.state::<State>().library.config.data_dir.join("fl-link-installed.py")
+}
+
 fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
     let settings = load_settings(state);
-    let script = hardware_dir(app).map(|d| d.join(LINK_FOLDER).join(LINK_FILE));
+    let open = fl_files_open();
+    let script = if open { hardware_dir(app).map(|d| d.join(LINK_FOLDER).join(LINK_FILE)) } else { Some(installed_copy(app)) };
     let current = script.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let s = shared().lock().unwrap_or_else(|e| e.into_inner());
-    LinkStatus {
+    let out = LinkStatus {
         port_ready: s.ports.is_some(),
         port_error: s.port_error.clone(),
         fl: s.fl.clone(),
@@ -393,11 +428,35 @@ fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
         shortcut_error: s.shortcut_error.clone(),
         script_installed: current.is_some(),
         script_up_to_date: current.as_deref() == Some(LINK_SCRIPT),
-        menu_problem: menu_problem(app),
+        menu_problem: if open { menu_problem(app) } else { None },
         chord_channel: settings.chord_channel,
-        fl_found: fl_found(app),
+        fl_found: if open { fl_found(app) } else { crate::chords::fl_studio_path(app).is_some() },
         needs_loop_midi: cfg!(not(target_os = "macos")) && s.ports.is_none(),
+    };
+    drop(s);
+    // One line that says, in plain terms, exactly where the link stands — logged
+    // only when it changes, so a status poll does not flood the file. Read this
+    // first when diagnosing "FL not found": it names the failing stage.
+    let snap = format!(
+        "port_ready={} port_error={:?} fl_replying={} seen_ago={:?}s script_installed={} script_up_to_date={} fl_found={} needs_loop_midi={}",
+        out.port_ready,
+        out.port_error,
+        out.fl.is_some(),
+        out.seen_ago.map(|s| s.round() as i64),
+        out.script_installed,
+        out.script_up_to_date,
+        out.fl_found,
+        out.needs_loop_midi,
+    );
+    {
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != snap {
+            tracing::info!(status = %snap, "FL link status");
+            *last = snap;
+        }
     }
+    out
 }
 
 /// Register (or clear) the system-wide shortcut.
@@ -422,10 +481,16 @@ fn fl_found(app: &tauri::AppHandle) -> bool {
         return true;
     }
     // Windows: FL registers itself even before it has written MIDI devices or
-    // created its user folder (e.g. a fresh FL 2024/2025 install).
+    // created its user folder (e.g. a fresh FL 2024/2025 install); and a running
+    // FL is proof it is here, wherever it was installed.
     #[cfg(target_os = "windows")]
-    if crate::fl_windows::fl_installed() {
-        return true;
+    {
+        let installed = crate::fl_windows::fl_installed();
+        let running = crate::fl_windows::fl_running();
+        tracing::info!(installed, running, "FL Studio detection (Windows)");
+        if installed || running {
+            return true;
+        }
     }
     false
 }
@@ -437,6 +502,7 @@ fn install_link_script(app: &tauri::AppHandle) -> Result<()> {
     let target = dir.join(LINK_FOLDER);
     std::fs::create_dir_all(&target)?;
     std::fs::write(target.join(LINK_FILE), LINK_SCRIPT)?;
+    let _ = std::fs::write(installed_copy(app), LINK_SCRIPT);
     Ok(())
 }
 
@@ -454,18 +520,22 @@ fn auto_install(app: &tauri::AppHandle) {
             Ok(()) => tracing::info!("Installed R9 Chords Link into FL Studio"),
             Err(error) => tracing::warn!(%error, "Could not install R9 Chords Link"),
         }
+    } else {
+        let _ = std::fs::write(installed_copy(app), LINK_SCRIPT);
     }
 }
 
-/// Start the link at launch: install the FL scripts, open the ports and
-/// register the saved shortcut.
+/// Start the link at launch: install the FL scripts (not on macOS, where that
+/// waits for `use_fl_files`), open the ports and register the saved shortcut.
 pub fn start(app: &tauri::AppHandle, state: &State) {
     {
         let app = app.clone();
-        std::thread::spawn(move || {
-            auto_install(&app);
-            crate::chords::remove_old_fl_script(&app);
-        });
+        if fl_files_open() {
+            std::thread::spawn(move || {
+                auto_install(&app);
+                crate::chords::remove_old_fl_script(&app);
+            });
+        }
         crate::fl_devices::watch();
         #[cfg(target_os = "windows")]
         if let Some(dir) = crate::logs::dir() {
@@ -487,6 +557,7 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
 /// The one key: ask FL's Link script to run the chords script in the focused
 /// piano roll and move the chords, then wait for its report.
 async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) -> Result<Value> {
+    use_fl_files(app);
     let settings = load_settings(state);
     // The chords script carries the settings, armed for this key press.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -665,6 +736,7 @@ pub async fn fl_link_import(
     state: tauri::State<'_, State>,
     request: ImportRequest,
 ) -> Response<Value> {
+    use_fl_files(&app);
     import(&app, &state, &request).await.map_err(err)
 }
 
@@ -681,6 +753,7 @@ pub fn on_shortcut(app: &tauri::AppHandle) {
 /// Install or update the Link script in FL Studio now (the readiness check's button).
 #[tauri::command]
 pub async fn fl_link_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
+    use_fl_files(&app);
     install_link_script(&app).map_err(err)?;
     let _ = ensure_ports(&app);
     Ok(status(&app, &state))
@@ -698,6 +771,7 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
         let step = |name: &str| {
             let _ = app.emit("fl-setup-progress", json!({ "step": name }));
         };
+        tracing::info!("FL link setup started (Windows)");
         if ensure_ports(&app).is_err() {
             // Prefer the native Windows MIDI Services loopback (Win11 25H2+): no
             // third-party driver, and the port names are the same as loopMIDI's.
@@ -706,12 +780,14 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
                 tauri::async_runtime::spawn_blocking(crate::fl_windows::midi_services_available)
                     .await
                     .unwrap_or(false);
+            tracing::info!(have_midi_services, "setup: MIDI Services availability");
             if have_midi_services {
                 step("midi-services");
                 let made = tauri::async_runtime::spawn_blocking(crate::fl_windows::configure_midi_services)
                     .await
                     .map_err(err)?
                     .unwrap_or(false);
+                tracing::info!(made, "setup: configured MIDI Services loopback");
                 if made {
                     let since = Instant::now();
                     while ensure_ports(&app).is_err() && since.elapsed() < Duration::from_secs(15) {
@@ -722,7 +798,10 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
             }
             // Fall back to loopMIDI when MIDI Services is absent or its ports did
             // not appear.
+            tracing::info!(ready_via_midi_services = ready, "setup: falling back to loopMIDI?");
             if !ready {
+                let have_loopmidi = crate::fl_windows::loopmidi_exe().is_some();
+                tracing::info!(have_loopmidi, "setup: loopMIDI present before install");
                 let exe = match crate::fl_windows::loopmidi_exe() {
                     Some(exe) => exe,
                     None => {
@@ -749,10 +828,13 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
         if let Some(dir) = crate::logs::dir() {
             let _ = tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_fl(&dir.join("FL Studio backups"))).await;
         }
-        let _ = install_link_script(&app);
+        let script = install_link_script(&app);
+        tracing::info!(script_ok = script.is_ok(), "setup: installed Link script");
     }
     let _ = ensure_ports(&app);
-    Ok(status(&app, &state))
+    let out = status(&app, &state);
+    tracing::info!(port_ready = out.port_ready, fl_found = out.fl_found, needs_loop_midi = out.needs_loop_midi, "FL link setup finished");
+    Ok(out)
 }
 
 #[tauri::command]
@@ -764,6 +846,7 @@ pub async fn fl_link_status(app: tauri::AppHandle, state: tauri::State<'_, State
 /// Ask FL's Link script to introduce itself (what it can do in this FL version).
 #[tauri::command]
 pub async fn fl_link_ping(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<LinkStatus> {
+    use_fl_files(&app);
     let before = reply_count();
     send(&app, KIND_HELLO, &json!({"app": "R9-CLOUD"})).map_err(err)?;
     let _ = wait_reply(KIND_HELLO_REPLY, before, Duration::from_secs(3)).await;
