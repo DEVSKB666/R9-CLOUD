@@ -113,6 +113,8 @@ export type WaveformV4 = {
   detail: WaveformLevelV4;
 };
 
+/** One detailed waveform is most of a megabyte; the disk copy makes reloads cheap. */
+const V4_IN_MEMORY = 24;
 const v4Cache = new Map<string, Promise<WaveformV4 | null>>();
 
 function loadV4(id: string) {
@@ -129,7 +131,7 @@ function loadV4(id: string) {
     v4Cache.set(id, request);
     // Pending results are retried on the next request; ready ones stay cached.
     void request.then((data) => { if (!data) v4Cache.delete(id); });
-    if (v4Cache.size > 200) v4Cache.delete(v4Cache.keys().next().value!);
+    if (v4Cache.size > V4_IN_MEMORY) v4Cache.delete(v4Cache.keys().next().value!);
   }
   return request;
 }

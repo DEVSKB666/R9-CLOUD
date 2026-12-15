@@ -12,6 +12,13 @@ type Entry = { at: number; data: unknown };
 const PREFIX = "r9.cache.v1:";
 const MAX_PERSIST_BYTES = 256 * 1024;
 const memory = new Map<string, Entry>();
+/** Answers kept in memory; older ones are read back from storage or the server. */
+const MEMORY_ENTRIES = 80;
+function remember(k: string, entry: Entry) {
+  memory.delete(k);
+  memory.set(k, entry);
+  while (memory.size > MEMORY_ENTRIES) memory.delete(memory.keys().next().value!);
+}
 /** Requests in flight; shared only while young, so one hung request (the HTTP
  *  client allows minutes) never blocks later refreshes of the same path. */
 const inflight = new Map<string, { at: number; promise: Promise<unknown> }>();
@@ -75,7 +82,7 @@ export function readCached<T>(path: string): { data: T; at: number } | null {
     const raw = s.getItem(PREFIX + key(path));
     if (!raw) return null;
     const entry = JSON.parse(raw) as Entry;
-    memory.set(key(path), entry);
+    remember(key(path), entry);
     return entry as { data: T; at: number };
   } catch {
     return null;
@@ -84,7 +91,7 @@ export function readCached<T>(path: string): { data: T; at: number } | null {
 
 function write(path: string, data: unknown) {
   const entry = { at: Date.now(), data };
-  memory.set(key(path), entry);
+  remember(key(path), entry);
   const s = storage();
   if (s) {
     try {

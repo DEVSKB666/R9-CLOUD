@@ -136,7 +136,7 @@ impl LocalOutput {
                         while !worker.closed.load(Ordering::Acquire)
                             && !worker.failed.load(Ordering::Acquire)
                         {
-                            match retired_rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                            match retired_rx.recv_timeout(std::time::Duration::from_millis(250)) {
                                 Ok(audio) => drop(audio),
                                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

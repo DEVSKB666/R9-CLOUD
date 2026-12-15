@@ -1,6 +1,7 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "mac_memory_gb",
             "scan_plugins",
             "open_project_in_fl",
             "prepare_project",

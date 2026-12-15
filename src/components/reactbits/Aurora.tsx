@@ -76,6 +76,8 @@ export type AuroraProps = {
   speed?: number;
   /** When true the scene stops requesting frames (window hidden, reduced effects). */
   paused?: boolean;
+  /** When true the scene glides to its resting look and then stops drawing. */
+  still?: boolean;
   className?: string;
 };
 
@@ -85,18 +87,20 @@ export default function Aurora({
   blend = 0.5,
   speed = 1,
   paused = false,
+  still = false,
   className = "",
 }: AuroraProps) {
   const ctn = useRef<HTMLDivElement>(null);
-  const live = useRef({ colorStops, amplitude, blend, speed, paused });
-  live.current = { colorStops, amplitude, blend, speed, paused };
+  const live = useRef({ colorStops, amplitude, blend, speed, paused, still });
+  const wake = useRef<() => void>(() => {});
+  live.current = { colorStops, amplitude, blend, speed, paused, still };
 
   useEffect(() => {
     const container = ctn.current;
     if (!container) return;
     let renderer: Renderer;
     try {
-      renderer = new Renderer({ alpha: true, premultipliedAlpha: true, antialias: false, dpr: Math.min(window.devicePixelRatio, 1.5) });
+      renderer = new Renderer({ alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, dpr: 0.75 });
     } catch {
       return;
     }
@@ -127,30 +131,46 @@ export default function Aurora({
       const width = container.offsetWidth, height = container.offsetHeight;
       renderer.setSize(width, height);
       program.uniforms.uResolution.value = [width, height];
+      wake.current(); // resizing clears the canvas
     };
     window.addEventListener("resize", resize);
     resize();
 
-    let raf = 0, last = performance.now(), clock = 0;
+    // Soft, slow light: 24 frames a second look the same as 60 and cost far less.
+    const FRAME_MS = 1000 / 24;
+    const SETTLE_MS = 1600;
+    let raf = 0, last = performance.now(), clock = 0, settle = SETTLE_MS;
     let amp = amplitude;
     const update = (now: number) => {
-      raf = requestAnimationFrame(update);
+      raf = 0;
       const p = live.current;
-      const dt = Math.min(now - last, 64);
-      last = now;
       if (p.paused) return;
-      clock += dt * 0.001 * p.speed;
-      // ease amplitude so playback changes glide instead of snapping
-      amp += (p.amplitude - amp) * 0.04;
-      program.uniforms.uTime.value = clock * 0.6;
-      program.uniforms.uAmplitude.value = amp;
-      program.uniforms.uBlend.value = p.blend;
-      program.uniforms.uColorStops.value = toStops(p.colorStops);
-      renderer.render({ scene: mesh });
+      const dt = Math.min(now - last, 100);
+      if (dt >= FRAME_MS - 2) {
+        last = now;
+        clock += dt * 0.001 * p.speed;
+        // ease amplitude so playback changes glide instead of snapping
+        amp += (p.amplitude - amp) * Math.min(1, dt * 0.0024);
+        program.uniforms.uTime.value = clock * 0.6;
+        program.uniforms.uAmplitude.value = amp;
+        program.uniforms.uBlend.value = p.blend;
+        program.uniforms.uColorStops.value = toStops(p.colorStops);
+        renderer.render({ scene: mesh });
+        settle = p.still ? settle - dt : SETTLE_MS;
+        if (settle <= 0) return; // the last frame stays on screen
+      }
+      raf = requestAnimationFrame(update);
     };
-    raf = requestAnimationFrame(update);
+    wake.current = () => {
+      settle = SETTLE_MS;
+      if (raf) return;
+      last = performance.now();
+      raf = requestAnimationFrame(update);
+    };
+    wake.current();
 
     return () => {
+      wake.current = () => {};
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
       if (gl.canvas.parentNode === container) container.removeChild(gl.canvas);
@@ -158,6 +178,7 @@ export default function Aurora({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => wake.current(), [paused, still, amplitude, speed, colorStops[0], colorStops[1], colorStops[2]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return <div ref={ctn} className={`rb-aurora ${className}`} aria-hidden="true" />;
 }

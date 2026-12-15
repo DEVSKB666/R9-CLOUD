@@ -1,6 +1,24 @@
 //! One appearance policy for startup, settings changes, system theme, and Dock reopen.
 use r9_cloud_library::Settings;
 use tauri::{window::Color, WebviewWindow};
+/// This Mac's memory in GB, so the window can start with lighter effects on
+/// small ones. `None` on other systems.
+#[tauri::command]
+pub fn mac_memory_gb() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut bytes = 0u64;
+        let mut size = std::mem::size_of::<u64>();
+        // SAFETY: the name is NUL-terminated, and the out pointer and its size
+        // describe one u64, which is what hw.memsize returns.
+        let status = unsafe {
+            libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut bytes as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0)
+        };
+        (status == 0 && bytes > 0).then(|| bytes.div_ceil(1 << 30))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
 pub fn apply(window: &WebviewWindow, settings: &Settings) -> tauri::Result<()> {
     window.set_theme(match settings.theme.as_str() {
         "dark" => Some(tauri::Theme::Dark),
@@ -49,4 +67,14 @@ pub fn refresh_material(window: &WebviewWindow, settings: &Settings) -> tauri::R
         window.set_background_color(Some(solid))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn memory_is_only_reported_on_a_mac() {
+        let gb = super::mac_memory_gb();
+        assert_eq!(gb.is_some(), cfg!(target_os = "macos"));
+        assert!(gb.is_none_or(|gb| (2..=2048).contains(&gb)));
+    }
 }
