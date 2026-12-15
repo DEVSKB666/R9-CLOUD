@@ -362,8 +362,8 @@ function Health() {
   const summary = useQuery({ queryKey: [...keys.library, "issues", "summary"], queryFn: () => api<LibraryIssueSummary>("v1/admin/library/issues") });
   const list = useQuery({ queryKey: [...keys.library, "issues", type], queryFn: () => api<{ items: unknown[] }>(`v1/admin/library/issues?type=${type}`) });
   const reindex = useAction((reason: string) => api<{ sources: number }>("v1/admin/library/reindex", { method: "POST", body: { reason } }), { success: (r) => `เริ่มสแกนใหม่ ${r.sources} แหล่ง`, invalidate: [keys.sources, keys.jobs] });
-  const reanalyze = useAction((v: { ids: string[]; reason: string }) => api<{ requeued: number }>("v1/admin/library/reanalyze", { method: "POST", body: { sampleIds: v.ids, reason: v.reason } }), {
-    success: (r) => `ส่งเข้าคิววิเคราะห์ใหม่ ${r.requeued} งาน`,
+  const reanalyze = useAction((v: { ids: string[]; reason: string }) => api<{ jobs: number }>("v1/admin/library/reanalyze", { method: "POST", body: { sampleIds: v.ids, reason: v.reason } }), {
+    success: (r) => `ส่งเข้าคิววิเคราะห์ใหม่ ${r.jobs} งาน`,
     invalidate: [keys.library, keys.jobs],
   });
   const s = summary.data;

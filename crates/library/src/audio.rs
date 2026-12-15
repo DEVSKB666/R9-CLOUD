@@ -89,6 +89,11 @@ fn decode_source(
     seconds: Option<f64>,
     cap: usize,
 ) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
+    let input = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        crate::stream_decode::compatible_wave(input, true)?
+    } else {
+        input
+    };
     let source = MediaSourceStream::new(input, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = extension {

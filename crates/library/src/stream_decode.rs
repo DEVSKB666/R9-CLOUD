@@ -155,7 +155,12 @@ pub fn media_region(
 // Some Drive originals were saved with an overstated length or invalid tags in
 // a LIST chunk. Feed the demuxer a valid header over the complete PCM frames that
 // actually exist in the verified source. The original remains byte-for-byte intact.
-fn wav_pcm_region(source: &mut dyn MediaSource) -> Result<Option<(Vec<u8>, u64, u64)>> {
+//
+// Two header quirks the demuxer refuses although the audio is fine are handled
+// here too: a PCM `fmt ` chunk padded to a non-standard size (rewritten to the
+// basic 16 bytes), and Ogg Vorbis stored in a WAV, as FL Studio exports (the Ogg
+// stream is returned on its own, with no header).
+fn wav_region(source: &mut dyn MediaSource, quirks_only: bool) -> Result<Option<(Vec<u8>, u64, u64)>> {
     let Some(length) = source
         .byte_len()
         .filter(|&length| length >= 44 && source.is_seekable())
@@ -172,6 +177,8 @@ fn wav_pcm_region(source: &mut dyn MediaSource) -> Result<Option<(Vec<u8>, u64, 
     let mut format = Vec::new();
     let mut alignment = 0;
     let mut has_list = false;
+    let mut odd_format = false;
+    let mut ogg = false;
     // Bound sparse metadata traversal even for hostile files.
     for _ in 0..64 {
         if offset + 8 > riff_end {
@@ -184,10 +191,16 @@ fn wav_pcm_region(source: &mut dyn MediaSource) -> Result<Option<(Vec<u8>, u64, 
         let payload = offset + 8;
         let available = riff_end - payload;
         match &chunk[..4] {
-            b"fmt " if matches!(bytes, 16 | 18 | 40) && bytes <= available && format.is_empty() => {
-                format.resize(bytes as usize, 0);
+            b"fmt " if (16..=1024).contains(&bytes) && bytes <= available && format.is_empty() => {
+                odd_format = !matches!(bytes, 16 | 18 | 40);
+                format.resize(if odd_format { 16 } else { bytes as usize }, 0);
                 source.read_exact(&mut format)?;
                 let code = u16::from_le_bytes(format[..2].try_into()?);
+                if is_ogg_wave(code) {
+                    ogg = true;
+                    offset = payload + bytes + (bytes & 1);
+                    continue;
+                }
                 let channels = u16::from_le_bytes(format[2..4].try_into()?);
                 let rate = u32::from_le_bytes(format[4..8].try_into()?);
                 let block = u16::from_le_bytes(format[12..14].try_into()?);
@@ -208,9 +221,19 @@ fn wav_pcm_region(source: &mut dyn MediaSource) -> Result<Option<(Vec<u8>, u64, 
             }
             b"fmt " => return Ok(None),
             b"LIST" => has_list = true,
+            b"data" if ogg => {
+                let mut magic = [0; 4];
+                let length = bytes.min(available);
+                if length < 4 {
+                    return Ok(None);
+                }
+                source.read_exact(&mut magic)?;
+                return Ok((&magic == b"OggS").then_some((Vec::new(), payload, length)));
+            }
             b"data" if alignment != 0 => {
                 let complete = bytes.min(available) / alignment * alignment;
-                if complete == 0 || (complete == bytes && !has_list) {
+                let damaged = !quirks_only && (complete != bytes || has_list);
+                if complete == 0 || !(odd_format || damaged) {
                     return Ok(None);
                 }
                 let riff_size = u32::try_from(20 + format.len() as u64 + complete)?;
@@ -230,8 +253,15 @@ fn wav_pcm_region(source: &mut dyn MediaSource) -> Result<Option<(Vec<u8>, u64, 
     Ok(None)
 }
 
-fn compatible_wave(mut source: Box<dyn MediaSource>) -> Result<Box<dyn MediaSource>> {
-    let region = wav_pcm_region(&mut *source)?;
+/// WAV format tags for Ogg Vorbis (modes 1-3 and their "+" variants).
+pub(crate) fn is_ogg_wave(code: u16) -> bool {
+    matches!(code, 0x674f | 0x6750 | 0x6751 | 0x676f | 0x6770 | 0x6771)
+}
+
+/// A WAV the demuxer can read, see `wav_region`. With `quirks_only`, files it can
+/// already read are passed through untouched, keeping their tags and artwork.
+pub(crate) fn compatible_wave(mut source: Box<dyn MediaSource>, quirks_only: bool) -> Result<Box<dyn MediaSource>> {
+    let region = wav_region(&mut *source, quirks_only)?;
     if let Some((header, base, bytes)) = region {
         source.seek(SeekFrom::Start(base))?;
         return Ok(Box::new(AudioRegion {
@@ -278,7 +308,7 @@ impl PacketDecoder {
     }
     fn from_source(source: Box<dyn MediaSource>, extension: &str) -> Result<Self> {
         let source = if extension.eq_ignore_ascii_case("wav") {
-            compatible_wave(source)?
+            compatible_wave(source, false)?
         } else {
             source
         };
