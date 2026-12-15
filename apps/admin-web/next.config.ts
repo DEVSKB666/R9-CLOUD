@@ -2,7 +2,9 @@ import type { NextConfig } from "next";
 
 const production = process.env.NODE_ENV === "production";
 
-// Preview audio streams from the preview CDN; nothing else is loaded cross-origin.
+// Preview audio streams from the preview CDN. Project covers, plugin pictures and
+// project samples are short-lived signed links straight to R2.
+const r2 = "https://*.r2.cloudflarestorage.com";
 const mediaOrigins = (process.env.ADMIN_MEDIA_ORIGINS ?? "").split(/\s+/).filter(Boolean).join(" ");
 
 const csp = [
@@ -10,8 +12,8 @@ const csp = [
   // Next injects inline bootstrap scripts; no third-party script is allowed.
   `script-src 'self' 'unsafe-inline'${production ? "" : " 'unsafe-eval'"}`,
   "style-src 'self' 'unsafe-inline'",
-  `img-src 'self' data: blob: ${mediaOrigins}`.trim(),
-  `media-src 'self' blob: ${mediaOrigins}`.trim(),
+  `img-src 'self' data: blob: ${r2} ${mediaOrigins}`.trim(),
+  `media-src 'self' blob: ${r2} ${mediaOrigins}`.trim(),
   "font-src 'self'",
   // Plugin builds upload straight to R2 with a presigned URL, and project ZIPs
   // stream straight to a Google Drive resumable session (bucket/Drive CORS must
