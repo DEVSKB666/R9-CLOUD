@@ -40,6 +40,7 @@ pub fn start(s: AppState) {
 pub async fn run(s: AppState) -> Result<()> {
     // Plugin pictures for the dependencies this worker records.
     crate::plugin_icons::start(s.clone());
+    crate::reanalysis::report("projects", crate::reanalysis::projects(&s).await);
     loop {
         match work_one(&s).await {
             Ok(true) => continue,

@@ -23,6 +23,7 @@ mod catalog_ingest;
 pub mod catalog_extras;
 pub mod projects;
 pub mod project_extract;
+mod reanalysis;
 pub mod drive_storage;
 pub mod plugin_icons;
 pub mod share;
