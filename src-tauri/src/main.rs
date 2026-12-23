@@ -23,6 +23,8 @@ mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
+#[cfg(target_os = "windows")]
+mod fl_process;
 mod fl_windows;
 mod stems;
 mod chord_ai;

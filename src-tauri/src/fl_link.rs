@@ -713,14 +713,24 @@ async fn keep_trace(app: &tauri::AppHandle, state: &State, what: &str, reply: &V
     trace
 }
 
-/// Bring FL Studio to the front and wait until macOS says it is there (keys
+/// Bring FL Studio to the front and wait until the system says it is there (keys
 /// and menus only reach the front app). Up to 3 s, then go on anyway.
 async fn bring_fl_to_front(app: &tauri::AppHandle) {
-    if !cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(path) = crate::chords::fl_studio_path(app) else { return };
+        let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    #[cfg(target_os = "windows")]
+    if !fl_is_front() && !crate::fl_process::bring_fl_forward() {
+        tracing::warn!("Windows did not bring FL Studio to the front");
         return;
     }
-    let Some(path) = crate::chords::fl_studio_path(app) else { return };
-    let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&path).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return;
+    #[allow(unreachable_code)]
     for _ in 0..30 {
         if fl_is_front() {
             tokio::time::sleep(Duration::from_millis(150)).await; // its windows settle
@@ -731,6 +741,12 @@ async fn bring_fl_to_front(app: &tauri::AppHandle) {
     tracing::warn!("FL Studio did not come to the front");
 }
 
+#[cfg(target_os = "windows")]
+fn fl_is_front() -> bool {
+    crate::fl_process::fl_is_front()
+}
+
+#[cfg(not(target_os = "windows"))]
 fn fl_is_front() -> bool {
     let run = |args: &[&str]| {
         std::process::Command::new("/usr/bin/lsappinfo")

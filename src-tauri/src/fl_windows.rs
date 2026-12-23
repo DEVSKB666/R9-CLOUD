@@ -145,38 +145,22 @@ mod imp {
     }
 
     fn running(image: &str) -> bool {
-        hidden("tasklist.exe")
-            .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&image.to_ascii_lowercase()))
-            .unwrap_or(true) // unsure: treat as running and leave settings alone
+        // Unsure: treat as running and leave settings alone.
+        crate::fl_process::processes(|name| name.eq_ignore_ascii_case(image)).map_or(true, |found| !found.is_empty())
     }
 
     pub fn fl_running() -> bool {
-        running("FL64.exe") || running("FL.exe")
+        crate::fl_process::processes(crate::fl_process::is_fl).map_or(true, |found| !found.is_empty())
     }
 
-    /// FL Studio's executable path while it is running (FL64.exe/FL.exe), read
-    /// from the live process. The most reliable way to find FL: it works no
-    /// matter where FL was installed (another drive, a per-user folder), as long
-    /// as FL is open. Path travels in stdout, never inside the script text.
+    /// FL Studio's program path while it is running. The most reliable way to
+    /// find FL: it works no matter where FL was installed (another drive, a
+    /// per-user folder), as long as FL is open.
     pub fn fl_process_path() -> Option<PathBuf> {
-        let out = hidden("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                "Get-Process -Name FL64,FL -ErrorAction SilentlyContinue | \
-                 Select-Object -First 1 -ExpandProperty Path",
-            ])
-            .output()
-            .ok()?;
-        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        let found = path.is_file();
-        tracing::info!(?path, found, "FL Studio running-process path");
-        found.then_some(path)
+        let pids = crate::fl_process::processes(crate::fl_process::is_fl)?;
+        let path = pids.into_iter().find_map(crate::fl_process::path_of).filter(|path| path.is_file());
+        tracing::info!(?path, "FL Studio running-process path");
+        path
     }
 
     /// loopMIDI.exe, when installed.

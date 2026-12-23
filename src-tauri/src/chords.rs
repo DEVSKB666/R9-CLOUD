@@ -235,7 +235,7 @@ fn is_fl_studio(path: &std::path::Path) -> bool {
     if cfg!(target_os = "macos") {
         name.starts_with("fl studio") && name.ends_with(".app") && path.is_dir()
     } else {
-        (name == "fl64.exe" || name == "fl.exe") && path.is_file()
+        ["fl64.exe", "fl.exe", "fl64 (scaled).exe", "fl (scaled).exe"].contains(&name.as_str()) && path.is_file()
     }
 }
 

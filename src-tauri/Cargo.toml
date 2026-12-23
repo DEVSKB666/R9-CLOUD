@@ -46,7 +46,7 @@ image = { version = "0.24", default-features = false, features = ["jpeg", "png"]
 
 [target.'cfg(target_os="windows")'.dependencies]
 winreg = "0.55"
-winapi = { version = "0.3", features = ["debugapi", "processthreadsapi", "sysinfoapi", "winnt"] }
+winapi = { version = "0.3", features = ["debugapi", "handleapi", "minwindef", "processthreadsapi", "sysinfoapi", "tlhelp32", "winbase", "windef", "winnt", "winuser"] }
 webview2-com = "0.39"
 windows-core = "0.62"
 keyring = { version = "3", features = ["windows-native"] }
