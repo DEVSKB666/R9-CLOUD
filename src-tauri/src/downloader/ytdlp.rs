@@ -457,7 +457,7 @@ pub async fn download(
         ]
         .map(String::from),
     );
-    args.extend(["--paths".into(), format!("home:{}", output_dir.display())]);
+    args.extend(["--paths".into(), format!("home:{}", work_dir.join("done").display())]);
     args.extend(["--paths".into(), format!("temp:{}", work_dir.display())]);
     args.extend(["--output".into(), "%(artist,uploader,channel|Unknown)s - %(title)s.%(ext)s".into()]);
     args.extend([
@@ -524,7 +524,41 @@ pub async fn download(
     let file = tokio::fs::read_to_string(&finished).await.context("LIVE_STREAM")?;
     let file = PathBuf::from(file.lines().last().unwrap_or_default().trim_start_matches('\u{feff}'));
     anyhow::ensure!(file.is_file(), "The finished file is missing");
-    Ok(file)
+    place(&file, output_dir).await
+}
+
+/// Moves a finished file into the user's folder. A file already there is kept:
+/// another post or quality can have the same name, so the new one gets a number.
+async fn place(file: &Path, folder: &Path) -> Result<PathBuf> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = without_repeated_artist(&name);
+    let extension = file.extension().unwrap_or_default().to_string_lossy();
+    let mut target = folder.join(format!("{name}.{extension}"));
+    let mut number = 2;
+    while target.exists() {
+        target = folder.join(format!("{name} ({number}).{extension}"));
+        number += 1;
+    }
+    if tokio::fs::rename(file, &target).await.is_err() {
+        // Another drive: copy, so that a half-written file never has the real name.
+        let part = folder.join(format!("{name}.{extension}.part"));
+        if let Err(e) = tokio::fs::copy(file, &part).await {
+            tokio::fs::remove_file(&part).await.ok();
+            return Err(e).context("Failed to save the file");
+        }
+        tokio::fs::rename(&part, &target).await?;
+    }
+    Ok(target)
+}
+
+/// Video titles often start with the artist: `A - A - Song` becomes `A - Song`.
+fn without_repeated_artist(name: &str) -> &str {
+    match name.split_once(" - ") {
+        Some((artist, title)) if title.starts_with(&format!("{artist} - ")) => title,
+        _ => name,
+    }
 }
 
 /// Stops yt-dlp and the programs it started.
@@ -601,6 +635,23 @@ mod tests {
         assert_eq!((r.thumbnail.as_deref(), r.artist.as_str(), r.live), (Some("https://i/m"), "C", true));
     }
 
+    #[tokio::test]
+    async fn a_file_of_the_same_name_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let (work, out) = (t.path().join("w"), t.path().join("out"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let mut names = Vec::new();
+        for text in ["one", "two"] {
+            let file = work.join("A - A - Song v1.0.mp4");
+            std::fs::write(&file, text).unwrap();
+            let placed = place(&file, &out).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&placed).unwrap(), text);
+            names.push(placed.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        assert_eq!(names, ["A - Song v1.0.mp4", "A - Song v1.0 (2).mp4"]);
+    }
+
     #[test]
     fn reasons_and_versions() {
         assert_eq!(error_line("WARNING: x\nERROR: HTTP Error 403: Forbidden\n"), "HTTP Error 403: Forbidden");
@@ -616,6 +667,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let (fake, song, work) = (t.path().join("yt-dlp"), t.path().join("song.flac"), t.path().join("work"));
+        let out = t.path().join("out");
         std::fs::write(&song, "x").unwrap();
         std::fs::write(&fake, format!(
             "#!/bin/sh\nset -e\nprintf '[info] \\242\\326\\351\\n'\nsleep 0.2\necho 'R9>1|2|NA|NA|NA'\necho '{}' > '{}/finished.txt'\n",
@@ -624,8 +676,8 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tools = Tools { ytdlp: fake, ffmpeg: "ffmpeg".into(), js_runtime: None };
         let mut seen = Vec::new();
-        let file = download(&tools, "https://x", t.path(), &work, Quality::High, &CancellationToken::new(), |p| seen.push(p.fraction)).await.unwrap();
-        assert_eq!((file, seen), (song, vec![0.5]));
+        let file = download(&tools, "https://x", &out, &work, Quality::High, &CancellationToken::new(), |p| seen.push(p.fraction)).await.unwrap();
+        assert_eq!((file, seen), (out.join("song.flac"), vec![0.5]));
     }
 
     #[cfg(unix)]
