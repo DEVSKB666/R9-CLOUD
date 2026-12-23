@@ -91,7 +91,8 @@ jobs:
       - name: Fetch libtorch
         run: |
           curl -fsSL -o libtorch.zip "${{ matrix.libtorch }}"
-          unzip -q libtorch.zip
+          # The Windows runner has no unzip; its own tar reads zip files.
+          if [[ "$RUNNER_OS" == Windows ]]; then /c/Windows/System32/tar.exe -xf libtorch.zip; else unzip -q libtorch.zip; fi
       - name: Build r9stems
         run: |
           cmake -S native/r9stems -B build -DCMAKE_BUILD_TYPE=Release \
