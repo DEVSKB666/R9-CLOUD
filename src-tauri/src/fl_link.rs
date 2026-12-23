@@ -82,6 +82,41 @@ pub fn decode(message: &[u8]) -> Option<(u8, Value)> {
     Some((kind, serde_json::from_str(body).unwrap_or(Value::Null)))
 }
 
+/// Puts SysEx messages back together. Windows hands a message over in pieces of
+/// at most 1024 bytes, and FL's answer names every channel of the project, so a
+/// real project's answer is longer than that.
+#[derive(Default)]
+struct Assembler(Vec<u8>);
+
+impl Assembler {
+    /// Far above any answer; a message that never ends is dropped.
+    const MAX: usize = 1 << 20;
+
+    /// The whole message, once its last piece is in.
+    fn push(&mut self, piece: &[u8]) -> Option<Vec<u8>> {
+        match piece.first()? {
+            0xF0 => self.0.clear(),
+            // Another MIDI message, or the rest of one whose start was missed.
+            first if self.0.is_empty() || (*first >= 0x80 && *first != 0xF7) => return None,
+            _ => {}
+        }
+        self.0.extend_from_slice(piece);
+        if self.0.last() == Some(&0xF7) {
+            return Some(std::mem::take(&mut self.0));
+        }
+        if self.0.len() > Self::MAX {
+            self.0.clear();
+        }
+        None
+    }
+}
+
+/// What FL's script sends. The app also hears its own messages on Windows,
+/// where a cable carries both directions.
+fn from_fl(kind: u8) -> bool {
+    matches!(kind, KIND_HELLO_REPLY | KIND_RUN_REPLY | KIND_TRACE_REPLY)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LinkSettings {
@@ -136,7 +171,7 @@ pub struct LinkStatus {
 
 struct Ports {
     out: midir::MidiOutputConnection,
-    _input: midir::MidiInputConnection<()>,
+    _inputs: Vec<midir::MidiInputConnection<Assembler>>,
 }
 
 #[derive(Default)]
@@ -148,6 +183,10 @@ struct Shared {
     last_run: Option<Value>,
     shortcut_error: Option<String>,
     replies: Vec<(u8, Value)>,
+    /// How many answers came in all; `replies` holds the last of them.
+    received: usize,
+    /// The last answer and its time: the same one can arrive on both cables.
+    last: Option<(Vec<u8>, Instant)>,
 }
 
 fn shared() -> &'static Arc<Mutex<Shared>> {
@@ -155,19 +194,48 @@ fn shared() -> &'static Arc<Mutex<Shared>> {
     SHARED.get_or_init(Default::default)
 }
 
+impl Shared {
+    fn is_repeat(&mut self, message: &[u8]) -> bool {
+        let now = Instant::now();
+        let repeat = self.last.as_ref().is_some_and(|(last, at)| last == message && now.duration_since(*at) < Duration::from_millis(300));
+        self.last = Some((message.to_vec(), now));
+        repeat
+    }
+
+    fn keep(&mut self, kind: u8, payload: Value) {
+        self.received += 1;
+        self.replies.push((kind, payload));
+        if self.replies.len() > 32 {
+            self.replies.remove(0);
+        }
+    }
+
+    /// The first answer of `kind` after the `before` first ones.
+    fn answer(&self, kind: u8, before: usize) -> Option<&Value> {
+        let dropped = self.received - self.replies.len();
+        self.replies.iter().skip(before.saturating_sub(dropped)).find(|(k, _)| *k == kind).map(|(_, value)| value)
+    }
+}
+
+fn on_piece(piece: &[u8], assembler: &mut Assembler, app: &tauri::AppHandle) {
+    if let Some(message) = assembler.push(piece) {
+        on_message(&message, app);
+    }
+}
+
 fn on_message(message: &[u8], app: &tauri::AppHandle) {
-    let Some((kind, payload)) = decode(message) else { return };
+    let Some((kind, payload)) = decode(message).filter(|(kind, _)| from_fl(*kind)) else { return };
     let mut s = shared().lock().unwrap_or_else(|e| e.into_inner());
+    if s.is_repeat(message) {
+        return;
+    }
     s.seen = Some(Instant::now());
     match kind {
         KIND_HELLO_REPLY => s.fl = Some(payload.clone()),
         KIND_RUN_REPLY => s.last_run = Some(payload.clone()),
         _ => {}
     }
-    s.replies.push((kind, payload.clone()));
-    if s.replies.len() > 32 {
-        s.replies.remove(0);
-    }
+    s.keep(kind, payload.clone());
     drop(s);
     if kind == KIND_RUN_REPLY {
         let _ = app.emit("chords-link-result", payload);
@@ -184,9 +252,9 @@ fn open_ports(app: &tauri::AppHandle) -> Result<Ports> {
         use midir::os::unix::{VirtualInput, VirtualOutput};
         let out = output.create_virtual(PORT_NAME).map_err(|e| anyhow::anyhow!("{e}"))?;
         let conn = input
-            .create_virtual(PORT_NAME, move |_, message, _| on_message(message, &handle), ())
+            .create_virtual(PORT_NAME, move |_, piece, assembler| on_piece(piece, assembler, &handle), Assembler::default())
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        return Ok(Ports { out, _input: conn });
+        return Ok(Ports { out, _inputs: vec![conn] });
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -207,10 +275,34 @@ fn open_ports(app: &tauri::AppHandle) -> Result<Ports> {
             .with_context(|| format!("Create a loopMIDI port named \"{REPLY_PORT_NAME}\""))?;
         let out = output.connect(&find_out, "r9-out").map_err(|e| anyhow::anyhow!("{e}"))?;
         let conn = input
-            .connect(&find_in, "r9-in", move |_, message, _| on_message(message, &handle), ())
+            .connect(&find_in, "r9-in", move |_, piece, assembler| on_piece(piece, assembler, &handle), Assembler::default())
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(Ports { out, _input: conn })
+        let mut inputs = vec![conn];
+        // FL answers on its output with the script's port number. It gives that
+        // number to its "R9 Chords" output again each time it opens (seen with
+        // FL Studio 2026), and then the answer comes back on that cable: listen
+        // there too.
+        match listen_on_command_cable(app) {
+            Ok(conn) => inputs.push(conn),
+            Err(error) => tracing::info!(%error, "Listening for FL Studio on the reply port only"),
+        }
+        Ok(Ports { out, _inputs: inputs })
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn listen_on_command_cable(app: &tauri::AppHandle) -> Result<midir::MidiInputConnection<Assembler>> {
+    let mut input = midir::MidiInput::new("R9-CLOUD")?;
+    input.ignore(midir::Ignore::None); // keep SysEx
+    let port = input
+        .ports()
+        .into_iter()
+        .find(|p| input.port_name(p).is_ok_and(|n| n.contains(PORT_NAME) && !n.contains("Reply")))
+        .context("no such input")?;
+    let handle = app.clone();
+    input
+        .connect(&port, "r9-in-2", move |_, piece, assembler| on_piece(piece, assembler, &handle), Assembler::default())
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn ensure_ports(app: &tauri::AppHandle) -> Result<()> {
@@ -246,7 +338,7 @@ async fn wait_reply(kind: u8, before: usize, timeout: Duration) -> Option<Value>
     loop {
         {
             let s = shared().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, value)) = s.replies.iter().skip(before.min(s.replies.len())).find(|(k, _)| *k == kind) {
+            if let Some(value) = s.answer(kind, before) {
                 return Some(value.clone());
             }
         }
@@ -258,7 +350,7 @@ async fn wait_reply(kind: u8, before: usize, timeout: Duration) -> Option<Value>
 }
 
 fn reply_count() -> usize {
-    shared().lock().map(|s| s.replies.len()).unwrap_or(0)
+    shared().lock().map(|s| s.received).unwrap_or(0)
 }
 
 fn settings_path(state: &State) -> PathBuf {
@@ -592,19 +684,14 @@ async fn trigger(app: &tauri::AppHandle, state: &State, bring_fl_forward: bool) 
 }
 
 /// When FL says it failed, keep what its Link script saw (the steps, FL's
-/// focus and menus) in `<data>/logs/fl-link-last.json`, to tell why.
+/// focus and menus) in the log, to tell why.
 async fn keep_trace(app: &tauri::AppHandle, state: &State, what: &str, reply: &Value) -> Option<Value> {
     let asked = reply_count();
     let _ = send(app, KIND_TRACE, &json!({}));
     let trace = wait_reply(KIND_TRACE_REPLY, asked, Duration::from_millis(1500)).await;
     tracing::warn!(?trace, ?reply, "FL Studio {what} failed");
-    let dir = state.library.config.data_dir.join("logs");
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(
-        dir.join("fl-link-last.json"),
-        serde_json::to_vec_pretty(&json!({"what": what, "at": chrono::Utc::now().to_rfc3339(), "reply": reply, "trace": trace}))
-            .unwrap_or_default(),
-    );
+    // Earlier versions kept this in a file.
+    let _ = std::fs::remove_file(state.library.config.data_dir.join("logs").join("fl-link-last.json"));
     trace
 }
 
@@ -991,5 +1078,45 @@ mod tests {
         for accelerator in [DEFAULT_SHORTCUT, "Alt+K", "Alt+Shift+C", "CommandOrControl+Alt+J", "Alt+Backquote", "Alt+E", "Alt+Minus", "Alt+F5", "Alt+Digit1", "Alt+1", "CommandOrControl+Shift+9"] {
             assert!(accelerator.parse::<Shortcut>().is_ok(), "{accelerator}");
         }
+    }
+
+    #[test]
+    fn long_answers_arrive_in_pieces() {
+        let channels: Vec<String> = (0..120).map(|i| format!("Channel {i}")).collect();
+        let whole = encode(KIND_HELLO_REPLY, &json!({"channels": channels}));
+        assert!(whole.len() > 1024);
+        let mut assembler = Assembler::default();
+        let pieces: Vec<&[u8]> = whole.chunks(1024).collect();
+        for piece in &pieces[..pieces.len() - 1] {
+            assert_eq!(assembler.push(piece), None);
+        }
+        assert_eq!(assembler.push(pieces[pieces.len() - 1]), Some(whole.clone()));
+        // The next message starts clean, a lost start is skipped, notes are not ours.
+        assert_eq!(assembler.push(&whole[1024..]), None);
+        assert_eq!(assembler.push(&[0x90, 60, 100]), None);
+        assert_eq!(assembler.push(&whole), Some(whole));
+    }
+
+    #[test]
+    fn answers_are_still_found_after_many_of_them() {
+        let mut s = Shared::default();
+        for i in 0..100 {
+            s.keep(KIND_HELLO_REPLY, json!(i));
+        }
+        let before = s.received;
+        assert!(s.answer(KIND_RUN_REPLY, before).is_none());
+        s.keep(KIND_RUN_REPLY, json!({"ok": true}));
+        assert_eq!(s.answer(KIND_RUN_REPLY, before), Some(&json!({"ok": true})));
+        assert!(s.answer(KIND_HELLO_REPLY, before).is_none());
+    }
+
+    #[test]
+    fn own_messages_and_repeats_are_not_answers() {
+        assert!(!from_fl(KIND_HELLO) && !from_fl(KIND_RUN) && !from_fl(KIND_TRACE) && !from_fl(KIND_IMPORT));
+        let mut s = Shared::default();
+        let message = encode(KIND_RUN_REPLY, &json!({"ok": true}));
+        assert!(!s.is_repeat(&message));
+        assert!(s.is_repeat(&message));
+        assert!(!s.is_repeat(&encode(KIND_RUN_REPLY, &json!({"ok": false}))));
     }
 }

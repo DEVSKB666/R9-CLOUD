@@ -112,6 +112,11 @@ pub fn plan_devices(d: &Devices) -> Vec<Write> {
     if port_of(d.output.get(PORT_NAME)).is_some() {
         writes.push(Write { section: "MIDI output", device: PORT_NAME, name: "Port", value: "-1".into() });
     }
+    // The reply cable is for R9 only. FL can turn its input side on by itself;
+    // the script's answers would then come back into FL as a controller.
+    if d.input.get(REPLY_PORT_NAME).and_then(|v| v.get("Enabled")).is_some_and(|v| v == "1") {
+        writes.push(Write { section: "MIDI input", device: REPLY_PORT_NAME, name: "Enabled", value: "0".into() });
+    }
     writes
 }
 
@@ -570,6 +575,27 @@ mod tests {
         );
         d.output.insert("R9 Chords Reply".into(), values(&[("Port", "236"), ("Sync", "1"), ("SendAllNotesOff", "1"), ("IDString", "-")]));
         assert_eq!(plan_devices(&d), vec![]);
+    }
+
+    /// What FL Studio 2026 had on a computer where the link never answered.
+    #[test]
+    fn fl_2026_reassigned_devices_are_put_right() {
+        let mut d = Devices::default();
+        d.input.insert(
+            "R9 Chords".into(),
+            values(&[("Type", "-3"), ("ScriptFolder", "R9 Chords Link"), ("IDString", "-"), ("ConnectionCounter", "33"), ("Port", "254"), ("Enabled", "1")]),
+        );
+        d.input.insert("R9 Chords Reply".into(), values(&[("Type", "0"), ("ScriptFolder", ""), ("Port", "254"), ("Enabled", "1")]));
+        for device in ["R9 Chords", "R9 Chords Reply"] {
+            d.output.insert(device.into(), values(&[("Port", "254"), ("Sync", "0"), ("SendAllNotesOff", "1"), ("IDString", "-")]));
+        }
+        assert_eq!(
+            plan_devices(&d),
+            vec![
+                Write { section: "MIDI output", device: "R9 Chords", name: "Port", value: "-1".into() },
+                Write { section: "MIDI input", device: "R9 Chords Reply", name: "Enabled", value: "0".into() },
+            ]
+        );
     }
 
     #[test]
