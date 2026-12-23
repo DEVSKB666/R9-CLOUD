@@ -79,7 +79,7 @@ pub async fn upload_plugin_icon(
     }
     let ext = icon_ext(&p.content_type).ok_or_else(|| ApiError::bad("Use a PNG, JPEG, WebP or SVG image"))?;
     let object_key = format!("plugin-icons/{key}.{ext}");
-    let url = storage::presign(&s.config, "PUT", &object_key, 900)?;
+    let url = storage::presign_project(&s.config, "PUT", &object_key, 900)?;
     sqlx::query(
         "INSERT INTO plugin_icons(plugin_key,display_name,object_key,source_url,state,created_at,updated_at) \
          VALUES($1,$1,$2,'','uploading',$3,$3) ON CONFLICT(plugin_key) DO UPDATE SET object_key=excluded.object_key,state='uploading',updated_at=excluded.updated_at",
@@ -114,7 +114,7 @@ pub async fn complete_plugin_icon(
         .ok_or_else(ApiError::not_found)?;
     let head = s
         .http
-        .head(storage::presign(&s.config, "HEAD", &object_key, 60)?)
+        .head(storage::presign_project(&s.config, "HEAD", &object_key, 60)?)
         .send()
         .await
         .map_err(|_| ApiError::bad("Could not verify the uploaded icon"))?;
@@ -200,7 +200,7 @@ async fn find_picture(s: &AppState, api_key: &str, key: &str, name: &str, native
         }
         let Some((ext, content_type)) = image_kind(&bytes) else { continue };
         let object_key = format!("plugin-icons/{key}.{ext}");
-        let url = storage::presign(&s.config, "PUT", &object_key, 900).map_err(|e| anyhow::anyhow!("presign PUT: {e:?}"))?;
+        let url = storage::presign_project(&s.config, "PUT", &object_key, 900).map_err(|e| anyhow::anyhow!("presign PUT: {e:?}"))?;
         let put = s.http.put(url).header("content-type", content_type).body(bytes).send().await?;
         anyhow::ensure!(put.status().is_success(), "object storage rejected the picture ({})", put.status());
         return Ok((object_key, candidate.source));
@@ -211,6 +211,10 @@ async fn find_picture(s: &AppState, api_key: &str, key: &str, name: &str, native
 /// Resolve the oldest pending plugin picture. Returns whether there was work.
 async fn resolve_one(s: &AppState) -> anyhow::Result<bool> {
     use sqlx::Row;
+    // A search costs a credit: never spend one with nowhere to put the picture.
+    if !storage::project_storage_ready(&s.config) {
+        return Ok(false);
+    }
     let Some(api_key) = crate::cover_search::key(s).await? else { return Ok(false) };
     let now_ms = now();
     if now_ms < crate::cover_search::KEY_REFUSED_UNTIL.load(Relaxed) {

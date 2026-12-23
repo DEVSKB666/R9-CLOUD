@@ -93,7 +93,7 @@ fn presign_get(s: &AppState, key: &str) -> Option<String> {
     if key.is_empty() {
         return None;
     }
-    storage::presign(&s.config, "GET", key, 900).ok()
+    storage::presign_project(&s.config, "GET", key, 900).ok()
 }
 
 fn project_json(r: &AnyRow, s: &AppState) -> ApiResult<Value> {
@@ -540,22 +540,36 @@ pub async fn delete_project(
     if let Some(file_id) = drive_storage::file_id(&source_key) {
         let _ = drive_storage::delete_file(&s, file_id).await;
     } else if !source_key.is_empty() {
-        if let Ok(url) = storage::presign(&s.config, "DELETE", &source_key, 60) {
+        if let Ok(url) = storage::presign_project(&s.config, "DELETE", &source_key, 60) {
             let _ = s.http.delete(url).send().await;
         }
     }
     let cover_key = row.try_get::<Option<String>, _>("cover_object_key").ok().flatten().unwrap_or_default();
     if !cover_key.is_empty() {
-        if let Ok(url) = storage::presign(&s.config, "DELETE", &cover_key, 60) {
+        if let Ok(url) = storage::presign_project(&s.config, "DELETE", &cover_key, 60) {
             let _ = s.http.delete(url).send().await;
         }
     }
+
+    let samples: Vec<String> = sqlx::query_scalar("SELECT preview_object_key FROM project_assets WHERE project_id=$1 AND preview_object_key<>''")
+        .bind(&project)
+        .fetch_all(&s.db)
+        .await?;
 
     let mut tx = s.db.begin().await?;
     sqlx::query("DELETE FROM projects WHERE id=$1").bind(&project).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM source_jobs WHERE id=$1").bind(format!("project-extract:{project}")).execute(&mut *tx).await?;
     crate::admin::audit(&mut tx, &owner.sub, "project.deleted", &project, Value::Null, json!({}), "Project deleted").await?;
     tx.commit().await?;
+    // The playable sample copies go too, without holding up the answer.
+    let state = s.clone();
+    tokio::spawn(async move {
+        for key in samples {
+            if let Ok(url) = storage::presign_project(&state.config, "DELETE", &key, 60) {
+                let _ = state.http.delete(url).send().await;
+            }
+        }
+    });
     Ok(Json(json!({"ok": true})))
 }
 

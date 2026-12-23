@@ -356,7 +356,7 @@ async fn download(s: &AppState, key: &str, dest: &Path) -> Result<()> {
     if let Some(file_id) = crate::drive_storage::file_id(key) {
         return crate::drive_storage::download_to(s, file_id, dest).await;
     }
-    let url = storage::presign(&s.config, "GET", key, 900).map_err(|e| anyhow::anyhow!("presign GET: {e:?}"))?;
+    let url = storage::presign_project(&s.config, "GET", key, 900).map_err(|e| anyhow::anyhow!("presign GET: {e:?}"))?;
     let mut resp = s.http.get(url).send().await?.error_for_status()?;
     let mut file = tokio::fs::File::create(dest).await?;
     while let Some(chunk) = resp.chunk().await? {
@@ -368,7 +368,7 @@ async fn download(s: &AppState, key: &str, dest: &Path) -> Result<()> {
 
 async fn put_object(s: &AppState, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<()> {
     ensure!(bytes.len() <= MAX_PREVIEW_BYTES, "sample too large for preview");
-    let url = storage::presign(&s.config, "PUT", key, 900).map_err(|e| anyhow::anyhow!("presign PUT: {e:?}"))?;
+    let url = storage::presign_project(&s.config, "PUT", key, 900).map_err(|e| anyhow::anyhow!("presign PUT: {e:?}"))?;
     let resp = s
         .http
         .put(url)

@@ -384,7 +384,10 @@ pub async fn run(s: AppState) -> Result<()> {
 async fn backfill_loop(s: &AppState) -> Result<()> {
     loop {
         if crate::connections::connected(&s.config) && !crate::connections::rejected(&s.config)? {
-            backfill(s).await?;
+            // A busy database must not end the worker: try again next round.
+            if let Err(error) = backfill(s).await {
+                tracing::warn!(%error, "Waveform backfill deferred");
+            }
         }
         tokio::time::sleep(Duration::from_secs(20)).await;
     }
@@ -397,13 +400,21 @@ async fn work_loop(s: &AppState) -> Result<()> {
             continue;
         }
         let start = std::time::Instant::now();
-        match work_one(s).await? {
+        let worked = match work_one(s).await {
+            Ok(worked) => worked,
+            Err(error) => {
+                tracing::warn!(%error, "Waveform worker paused");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+        };
+        match worked {
             Some(bytes) => {
                 let wait = Duration::from_secs_f64(bytes as f64 / 1_048_576.).saturating_sub(start.elapsed());
                 let deadline = tokio::time::Instant::now() + wait;
                 while tokio::time::Instant::now() < deadline {
                     let urgent: Option<i64> = sqlx::query_scalar("SELECT CAST(1 AS BIGINT) FROM source_jobs WHERE kind='waveform-v3' AND state='queued' AND next_attempt < -1000000000000 LIMIT 1")
-                        .fetch_optional(&s.db).await?;
+                        .fetch_optional(&s.db).await.unwrap_or(None);
                     if urgent.is_some() { break; }
                     tokio::time::sleep(deadline.saturating_duration_since(tokio::time::Instant::now()).min(Duration::from_millis(250))).await;
                 }

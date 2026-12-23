@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 
 /// What `project_extract` reads from a project ZIP.
 /// 2: FL 25.2+ projects, plugins named from their state, key from notes.
-const PROJECT_ANALYSIS: i64 = 2;
+/// 3: sample copies and pictures stored where only the preview bucket exists.
+const PROJECT_ANALYSIS: i64 = 3;
 /// Which audio files the decoders accept.
 /// 2: WAVs with a padded `fmt ` chunk, and Ogg Vorbis inside a WAV.
 const AUDIO_DECODER: i64 = 2;
@@ -58,6 +59,10 @@ pub(crate) async fn projects(s: &AppState) -> Result<u64> {
             .await?;
         crate::projects::enqueue_extract(&mut *tx, id).await.map_err(|e| anyhow!("{e:?}"))?;
     }
+    // Pictures that were given up on get a new chance; found ones are kept.
+    sqlx::query("UPDATE plugin_icons SET state='pending',attempts=0,next_attempt=0 WHERE state IN ('none','pending')")
+        .execute(&mut *tx)
+        .await?;
     if !ids.is_empty() {
         crate::admin::audit(&mut tx, "system", "project.processing", "projects", Value::Null, json!({"projects": ids.len(), "version": PROJECT_ANALYSIS}), "Project analysis improved")
             .await
