@@ -1017,7 +1017,7 @@ pub async fn resume_requested(app: tauri::AppHandle, state: State) {
 }
 
 #[cfg(test)]
-mod transfer_tests {
+pub(crate) mod transfer_tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::sync::Arc;
@@ -1051,7 +1051,7 @@ mod transfer_tests {
         assert_eq!(catalog_failure_status(&failure.into()), "offline");
     }
 
-    fn state(temp: &tempfile::TempDir, port: u16) -> State {
+    pub(crate) fn state(temp: &tempfile::TempDir, port: u16) -> State {
         let library = r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
             data_dir: temp.path().join("data"),
             music_dir: temp.path().join("music"),

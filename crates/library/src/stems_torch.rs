@@ -40,6 +40,11 @@ struct Api {
 
 /// libtorch does not unload cleanly, so each runtime stays loaded for the
 /// process lifetime (as FL Studio does).
+/// Whether the engine in `runtime_dir` can be opened on this computer.
+pub fn check(runtime_dir: &Path) -> Result<()> {
+    api(runtime_dir).map(|_| ())
+}
+
 fn api(runtime_dir: &Path) -> Result<&'static Api> {
     static LOADED: OnceLock<Mutex<Vec<(PathBuf, &'static Api)>>> = OnceLock::new();
     let loaded = LOADED.get_or_init(Default::default);

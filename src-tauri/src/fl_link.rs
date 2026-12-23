@@ -412,7 +412,7 @@ fn installed_copy(app: &tauri::AppHandle) -> PathBuf {
     app.state::<State>().library.config.data_dir.join("fl-link-installed.py")
 }
 
-fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
+pub(crate) fn status(app: &tauri::AppHandle, state: &State) -> LinkStatus {
     let settings = load_settings(state);
     let open = fl_files_open();
     let script = if open { hardware_dir(app).map(|d| d.join(LINK_FOLDER).join(LINK_FILE)) } else { Some(installed_copy(app)) };
@@ -525,6 +525,12 @@ fn auto_install(app: &tauri::AppHandle) {
     }
 }
 
+/// FL's MIDI settings as they were before R9 changed them.
+#[cfg(target_os = "windows")]
+fn fl_backups(state: &State) -> PathBuf {
+    state.library.config.data_dir.join("FL Studio backups")
+}
+
 /// Start the link at launch: install the FL scripts (not on macOS, where that
 /// waits for `use_fl_files`), open the ports and register the saved shortcut.
 pub fn start(app: &tauri::AppHandle, state: &State) {
@@ -538,9 +544,7 @@ pub fn start(app: &tauri::AppHandle, state: &State) {
         }
         crate::fl_devices::watch();
         #[cfg(target_os = "windows")]
-        if let Some(dir) = crate::logs::dir() {
-            crate::fl_windows::watch(dir.join("FL Studio backups"));
-        }
+        crate::fl_windows::watch(fl_backups(state));
     }
     if let Err(error) = ensure_ports(app) {
         tracing::info!(%error, "R9 Chords Link ports not open yet");
@@ -825,9 +829,8 @@ pub async fn fl_link_setup(app: tauri::AppHandle, state: tauri::State<'_, State>
             }
         }
         step("fl");
-        if let Some(dir) = crate::logs::dir() {
-            let _ = tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_fl(&dir.join("FL Studio backups"))).await;
-        }
+        let backups = fl_backups(&state);
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::fl_windows::configure_fl(&backups)).await;
         let script = install_link_script(&app);
         tracing::info!(script_ok = script.is_ok(), "setup: installed Link script");
     }

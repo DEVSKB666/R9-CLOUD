@@ -280,7 +280,7 @@ pub async fn stems_install(
     app: tauri::AppHandle,
     state: tauri::State<'_, State>,
 ) -> Response<assets::Status> {
-    assets::install(&app, &state).await.map_err(err)
+    assets::install(Some(&app), &state).await.map_err(err)
 }
 
 #[tauri::command]

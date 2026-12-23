@@ -14,6 +14,7 @@ const on: Handlers = {
   setupFl: vi.fn(),
   openLink: vi.fn(),
   recheckFl: vi.fn(),
+  chooseFl: vi.fn(),
 };
 const feature = (installed: boolean, supported = true) => ({ installed, supported, runtime: installed, model: installed, platform: "windows" });
 const fl = (patch: Partial<LinkStatus>): LinkStatus => ({

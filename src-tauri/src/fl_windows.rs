@@ -367,6 +367,33 @@ mod imp {
         out
     }
 
+    /// Files FL lists as recent (projects, and samples from its browser), of
+    /// every FL version. The registry holds what reg.xml does on a Mac.
+    pub fn fl_recent_files() -> Vec<PathBuf> {
+        fn walk(key: &RegKey, depth: usize, out: &mut Vec<PathBuf>) {
+            for (name, _) in key.enum_values().flatten() {
+                let Ok(value) = key.get_value::<String, _>(&name) else { continue };
+                let path = PathBuf::from(value.trim().trim_matches('"'));
+                let known = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) || r9_cloud_library::flp::is_audio(&path);
+                if known && path.is_absolute() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+            if depth > 0 {
+                for sub in key.enum_keys().flatten() {
+                    if let Ok(sub) = key.open_subkey_with_flags(&sub, KEY_READ) {
+                        walk(&sub, depth - 1, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) {
+            walk(&key, 6, &mut out);
+        }
+        out
+    }
+
     /// Paths FL Studio recorded in the registry: its shared paths (user data
     /// folder, program) and the install folders of FL Studio's uninstall
     /// entries. Callers check which of them exist.
@@ -443,7 +470,7 @@ mod imp {
     }
 
     /// FL versions on this computer that have MIDI device settings.
-    fn fl_versions() -> Vec<String> {
+    pub fn fl_versions() -> Vec<String> {
         let Ok(image_line) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) else {
             return Vec::new();
         };

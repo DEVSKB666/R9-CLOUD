@@ -59,6 +59,7 @@ mod sampledrive_import;
 mod source_delivery;
 pub mod sources;
 pub mod storage;
+pub mod support;
 use axum::{
     extract::DefaultBodyLimit,
     http::{HeaderValue, Method},
@@ -520,6 +521,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/capabilities", get(routes::health))
         .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
+        .route("/v1/support/reports", post(support::report))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
         .route("/v1/admin/waveforms", get(waveforms::status))

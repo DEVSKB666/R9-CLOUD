@@ -101,6 +101,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test -p r9-cloud -p r9-cloud-library --locked
+      # The way a user gets the AI models: download, unpack, load and run.
+      - run: cargo test -p r9-cloud --bin r9-cloud --locked chord_ai::tests::installs -- --ignored --nocapture
       # No installer is built in CI while the system is being tested; release.yml
       # builds installers only when a v* tag is pushed.
   secrets:

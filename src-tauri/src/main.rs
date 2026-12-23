@@ -17,6 +17,7 @@ mod playback_issue;
 mod presets;
 mod legacy;
 mod updates;
+mod diagnose;
 mod logs;
 mod remote;
 mod chords;
@@ -863,7 +864,9 @@ fn main() {
             fl_link::fl_link_install,
             fl_link::fl_link_setup,
             open_help_link,
-            logs::open_logs_folder,
+            diagnose::system_diagnose,
+            diagnose::send_problem_report,
+            chords::fl_choose_path,
             logs::log_client_error,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,

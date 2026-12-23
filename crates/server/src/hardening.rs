@@ -78,7 +78,10 @@ pub async fn rate_limit(State(limits): State<Limits>, request: Request<Body>, ne
     if path == "/v1/auth/session/refresh" {
         key.push_str("|refresh");
     }
-    let limiter = if path.starts_with("/v1/auth/") {
+    if path == "/v1/support/reports" {
+        key.push_str("|report");
+    }
+    let limiter = if path.starts_with("/v1/auth/") || path == "/v1/support/reports" {
         &limits.auth
     } else if path == "/v1/previews/lookup" && !request.headers().contains_key(header::AUTHORIZATION) {
         &limits.guest

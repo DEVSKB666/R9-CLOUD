@@ -103,6 +103,10 @@ jobs:
           if [[ "${{ matrix.platform }}" == windows-* ]]; then
             cp build/Release/r9stems.dll runtime/
             cp libtorch/lib/*.dll runtime/
+            # The Visual C++ files libtorch needs: a new computer does not have them.
+            vs="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)"
+            crt="$(ls -d "$(cygpath -u "$vs")"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -1)"
+            cp "$crt"/{msvcp140,msvcp140_1,vcruntime140,vcruntime140_1}.dll runtime/
           else
             cp build/libr9stems.dylib runtime/
             cp libtorch/lib/*.dylib runtime/
