@@ -12,9 +12,11 @@ import {
   ChevronDown,
   Clock,
   Download,
+  FolderOpen,
   Link2,
   Loader2,
   Music,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -55,6 +57,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   const [urlMode, setUrlMode] = useState(false);
   const [ready, setReady] = useState<boolean | null>(null);
   const [initializing, setInitializing] = useState(false);
+  const [downloadDir, setDownloadDir] = useState<string>("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Check if downloader is ready on mount.
@@ -62,6 +65,9 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
     invoke<{ ready: boolean }>("downloader_status")
       .then((s) => setReady(s.ready))
       .catch(() => setReady(false));
+    invoke<string>("downloader_get_dir")
+      .then(setDownloadDir)
+      .catch(() => {});
   }, []);
 
   // Listen to progress events.
@@ -166,8 +172,45 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
     setJobs((prev) => prev.filter((j) => j.status !== "done" && j.status !== "failed"));
   }, []);
 
+  const handleRetry = useCallback(
+    async (jobId: string) => {
+      try {
+        const newId = await invoke<string | null>("downloader_retry", { jobId });
+        if (newId) {
+          // Refresh job list to show the retried job.
+          const updated = await invoke<DownloadJob[]>("downloader_list_jobs");
+          setJobs(updated);
+          notify(t("Retrying download…"));
+        }
+      } catch (e) {
+        notify(String(e), true);
+      }
+    },
+    [notify],
+  );
+
+  const handleReveal = useCallback(async (path: string) => {
+    await invoke("downloader_reveal", { path }).catch(() => {});
+  }, []);
+
+  const handleChooseDir = useCallback(async () => {
+    try {
+      const dir = await invoke<string | null>("downloader_choose_dir");
+      if (dir) {
+        setDownloadDir(dir);
+        notify(`${t("Download folder")}: ${dir}`);
+      }
+    } catch (e) {
+      notify(String(e), true);
+    }
+  }, [notify]);
+
   const activeService = getServiceMeta(service);
   const hasFinished = jobs.some((j) => j.status === "done" || j.status === "failed");
+  const doneCount = jobs.filter((j) => j.status === "done").length;
+  const activeCount = jobs.filter(
+    (j) => j.status === "downloading" || j.status === "converting" || j.status === "queued",
+  ).length;
 
   // Setup screen if binaries aren't ready.
   if (ready === false) {
@@ -188,6 +231,13 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
               "First-time setup: install the audio engine (yt-dlp + ffmpeg). This takes about 30 seconds.",
             )}
           </p>
+          <div className="dl-setup-services">
+            {SERVICES.slice(0, 6).map((s) => (
+              <span key={s.id} className="dl-setup-service-badge">
+                <ServiceIcon service={s.id} size={22} />
+              </span>
+            ))}
+          </div>
           <button className="dl-setup-button" onClick={handleInit} disabled={initializing}>
             {initializing ? (
               <>
@@ -220,20 +270,27 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
     <div className="dl-page">
       {/* ─── Header ─── */}
       <header className="dl-header">
-        <div className="dl-header-title">
-          <Download size={22} />
-          <h2>{t("Music Downloader")}</h2>
+        <div className="dl-header-row">
+          <div className="dl-header-title">
+            <Download size={22} />
+            <h2>{t("Music Downloader")}</h2>
+          </div>
+          <button className="dl-folder-btn" onClick={handleChooseDir} title={t("Download folder")}>
+            <FolderOpen size={15} />
+            <span className="dl-folder-path">{downloadDir.split("/").pop() || "downloads"}</span>
+          </button>
         </div>
         <div className="dl-header-badges">
           {SERVICES.map((s) => (
-            <span
+            <button
               key={s.id}
-              className="dl-service-pill"
+              className={`dl-service-pill ${s.id === service ? "active" : ""}`}
               style={{ "--svc-color": s.color } as React.CSSProperties}
+              onClick={() => setService(s.id)}
             >
               <ServiceIcon service={s.id} size={14} />
               <span>{s.label}</span>
-            </span>
+            </button>
           ))}
         </div>
       </header>
@@ -359,6 +416,28 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
       )}
 
       <div className="dl-content">
+        {/* ─── Stats Bar ─── */}
+        {jobs.length > 0 && (
+          <div className="dl-stats-bar">
+            {activeCount > 0 && (
+              <span className="dl-stat dl-stat-active">
+                <Loader2 size={13} className="spin" />
+                {activeCount} {t("active")}
+              </span>
+            )}
+            {doneCount > 0 && (
+              <span className="dl-stat dl-stat-done">
+                <CheckCircle2 size={13} />
+                {doneCount} {t("completed")}
+              </span>
+            )}
+            <span className="dl-stat dl-stat-folder" title={downloadDir}>
+              <FolderOpen size={13} />
+              {downloadDir.split("/").pop() || "downloads"}
+            </span>
+          </div>
+        )}
+
         {/* ─── Search Results ─── */}
         {results.length > 0 && (
           <section className="dl-results">
@@ -435,7 +514,12 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
             <div className="dl-queue-list">
               <AnimatePresence>
                 {jobs.map((job) => (
-                  <DownloadJobCard key={job.id} job={job} />
+                  <DownloadJobCard
+                    key={job.id}
+                    job={job}
+                    onRetry={handleRetry}
+                    onReveal={handleReveal}
+                  />
                 ))}
               </AnimatePresence>
             </div>
@@ -456,11 +540,18 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
             </p>
             <div className="dl-empty-services">
               {SERVICES.map((s) => (
-                <div key={s.id} className="dl-empty-service">
+                <button
+                  key={s.id}
+                  className="dl-empty-service"
+                  onClick={() => {
+                    setService(s.id);
+                    inputRef.current?.focus();
+                  }}
+                >
                   <ServiceIcon service={s.id} size={28} />
                   <span>{s.label}</span>
                   <small>{s.maxQuality}</small>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -470,8 +561,16 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   );
 }
 
-/** Individual download job card with progress. */
-function DownloadJobCard({ job }: { job: DownloadJob }) {
+/** Individual download job card with progress, retry, and reveal. */
+function DownloadJobCard({
+  job,
+  onRetry,
+  onReveal,
+}: {
+  job: DownloadJob;
+  onRetry: (id: string) => void;
+  onReveal: (path: string) => void;
+}) {
   const meta = getServiceMeta(job.service);
   const pct = Math.round(job.progress * 100);
   const isDone = job.status === "done";
@@ -510,6 +609,26 @@ function DownloadJobCard({ job }: { job: DownloadJob }) {
             {job.quality === "lossless" ? "Lossless" : job.quality === "high" ? "320kbps" : "256kbps"}
           </span>
         </div>
+      </div>
+      <div className="dl-job-actions">
+        {isDone && job.output_path && (
+          <button
+            className="dl-action-btn dl-action-reveal"
+            onClick={() => onReveal(job.output_path!)}
+            title={t("Show in folder")}
+          >
+            <FolderOpen size={14} />
+          </button>
+        )}
+        {isFailed && (
+          <button
+            className="dl-action-btn dl-action-retry"
+            onClick={() => onRetry(job.id)}
+            title={t("Retry")}
+          >
+            <RefreshCw size={14} />
+          </button>
+        )}
       </div>
       <div className="dl-job-status">
         {isDone ? (

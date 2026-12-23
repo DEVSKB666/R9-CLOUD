@@ -897,6 +897,9 @@ fn main() {
             downloader::commands::downloader_set_dir,
             downloader::commands::downloader_status,
             downloader::commands::downloader_init,
+            downloader::commands::downloader_choose_dir,
+            downloader::commands::downloader_reveal,
+            downloader::commands::downloader_retry,
         ])
         .build(tauri::generate_context!())
         .expect("R9-CLOUD failed to launch")

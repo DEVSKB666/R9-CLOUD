@@ -18,6 +18,13 @@
   gap: 14px;
 }
 
+.dl-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .dl-header-title {
   display: flex;
   align-items: center;
@@ -36,10 +43,12 @@
   gap: 6px;
 }
 
-.dl-service-pill {
+.dl-service-pill,
+button.dl-service-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  cursor: pointer;
   padding: 3px 10px 3px 6px;
   border-radius: 100px;
   background: var(--field);
@@ -53,6 +62,12 @@
 .dl-service-pill:hover {
   border-color: var(--svc-color, var(--signal));
   background: color-mix(in srgb, var(--svc-color, var(--signal)) 8%, transparent);
+}
+
+.dl-service-pill.active {
+  border-color: var(--svc-color, var(--signal));
+  background: color-mix(in srgb, var(--svc-color, var(--signal)) 14%, transparent);
+  color: var(--text);
 }
 
 /* ─── Search Row ─── */
@@ -455,7 +470,7 @@
 
 .dl-job-card {
   display: grid;
-  grid-template-columns: 44px 1fr auto;
+  grid-template-columns: 44px 1fr auto auto;
   gap: 10px;
   align-items: center;
   padding: 8px 12px;
@@ -778,4 +793,140 @@
   .dl-result-duration {
     display: none;
   }
+
+  .dl-job-card {
+    grid-template-columns: 44px 1fr auto auto;
+  }
+}
+
+/* ─── Folder Button ─── */
+
+.dl-folder-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--field);
+  color: var(--muted);
+  font: 400 0.78rem / 1 var(--font-ui);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.dl-folder-btn:hover {
+  border-color: var(--glass-border);
+  color: var(--text);
+}
+
+.dl-folder-path {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── Stats Bar ─── */
+
+.dl-stats-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: var(--r-control);
+  background: var(--field);
+  border: 1px solid var(--border);
+}
+
+.dl-stat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--dim);
+}
+
+.dl-stat-active {
+  color: var(--signal);
+}
+
+.dl-stat-done {
+  color: var(--success);
+}
+
+.dl-stat-folder {
+  margin-left: auto;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── Job Action Buttons ─── */
+
+.dl-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dl-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.dl-action-reveal {
+  color: var(--pulse);
+}
+
+.dl-action-reveal:hover {
+  background: var(--pulse-soft);
+  border-color: var(--pulse);
+}
+
+.dl-action-retry {
+  color: var(--signal);
+}
+
+.dl-action-retry:hover {
+  background: var(--signal-soft);
+  border-color: var(--signal);
+}
+
+.dl-action-btn:active {
+  transform: scale(0.9);
+}
+
+/* ─── Setup Services Row ─── */
+
+.dl-setup-services {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.dl-setup-service-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  transition: transform 0.2s;
+}
+
+.dl-setup-service-badge:hover {
+  transform: scale(1.1);
 }

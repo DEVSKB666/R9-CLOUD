@@ -271,6 +271,31 @@ impl DownloadManager {
         }
         false
     }
+
+    /// Retry a failed job — clone its metadata, re-enqueue, and remove the old one.
+    /// Returns the new job ID, or `None` if the original was not found/not failed.
+    pub async fn retry_job(&self, job_id: &str) -> Option<String> {
+        let old = {
+            let jobs = self.jobs.read().await;
+            jobs.get(job_id).cloned()
+        };
+        let old = old.filter(|j| j.status == DownloadStatus::Failed)?;
+        // Remove the failed job.
+        self.jobs.write().await.remove(job_id);
+        // Re-enqueue with the same parameters.
+        let result = SearchResult {
+            id: old.id.clone(),
+            title: old.title,
+            artist: old.artist,
+            album: old.album,
+            duration_secs: None,
+            thumbnail: old.thumbnail,
+            url: old.url,
+            service: old.service,
+        };
+        let new_id = self.enqueue(&result, old.quality).await;
+        Some(new_id)
+    }
 }
 
 // Needs Clone for the jobs RwLock sharing — wrap in Arc at the state level.

@@ -125,3 +125,51 @@ pub async fn downloader_init(
     state.ffmpeg_binary().await.map_err(err)?;
     Ok(())
 }
+
+/// Open a native folder picker and set the download directory.
+#[tauri::command]
+pub async fn downloader_choose_dir(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<Option<String>> {
+    let current = state.download_dir.read().await.clone();
+    let folder = rfd::AsyncFileDialog::new()
+        .set_title("Choose download folder")
+        .set_directory(&current)
+        .pick_folder()
+        .await;
+    match folder {
+        Some(f) => {
+            let path = f.path().to_path_buf();
+            state.set_download_dir(path.clone()).await;
+            Ok(Some(path.to_string_lossy().to_string()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Reveal a downloaded file in the system file manager.
+#[tauri::command]
+pub async fn downloader_reveal(path: String) -> Res<()> {
+    let p = std::path::Path::new(&path);
+    if p.exists() {
+        // Open the parent directory (or the file itself with the system handler).
+        if let Some(parent) = p.parent() {
+            open::that(parent).map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Retry a failed download by re-enqueuing it.
+#[tauri::command]
+pub async fn downloader_retry(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    job_id: String,
+) -> Res<Option<String>> {
+    let new_id = state.retry_job(&job_id).await;
+    if new_id.is_some() {
+        state.inner().pump(app);
+    }
+    Ok(new_id)
+}
