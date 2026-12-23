@@ -65,7 +65,8 @@ MENU_RETRY = 0.45  # no menu yet: show the piano roll again and press once more
 MENU_TRIES = 10  # FL may still be coming to the front: keep trying for ~4.5 s
 SCRIPT_WAIT = 8.0  # seconds for the chords script to report its edit
 SETTLE = 0.03  # seconds after FL's edit report before going on
-STATE = {"job": None, "changed": None,
+LEDS_WAIT = 1.0  # seconds before "LEDs changed" alone counts as the script's edit
+STATE = {"job": None, "changed": None, "leds": False,
          # Sent by R9-CLOUD with each key press.
          "chord_channel": None}
 TRACE = []  # what happened since the last key press, for R9-CLOUD to explain failures
@@ -335,6 +336,25 @@ def wipe_others(keep, steps):
                 channels.setGridBit(channel, s, 0)
 
 
+def undo_mark():
+    """Where FL's undo history is: a script's edit moves it in every version."""
+    try:
+        return general.getUndoHistoryPos(), general.getUndoHistoryCount()
+    except Exception:
+        return None
+
+
+def edit_seen(job, now):
+    """FL Studio 2025 reports a script's edit only as "LEDs changed", which other
+    things cause too, so the undo history tells. A full history stays the same:
+    then that report is enough after a while."""
+    if undo_mark() != job["undo"]:
+        return "undo history"
+    if STATE["leds"] and now - job["since"] > LEDS_WAIT:
+        return "leds"
+    return None
+
+
 def close_menu():
     if ui.isInPopupMenu():
         ui.escape()  # ui.closeAllMenu() leaves the Tools menu open in FL 2026
@@ -445,11 +465,17 @@ def step():
                                                                  ui.getVisible(midi.widPianoRoll)))
                 finish(False, "FL Studio's piano roll did not answer. Open the piano roll of your bass (F7), click inside it, then press the key again.")
             return
+        job["undo"] = undo_mark()
+        STATE["leds"] = False
         ui.up()  # from no selection, Up selects the last item: the R9 chords script
         job.update(step="wait", since=now)  # FL may report the edit while Enter runs the script
         ui.enter()
         note("chords script started (%d ms)" % elapsed(job))
     elif job["step"] == "wait":
+        seen = edit_seen(job, now) if STATE["changed"] is None else None
+        if seen:
+            note("FL changed (%s)" % seen)
+            STATE["changed"] = now
         changed = STATE["changed"]
         if changed is None:
             if now - job["since"] > 0.3 and not piano_roll_has_focus():
@@ -515,6 +541,8 @@ def OnRefresh(flags):
     if job is not None and job["step"] == "wait" and flags & NOTES_CHANGED:
         note("FL changed flags=%d" % flags)
         STATE["changed"] = time.time()
+    elif flags & 256:  # HW_Dirty_LEDs
+        STATE["leds"] = True
 
 
 def OnIdle():

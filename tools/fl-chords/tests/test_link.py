@@ -25,6 +25,7 @@ CHORD_COLOR = 5
 
 class FakeFL(object):
     def __init__(self, channel_names=("Bass", "Keys")):
+        self.undo, self.undo_step, self.edit_flags = 5, 0, 0x20000 | 256
         self.pattern_names = {1: "Bass"}
         self.current = 1
         self.channels = list(channel_names)
@@ -71,6 +72,7 @@ class FakeFL(object):
         general = types.ModuleType("general")
         general.getVersion = lambda: 44
         general.getChangedFlag = lambda: 1
+        general.getUndoHistoryPos = general.getUndoHistoryCount = lambda: fl.undo
         fl.rec_events = []
         general.processRECEvent = lambda event, value, flags: fl.rec_events.append((event, value, flags))
 
@@ -175,7 +177,8 @@ class FakeFL(object):
                 fake_flpianoroll.Utils.ShowMessage = saved
             if messages:
                 fl.focused_form = -1  # FL's message box has the focus
-            fl.link["OnRefresh"](0x20000 | 256)
+            fl.undo += fl.undo_step
+            fl.link["OnRefresh"](fl.edit_flags)
             if fl.link["STATE"]["changed"] is not None:
                 fl.link["STATE"]["changed"] -= 1  # as if a moment passed
 
@@ -261,6 +264,18 @@ class OneKey(unittest.TestCase):
         self.assertEqual((self.fl.current, self.fl.selected, self.fl.roll_channel), (1, 0, 0))  # back on the bass
         self.assertEqual(self.fl.menu_items, 2)
         self.assertFalse(self.fl.menu_open)
+
+    def test_fl_2025_reports_the_edit_only_in_its_undo_history(self):
+        self.fl.undo_step, self.fl.edit_flags = 1, 256
+        self.slow_clock()
+        self.press_key()
+        self.assertTrue(replies(self.fl, 0x11)[-1]["ok"], replies(self.fl, 0x11))
+
+    def test_a_full_undo_history_still_ends(self):
+        self.fl.undo_step, self.fl.edit_flags = 0, 256
+        self.slow_clock()
+        self.press_key()
+        self.assertTrue(replies(self.fl, 0x11)[-1]["ok"], replies(self.fl, 0x11))
 
     def test_a_press_is_quick_and_reports_how_long_it_took(self):
         body = json.dumps({"menu_ok": True}).encode("ascii")
