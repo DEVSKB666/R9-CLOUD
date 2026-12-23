@@ -24,6 +24,11 @@ on:
         description: Publish to R9-CLOUD-releases (tag stems-v1)
         type: boolean
         default: false
+      only:
+        description: Publish only this platform and keep the published ones of the others
+        type: choice
+        options: [all, windows-x86_64, macos-aarch64, macos-x86_64]
+        default: all
       reuse_model:
         description: Use the published htdemucs.ts.pt instead of exporting it again (installed apps keep their model)
         type: boolean
@@ -91,7 +96,8 @@ jobs:
       - name: Fetch libtorch
         run: |
           curl -fsSL -o libtorch.zip "${{ matrix.libtorch }}"
-          unzip -q libtorch.zip
+          # The Windows runner has no unzip; its own tar reads zip files.
+          if [[ "$RUNNER_OS" == Windows ]]; then /c/Windows/System32/tar.exe -xf libtorch.zip; else unzip -q libtorch.zip; fi
       - name: Build r9stems
         run: |
           cmake -S native/r9stems -B build -DCMAKE_BUILD_TYPE=Release \
@@ -103,6 +109,10 @@ jobs:
           if [[ "${{ matrix.platform }}" == windows-* ]]; then
             cp build/Release/r9stems.dll runtime/
             cp libtorch/lib/*.dll runtime/
+            # The Visual C++ files libtorch needs: a new computer does not have them.
+            vs="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)"
+            crt="$(ls -d "$(cygpath -u "$vs")"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -1)"
+            cp "$crt"/{msvcp140,msvcp140_1,vcruntime140,vcruntime140_1}.dll runtime/
           else
             cp build/libr9stems.dylib runtime/
             cp libtorch/lib/*.dylib runtime/
@@ -143,9 +153,12 @@ jobs:
         with:
           path: artifacts
       - name: Collect and write manifest
+        env:
+          ONLY: ${{ inputs.only || 'all' }}
         run: |
           mkdir -p out
           find artifacts -type f \( -name '*.zip' -o -name '*.pt' \) -exec cp {} out/ \;
+          if [ "$ONLY" != all ]; then find out -name 'runtime-*.zip' ! -name "runtime-$ONLY.zip" -delete; fi
           ls out/runtime-*.zip >/dev/null 2>&1 || { echo "No runtime built"; exit 1; }
           curl -fsSL -o published.json \
             https://github.com/DEVSKB666/R9-CLOUD-releases/releases/download/stems-v1/stems-manifest.json || echo '{}' > published.json

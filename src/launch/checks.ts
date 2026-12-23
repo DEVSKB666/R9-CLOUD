@@ -61,6 +61,7 @@ export interface Handlers {
   setupFl: () => void;
   openLink: (name: "loopmidi") => void;
   recheckFl: () => void;
+  chooseFl: () => void;
 }
 type Work = Partial<Record<ItemId, { progress: number | null } | undefined>>;
 type Errors = Partial<Record<ItemId, string>>;
@@ -79,7 +80,7 @@ export function readinessItems(f: Facts, on: Handlers, work: Work = {}, errors: 
         : {
             id: "account",
             title: t("Account"),
-            detail: withError("account", t("Sign in to play and download sounds from the cloud library.")),
+            detail: withError("account", t("Browse and preview without an account. Sign in to drag sounds into your DAW.")),
             state: busy("account") ? "working" : "attention",
             actions: busy("account") ? [] : [{ label: t("Sign in with Google"), run: on.signIn, primary: true }],
           },
@@ -158,9 +159,9 @@ export function readinessItems(f: Facts, on: Handlers, work: Work = {}, errors: 
     items.push({
       id: "fl",
       title: t("FL Studio link"),
-      detail: t("FL Studio was not found. Open FL Studio once on this computer, then check again."),
+      detail: withError("fl", t("FL Studio was not found. Open FL Studio once, or choose FL64.exe yourself.")),
       state: "optional",
-      actions: [{ label: t("Check again"), run: on.recheckFl }],
+      actions: [{ label: t("Choose FL Studio"), run: on.chooseFl }, { label: t("Check again"), run: on.recheckFl }],
     });
   else if (!f.fl.scriptUpToDate)
     items.push({
@@ -298,6 +299,7 @@ export function useReadiness() {
     setupFl: () => task("fl", async () => patch({ fl: await call<LinkStatus>("fl_link_setup") })),
     openLink: (name) => void call("open_help_link", { name }).catch(() => {}),
     recheckFl: checkFl,
+    chooseFl: () => void call<boolean>("fl_choose_path").then((chosen) => { if (chosen) checkFl(); }).catch((e) => setErrors((x) => ({ ...x, fl: t(errorMessage(e)) }))),
   };
   const items = readinessItems(facts, handlers, work, errors);
   return { items, refresh, busy: Object.values(work).some(Boolean) };

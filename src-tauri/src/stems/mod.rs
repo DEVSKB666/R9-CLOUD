@@ -30,7 +30,41 @@ fn player() -> &'static player::StemPlayer {
     PLAYER.get_or_init(Default::default)
 }
 
-/// The loaded network is kept for the session; loading costs a few seconds.
+/// How long the loaded networks stay after the last job. Loading again costs a
+/// few seconds; keeping them costs hundreds of MB.
+const KEEP_MODELS: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Counts jobs that started or ended, so an old timer knows it is out of date.
+static USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Held while a job uses the networks; frees them a while after the last one.
+pub(crate) struct UsingModels;
+impl UsingModels {
+    pub(crate) fn begin() -> Self {
+        USES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for UsingModels {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        let mine = USES.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            std::thread::sleep(KEEP_MODELS);
+            if USES.load(Ordering::SeqCst) != mine {
+                return;
+            }
+            // Busy again right now: that job sets its own timer when it ends.
+            if let Ok(mut model) = model_cache().try_lock() {
+                *model = None;
+            }
+            crate::chord_ai::release_models();
+            tracing::info!("AI models released");
+        });
+    }
+}
+
+/// The loaded network, kept between jobs that follow each other.
 pub(crate) fn model_cache() -> &'static Mutex<Option<TorchModel>> {
     static MODEL: OnceLock<Mutex<Option<TorchModel>>> = OnceLock::new();
     MODEL.get_or_init(|| Mutex::new(None))
@@ -176,6 +210,7 @@ fn run_job(
             json!({"jobId": job_id, "stage": stage, "done": done, "total": total, "song": song}),
         );
     };
+    let _using = UsingModels::begin();
     progress("decoding", 0, 0);
     let audio = decode_long(source)?;
     let total = planned_segments(&audio, options);
@@ -280,7 +315,7 @@ pub async fn stems_install(
     app: tauri::AppHandle,
     state: tauri::State<'_, State>,
 ) -> Response<assets::Status> {
-    assets::install(&app, &state).await.map_err(err)
+    assets::install(Some(&app), &state).await.map_err(err)
 }
 
 #[tauri::command]

@@ -5517,8 +5517,10 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "webview2-com",
  "whoami",
  "winapi",
+ "windows-core 0.62.2",
  "winreg 0.55.0",
  "zip 2.6.1",
 ]

@@ -1,6 +1,6 @@
-import { AudioLines, Check, FolderOpen, CircleAlert, Cloud, HardDrive, LoaderCircle, Minus, Music4, Piano, RefreshCw, UserRound, Zap } from "lucide-react";
-import type { ReactNode } from "react";
-import { call } from "../lib/api";
+import { AudioLines, Check, CircleAlert, Cloud, HardDrive, LoaderCircle, Minus, Music4, Piano, RefreshCw, Send, Stethoscope, UserRound, Zap } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { call, errorMessage } from "../lib/api";
 import { t } from "../lib/i18n";
 import { brand } from "./members";
 import { markReady, useReadiness, type Item, type ItemId } from "./checks";
@@ -111,6 +111,89 @@ export function ReadinessScreen({ onDone }: { onDone: () => void }) {
   );
 }
 
+interface CheckResult {
+  id: string;
+  ok: boolean | null;
+  detail: string;
+}
+const CHECK_TITLES: Record<string, string> = {
+  app: "App version",
+  "fl-app": "FL Studio program",
+  "fl-data": "FL Studio settings folder",
+  "fl-versions": "FL Studio versions",
+  "midi-driver": "MIDI cable software",
+  "midi-ports": "R9 Chords MIDI ports",
+  "fl-script": "R9 script in FL Studio",
+  "fl-reply": "Answer from FL Studio",
+  "model-download": "Model download server",
+  disk: "Free space",
+  "ai-engine": "AI engine",
+};
+
+/** What was found on this computer, step by step, and one button to tell the team. */
+function Diagnose() {
+  const [checks, setChecks] = useState<CheckResult[] | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState<"" | "check" | "send">("");
+  const [message, setMessage] = useState("");
+  const run = async (kind: "check" | "send", job: () => Promise<void>) => {
+    setBusy(kind);
+    setMessage("");
+    try {
+      await job();
+    } catch (e) {
+      setMessage(t(errorMessage(e)));
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <>
+      {checks && (
+        <ul className="ready-list">
+          {checks.map((c) => (
+            <li key={c.id} className="ready-row" data-state={c.ok === false ? "attention" : c.ok ? "ready" : "optional"}>
+              <span className="ready-icon" aria-hidden>
+                {c.ok === false ? <CircleAlert size={18} /> : c.ok ? <Check size={18} /> : <Minus size={18} />}
+              </span>
+              <div className="ready-text">
+                <strong>{t(CHECK_TITLES[c.id] ?? c.id)}</strong>
+                <span>{t(c.detail)}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <label className="form-field">
+        {t("What happened? (optional)")}
+        <textarea rows={2} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <footer className="ready-foot">
+        <span role="status">
+          {message || t("A report holds this check and what the app did since it opened. No email, password or file is sent.")}
+        </span>
+        <button type="button" className="button secondary" disabled={!!busy} onClick={() => void run("check", async () => setChecks(await call<CheckResult[]>("system_diagnose")))}>
+          {busy === "check" ? <LoaderCircle size={15} className="spin" /> : <Stethoscope size={15} />} {t("Check this computer")}
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={!!busy}
+          onClick={() =>
+            void run("send", async () => {
+              await call("send_problem_report", { note });
+              setNote("");
+              setMessage(t("Report sent"));
+            })
+          }
+        >
+          {busy === "send" ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />} {t("Send problem report")}
+        </button>
+      </footer>
+    </>
+  );
+}
+
 /** Settings → System check: the same list, any time. */
 export function ReadinessPanel() {
   const { items, refresh } = useReadiness();
@@ -131,11 +214,9 @@ export function ReadinessPanel() {
         </header>
         <ReadinessList items={items} />
         <footer className="ready-foot">
-          <span>{t("Something not working? Send the log file to support.")}</span>
-          <button type="button" className="button secondary" onClick={() => void call("open_logs_folder").catch(() => {})}>
-            <FolderOpen size={15} /> {t("Open log folder")}
-          </button>
+          <span>{t("Something not working? Check this computer, or send the result to the team.")}</span>
         </footer>
+        <Diagnose />
       </section>
     </div>
   );

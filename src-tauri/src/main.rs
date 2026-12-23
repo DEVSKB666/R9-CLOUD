@@ -18,11 +18,14 @@ mod playback_issue;
 mod presets;
 mod legacy;
 mod updates;
+mod diagnose;
 mod logs;
 mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
+#[cfg(target_os = "windows")]
+mod fl_process;
 mod fl_windows;
 mod stems;
 mod chord_ai;
@@ -173,8 +176,8 @@ fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool>
     state.library.favorite(&id).map_err(err)
 }
 #[tauri::command]
-async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Value> {
-    let result = drive::sync_catalog(&state).await.map_err(|error| {
+async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>, full: Option<bool>) -> Response<Value> {
+    let result = drive::sync_catalog(&state, Some(&app), full.unwrap_or(false)).await.map_err(|error| {
         let status = drive::catalog_failure_status(&error);
         let _ = app.emit("catalog-status", json!({ "status": status }));
         err(error)
@@ -522,7 +525,7 @@ async fn save_settings(
             .library
             .connect()
             .map_err(err)?
-            .execute("DELETE FROM settings WHERE key='remote_catalog_cursor'", [])
+            .execute("DELETE FROM settings WHERE key IN('remote_catalog_cursor','catalog_full_cursor','catalog_full_counts')", [])
             .map_err(err)?;
     }
     settings.vps_auth_issuer = if old.api_url == settings.api_url {
@@ -869,7 +872,9 @@ fn main() {
             fl_link::fl_link_install,
             fl_link::fl_link_setup,
             open_help_link,
-            logs::open_logs_folder,
+            diagnose::system_diagnose,
+            diagnose::send_problem_report,
+            chords::fl_choose_path,
             logs::log_client_error,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
@@ -922,6 +927,17 @@ fn main() {
                         if settings.theme == "system" {
                             let _ = appearance::refresh_material(&window, &settings);
                         }
+                    }
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Resized(_), .. } = &event {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static HIDDEN: AtomicBool = AtomicBool::new(false);
+                if let Some(window) = app.get_webview_window("main").filter(|_| label == "main") {
+                    let hidden = window.is_minimized().unwrap_or(false);
+                    if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
+                        appearance::trim_memory(&window, hidden);
                     }
                 }
             }

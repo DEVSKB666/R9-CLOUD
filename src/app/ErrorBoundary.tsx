@@ -1,9 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { RotateCcw, FolderOpen } from "lucide-react";
+import { RotateCcw, Send } from "lucide-react";
 import { call } from "../lib/api";
 import { t } from "../lib/i18n";
 
-/** Sends an error from the window to the app's log file; never throws. */
+/** Sends an error from the window to the app's in-memory log; never throws. */
 export function logClientError(kind: string, error: unknown, stack?: string) {
   const message = error instanceof Error ? error.message : String(error);
   const trace = stack ?? (error instanceof Error ? error.stack : undefined);
@@ -19,7 +19,7 @@ export function installErrorLogging(target: Window = window) {
   target.addEventListener("unhandledrejection", (e) => logClientError("unhandledrejection", e.reason));
 }
 
-type State = { failed: boolean };
+type State = { failed: boolean; sent?: boolean };
 
 /**
  * If a screen fails to draw, show a way back instead of an empty window: the
@@ -49,8 +49,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
           <button type="button" className="button secondary" onClick={() => window.location.reload()}>
             {t("Reload app")}
           </button>
-          <button type="button" className="button secondary" onClick={() => void call("open_logs_folder").catch(() => {})}>
-            <FolderOpen size={15} /> {t("Open log folder")}
+          <button type="button" className="button secondary" onClick={() => void call("send_problem_report", { note: "Screen error" }).then(() => this.setState({ sent: true })).catch(() => {})}>
+            <Send size={15} /> {t(this.state.sent ? "Report sent" : "Send problem report")}
           </button>
         </div>
       </main>

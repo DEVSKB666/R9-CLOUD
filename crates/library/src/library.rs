@@ -618,6 +618,33 @@ impl Library {
         Ok(n as usize)
     }
 
+    /// Cloud sounds in this library that are still published.
+    pub fn cloud_sample_count(&self) -> Result<u64> {
+        let n: i64 = self.connect()?.query_row(
+            "SELECT count(*) FROM samples WHERE json_extract(payload,'$.source')='cloud' AND COALESCE(json_extract(payload,'$.cloudState'),'')!='removed'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
+    }
+
+    /// Mark cloud sounds that are not in `published` as removed. Downloaded
+    /// files stay usable, as with any removed sound.
+    pub fn retire_cloud_samples(&self, published: &std::collections::HashSet<String>) -> Result<usize> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let gone: Vec<String> = tx
+            .prepare("SELECT id FROM samples WHERE json_extract(payload,'$.source')='cloud' AND COALESCE(json_extract(payload,'$.cloudState'),'')!='removed'")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter(|id| id.as_ref().map_or(true, |id| !published.contains(id)))
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &gone {
+            tx.execute("UPDATE samples SET payload=json_set(payload,'$.cloudState','removed') WHERE id=?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(gone.len())
+    }
+
     pub fn record(&self, id: &str) -> Result<SampleRecord> {
         use rusqlite::OptionalExtension;
         let db = self.connect()?;

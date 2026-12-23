@@ -38,7 +38,7 @@ function readChoice(): EffectsChoice {
   return "auto";
 }
 
-/** A Mac with 8 GB or less: "Automatic" then means calm. Remembered, so the
+/** A computer with 8 GB or less: "Automatic" then means calm. Remembered, so the
  *  next launch starts calm instead of switching after the first frames. */
 const LIGHT_KEY = "r9.effects.light";
 const LIGHT_MEMORY_GB = 8;

@@ -112,6 +112,11 @@ pub fn plan_devices(d: &Devices) -> Vec<Write> {
     if port_of(d.output.get(PORT_NAME)).is_some() {
         writes.push(Write { section: "MIDI output", device: PORT_NAME, name: "Port", value: "-1".into() });
     }
+    // The reply cable is for R9 only. FL can turn its input side on by itself;
+    // the script's answers would then come back into FL as a controller.
+    if d.input.get(REPLY_PORT_NAME).and_then(|v| v.get("Enabled")).is_some_and(|v| v == "1") {
+        writes.push(Write { section: "MIDI input", device: REPLY_PORT_NAME, name: "Enabled", value: "0".into() });
+    }
     writes
 }
 
@@ -140,38 +145,22 @@ mod imp {
     }
 
     fn running(image: &str) -> bool {
-        hidden("tasklist.exe")
-            .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains(&image.to_ascii_lowercase()))
-            .unwrap_or(true) // unsure: treat as running and leave settings alone
+        // Unsure: treat as running and leave settings alone.
+        crate::fl_process::processes(|name| name.eq_ignore_ascii_case(image)).map_or(true, |found| !found.is_empty())
     }
 
     pub fn fl_running() -> bool {
-        running("FL64.exe") || running("FL.exe")
+        crate::fl_process::processes(crate::fl_process::is_fl).map_or(true, |found| !found.is_empty())
     }
 
-    /// FL Studio's executable path while it is running (FL64.exe/FL.exe), read
-    /// from the live process. The most reliable way to find FL: it works no
-    /// matter where FL was installed (another drive, a per-user folder), as long
-    /// as FL is open. Path travels in stdout, never inside the script text.
+    /// FL Studio's program path while it is running. The most reliable way to
+    /// find FL: it works no matter where FL was installed (another drive, a
+    /// per-user folder), as long as FL is open.
     pub fn fl_process_path() -> Option<PathBuf> {
-        let out = hidden("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                "Get-Process -Name FL64,FL -ErrorAction SilentlyContinue | \
-                 Select-Object -First 1 -ExpandProperty Path",
-            ])
-            .output()
-            .ok()?;
-        let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        let found = path.is_file();
-        tracing::info!(?path, found, "FL Studio running-process path");
-        found.then_some(path)
+        let pids = crate::fl_process::processes(crate::fl_process::is_fl)?;
+        let path = pids.into_iter().find_map(crate::fl_process::path_of).filter(|path| path.is_file());
+        tracing::info!(?path, "FL Studio running-process path");
+        path
     }
 
     /// loopMIDI.exe, when installed.
@@ -367,6 +356,33 @@ mod imp {
         out
     }
 
+    /// Files FL lists as recent (projects, and samples from its browser), of
+    /// every FL version. The registry holds what reg.xml does on a Mac.
+    pub fn fl_recent_files() -> Vec<PathBuf> {
+        fn walk(key: &RegKey, depth: usize, out: &mut Vec<PathBuf>) {
+            for (name, _) in key.enum_values().flatten() {
+                let Ok(value) = key.get_value::<String, _>(&name) else { continue };
+                let path = PathBuf::from(value.trim().trim_matches('"'));
+                let known = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) || r9_cloud_library::flp::is_audio(&path);
+                if known && path.is_absolute() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+            if depth > 0 {
+                for sub in key.enum_keys().flatten() {
+                    if let Ok(sub) = key.open_subkey_with_flags(&sub, KEY_READ) {
+                        walk(&sub, depth - 1, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) {
+            walk(&key, 6, &mut out);
+        }
+        out
+    }
+
     /// Paths FL Studio recorded in the registry: its shared paths (user data
     /// folder, program) and the install folders of FL Studio's uninstall
     /// entries. Callers check which of them exist.
@@ -443,7 +459,7 @@ mod imp {
     }
 
     /// FL versions on this computer that have MIDI device settings.
-    fn fl_versions() -> Vec<String> {
+    pub fn fl_versions() -> Vec<String> {
         let Ok(image_line) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Image-Line", KEY_READ) else {
             return Vec::new();
         };
@@ -543,6 +559,27 @@ mod tests {
         );
         d.output.insert("R9 Chords Reply".into(), values(&[("Port", "236"), ("Sync", "1"), ("SendAllNotesOff", "1"), ("IDString", "-")]));
         assert_eq!(plan_devices(&d), vec![]);
+    }
+
+    /// What FL Studio 2026 had on a computer where the link never answered.
+    #[test]
+    fn fl_2026_reassigned_devices_are_put_right() {
+        let mut d = Devices::default();
+        d.input.insert(
+            "R9 Chords".into(),
+            values(&[("Type", "-3"), ("ScriptFolder", "R9 Chords Link"), ("IDString", "-"), ("ConnectionCounter", "33"), ("Port", "254"), ("Enabled", "1")]),
+        );
+        d.input.insert("R9 Chords Reply".into(), values(&[("Type", "0"), ("ScriptFolder", ""), ("Port", "254"), ("Enabled", "1")]));
+        for device in ["R9 Chords", "R9 Chords Reply"] {
+            d.output.insert(device.into(), values(&[("Port", "254"), ("Sync", "0"), ("SendAllNotesOff", "1"), ("IDString", "-")]));
+        }
+        assert_eq!(
+            plan_devices(&d),
+            vec![
+                Write { section: "MIDI output", device: "R9 Chords", name: "Port", value: "-1".into() },
+                Write { section: "MIDI input", device: "R9 Chords Reply", name: "Enabled", value: "0".into() },
+            ]
+        );
     }
 
     #[test]

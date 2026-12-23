@@ -116,16 +116,26 @@ export function FlConsole({ status, busy, last, onRun, onShortcut, onChordChanne
   const { level } = useEffects();
   const madeName = last?.ok ? last.pattern_name : null;
   const [flIcon, setFlIcon] = useState<string | null>(null);
+  // FL is located at once on macOS (the .app in /Applications) but can take a
+  // few seconds on Windows (registry, then the running process), so a one-shot
+  // fetch at mount missed it there and the logo never appeared. Retry until FL
+  // is found and its icon loads, then stop.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || flIcon) return;
     let alive = true;
-    void call<string | null>("chords_fl_icon")
-      .then((icon) => alive && setFlIcon(icon))
-      .catch(() => {});
+    const fetchIcon = () =>
+      call<string | null>("chords_fl_icon")
+        .then((icon) => {
+          if (alive && icon) setFlIcon(icon);
+        })
+        .catch(() => {});
+    void fetchIcon();
+    const timer = window.setInterval(() => void fetchIcon(), 2500);
     return () => {
       alive = false;
+      window.clearInterval(timer);
     };
-  }, []);
+  }, [flIcon]);
   return (
     <section className="fl-console" aria-labelledby="fl-console-title">
       <header className="fl-console-head">

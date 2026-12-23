@@ -62,6 +62,21 @@ impl axum::extract::FromRequestParts<AppState> for Listener {
         Ok(Self(claims))
     }
 }
+/// Published metadata and previews are open to everyone, signed in or not.
+/// A token that is sent must still be valid, and an owner-only server stays closed.
+pub struct Guest;
+impl axum::extract::FromRequestParts<AppState> for Guest {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        s: &AppState,
+    ) -> Result<Self, ApiError> {
+        if s.config.owner_only || parts.headers.contains_key(header::AUTHORIZATION) {
+            Listener::from_request_parts(parts, s).await?;
+        }
+        Ok(Self)
+    }
+}
 static GLOBAL: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 static WAITERS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 static GRANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -281,11 +296,11 @@ pub struct LookupInput {
 
 /// `POST /v1/previews/lookup`: preview descriptors for the sounds on screen, in one
 /// round trip, so a click goes straight to the CDN without a per-play grant
-/// (~300 ms to the API, measured). Same access policy as [`grant`]; previews are
-/// immutable content-addressed objects.
+/// (~300 ms to the API, measured). Open to guests: only previews of published sounds,
+/// never the original (that needs [`grant`] or a download, both signed in).
 pub async fn preview_lookup(
     State(s): State<AppState>,
-    Listener(user): Listener,
+    _: Guest,
     Json(input): Json<LookupInput>,
 ) -> ApiResult<(HeaderMap, Json<Value>)> {
     crate::admin_modules::require_cloud_available(&s).await?;
@@ -298,8 +313,8 @@ pub async fn preview_lookup(
         return Err(ApiError::bad("Invalid sample ID"));
     }
     // Not counted against the per-play throttle (it runs as rows scroll into view);
-    // the API's per-IP rate limiter bounds it.
-    let previews = crate::derive::previews_for_user(&s, &user.sub, &input.ids).await?;
+    // the API's per-IP rate limiter bounds it, tighter for guests.
+    let previews = crate::derive::published_previews(&s, &input.ids).await?;
     Ok((
         HeaderMap::from_iter([(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"))]),
         Json(json!({"previews": previews})),

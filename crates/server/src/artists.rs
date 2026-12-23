@@ -236,7 +236,7 @@ pub async fn remove(State(s): State<AppState>, owner: crate::rbac::Staff<crate::
 /// `GET /v1/artists/{slug}/matching-packs`: packs whose sound is closest to the
 /// page's style (reference sounds, else the page's own packs), from audio
 /// fingerprints. A computed match, never a claim that the artist uses a pack.
-pub async fn matching_packs(State(s): State<AppState>, _user: crate::auth::User, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn matching_packs(State(s): State<AppState>, _: crate::full_stream::Guest, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
     let row = sqlx::query("SELECT * FROM artists WHERE slug=$1 AND published=1")
         .bind(&slug)
         .fetch_optional(&s.db)

@@ -449,23 +449,22 @@ pub async fn preview_for(s: &AppState, sample: &str) -> Result<Option<Value>> {
     Ok(row.map(|row| preview_json(s, &row)))
 }
 
-/// Previews for many sounds at once, under the playback-grant policy: active user,
-/// published sound in a published pack. Sounds without a ready preview are omitted.
-pub async fn previews_for_user(s: &AppState, user: &str, ids: &[String]) -> Result<serde_json::Map<String, Value>> {
+/// Previews for many sounds at once: published sounds in a published pack. Sounds without a ready preview are omitted.
+pub async fn published_previews(s: &AppState, ids: &[String]) -> Result<serde_json::Map<String, Value>> {
     let mut out = serde_json::Map::new();
     if s.config.preview_public_url.is_empty() || ids.is_empty() {
         return Ok(out);
     }
-    let placeholders: Vec<String> = (0..ids.len()).map(|i| format!("${}", i + 2)).collect();
+    let placeholders: Vec<String> = (0..ids.len()).map(|i| format!("${}", i + 1)).collect();
     let sql = format!(
         "SELECT {PREVIEW_COLUMNS} FROM media_previews m
          JOIN asset_registry a ON a.id=m.sample_id AND a.version=m.version
-         JOIN samples x ON x.id=m.sample_id JOIN packs p ON p.id=x.pack_id JOIN users u ON u.id=$1
-         WHERE x.status='published' AND p.status='published' AND u.status='active'
+         JOIN samples x ON x.id=m.sample_id JOIN packs p ON p.id=x.pack_id
+         WHERE x.status='published' AND p.status='published'
            AND m.sample_id IN ({})",
         placeholders.join(",")
     );
-    let mut query = sqlx::query(&sql).bind(user);
+    let mut query = sqlx::query(&sql);
     for id in ids {
         query = query.bind(id);
     }
@@ -564,10 +563,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn batch_preview_lookup_follows_the_playback_policy() {
+    async fn batch_preview_lookup_serves_only_published_sounds() {
         let (_dir, mut s) = crate::security_tests::setup().await;
         std::sync::Arc::make_mut(&mut s.config).preview_public_url = "https://preview.example".into();
-        let alice = "00000000-0000-4000-8000-000000000002";
         for (id, pack, pack_status) in [("s-ok", "p-live", "published"), ("s-draft-pack", "p-draft", "draft"), ("s-no-preview", "p-live", "published")] {
             sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,$1,$2,0) ON CONFLICT(id) DO NOTHING")
                 .bind(pack).bind(pack_status).execute(&s.db).await.unwrap();
@@ -581,14 +579,26 @@ mod tests {
                     .bind(id).execute(&s.db).await.unwrap();
             }
         }
-        sqlx::query("UPDATE users SET status='active' WHERE id=$1").bind(alice).execute(&s.db).await.unwrap();
         let ids: Vec<String> = ["s-ok", "s-draft-pack", "s-no-preview", "unknown"].map(String::from).into();
-        let found = previews_for_user(&s, alice, &ids).await.unwrap();
+        let found = published_previews(&s, &ids).await.unwrap();
         assert_eq!(found.keys().collect::<Vec<_>>(), ["s-ok"], "only published sounds with a ready preview");
         assert_eq!(found["s-ok"]["url"], "https://preview.example/previews/v1/ab/abc.flac");
         assert_eq!(found["s-ok"]["frames"], 44100);
-        sqlx::query("UPDATE users SET status='pending' WHERE id=$1").bind(alice).execute(&s.db).await.unwrap();
-        assert!(previews_for_user(&s, alice, &ids).await.unwrap().is_empty(), "inactive users get nothing");
+        // The same over HTTP: a guest gets the preview but not the original, and a bad token is refused.
+        use tower::ServiceExt;
+        let app = crate::router(s.clone());
+        let call = |path: &str, token: Option<&str>, body: Value| {
+            let mut request = axum::http::Request::post(path).header("content-type", "application/json");
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            app.clone().oneshot(request.body(axum::body::Body::from(body.to_string())).unwrap())
+        };
+        let id = "a".repeat(64);
+        let lookup = json!({"ids": [id]});
+        assert_eq!(call("/v1/previews/lookup", None, lookup.clone()).await.unwrap().status(), 200);
+        assert_eq!(call("/v1/previews/lookup", Some("nonsense"), lookup).await.unwrap().status(), 401);
+        assert_eq!(call("/v1/playback-grants", None, json!({"sample_id": id})).await.unwrap().status(), 401);
     }
 
     #[tokio::test]

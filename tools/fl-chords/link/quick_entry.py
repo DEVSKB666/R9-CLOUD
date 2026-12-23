@@ -1,4 +1,4 @@
-"""♫ R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
+"""R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
 
 FL's "R9 Chords Link" MIDI script runs it from the piano roll's Tools menu when
 R9-CLOUD's shortcut is pressed (its name sorts last there), twice, in the new

@@ -179,9 +179,10 @@ impl Default for CatalogQuery {
     }
 }
 const EFFECTIVE_PLUGIN:&str = "COALESCE(NULLIF(a.plugin_override,''),a.plugin)";
-pub async fn list(State(s):State<AppState>,User(user):User,Query(q):Query<CatalogQuery>) -> ApiResult<Json<Value>> {
+/// Names and folders of published files, open to guests. The content ([`detail`],
+/// [`original`]) needs an account.
+pub async fn list(State(s):State<AppState>,_:crate::full_stream::Guest,Query(q):Query<CatalogQuery>) -> ApiResult<Json<Value>> {
     if !crate::production::enabled(&s) { return Err(ApiError::not_found()); }
-    active(&s,&user.sub).await?;
     if !matches!(q.kind.as_str(),"sample"|"midi"|"preset") || q.q.len()>300 || q.folder.len()>1024 {
         return Err(ApiError::bad("Invalid catalog filter"));
     }

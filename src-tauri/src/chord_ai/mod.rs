@@ -7,7 +7,6 @@ use crate::{err, Response, State};
 use anyhow::{ensure, Context, Result};
 use r9_cloud_library::{
     chord_ai::{self as ai, Key, Models, Transcript, MODEL_FILES},
-    stems_torch::library_file_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,7 +55,7 @@ pub struct Status {
 
 fn status(state: &State) -> Status {
     let stems = stem_assets::status(state);
-    let runtime = stem_assets::runtime_dir(state).join(library_file_name()).is_file();
+    let runtime = stems.runtime;
     // The song's notes come from its separated parts: the stem model too.
     let model = MODEL_FILES.iter().all(|f| model_dir(state).join(f).is_file()) && stems.model;
     Status { installed: runtime && model, runtime, model, supported: stems.supported }
@@ -85,7 +84,7 @@ async fn manifest() -> Result<Manifest> {
     Ok(manifest)
 }
 
-async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
+async fn install(app: Option<&tauri::AppHandle>, state: &State) -> Result<Status> {
     let manifest = manifest().await?;
     let path = root(state).join("installed.json");
     let mut installed: Installed = std::fs::read(&path)
@@ -108,6 +107,13 @@ async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
     // The runtime, and the stem model that separates a song's parts for its notes.
     stem_assets::install(app, state).await?;
     Ok(status(state))
+}
+
+/// Frees the loaded networks unless a job is using them.
+pub(crate) fn release_models() {
+    if let Ok(mut loaded) = models().try_lock() {
+        *loaded = None;
+    }
 }
 
 fn models() -> &'static Mutex<Option<Models>> {
@@ -211,6 +217,7 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
     let send = |stage: &str, done: usize, total: usize| {
         emit(app, json!({"jobId": id, "stage": stage, "done": done, "total": total, "title": title}));
     };
+    let _using = crate::stems::UsingModels::begin();
     send("decoding", 0, 1);
     let mono = ai::load_mono(source)?;
     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
@@ -314,7 +321,7 @@ pub fn chord_ai_status(state: tauri::State<'_, State>) -> Response<Status> {
 
 #[tauri::command]
 pub async fn chord_ai_install(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Status> {
-    install(&app, &state).await.map_err(err)
+    install(Some(&app), &state).await.map_err(err)
 }
 
 #[tauri::command]
@@ -576,6 +583,9 @@ fn project_file(home: &Path, fl_data: &Path, name: &str) -> Option<PathBuf> {
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
         candidates.extend(r9_cloud_library::flp::all_recent_projects(&xml));
     }
+    // Windows: the same lists are in the registry itself.
+    #[cfg(target_os = "windows")]
+    candidates.extend(crate::fl_windows::fl_recent_files().into_iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     if let Ok(entries) = std::fs::read_dir(fl_data.join("FL Studio/Projects/Backup")) {
         candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     }
@@ -605,7 +615,11 @@ fn clip_file(name: &str, home: &Path, project: Option<&Path>) -> Option<PathBuf>
                 candidates.extend(paths.iter().map(|p| r9_cloud_library::flp::resolve(p, home)));
             }
         }
+        // Moved with its project (another drive or computer): next to the .flp.
+        candidates.extend(project.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|e| e.path()));
     }
+    #[cfg(target_os = "windows")]
+    candidates.extend(crate::fl_windows::fl_recent_files());
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
         candidates.extend(r9_cloud_library::flp::audio_paths(&xml));
     }
@@ -687,6 +701,38 @@ mod tests {
         for name in MODEL_FILES {
             assert!(manifest.files.contains_key(name), "{name}");
         }
+    }
+
+    /// The whole way a user goes: download, unpack, load, and find the chords and
+    /// parts of a song. CI runs it on Windows:
+    /// cargo test -p r9-cloud --bin r9-cloud chord_ai::tests::installs -- --ignored
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "downloads about 350 MB"]
+    async fn installs_and_runs_the_published_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = crate::drive::transfer_tests::state(&temp, 1);
+        let done = install(None, &state).await.unwrap();
+        assert!(done.installed && done.supported);
+        // Six seconds of a C major chord.
+        let song = temp.path().join("song.wav");
+        let frames = 44_100 * 6;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let t = i as f32 / 44_100.0;
+                let v: f32 = [261.63f32, 329.63, 392.0].iter().map(|f| (std::f32::consts::TAU * f * t).sin() * 0.2).sum();
+                [v, v]
+            })
+            .collect();
+        r9_cloud_library::audio::write_wav(&song, &r9_cloud_library::audio::Audio { samples, sample_rate: 44_100, channels: 2 }).unwrap();
+        let (runtime, dir, model) = (stem_assets::runtime_dir(&state), model_dir(&state), stem_assets::model_file(&state));
+        tokio::task::spawn_blocking(move || {
+            let mut chords = Models::load(&runtime, &dir, false).unwrap();
+            let found = chords.transcribe_file(&song, &mut |_, _, _| {}, &AtomicBool::new(false)).unwrap();
+            assert!(found.transcript.duration > 5.0);
+            r9_cloud_library::stems_torch::TorchModel::load(&runtime, &model, 2, false).unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

@@ -503,21 +503,118 @@ async fn receive_preview(state: &State, id: &str, url: &str) -> Result<PathBuf> 
     state.library.trim_cache(Some(&path))?;
     Ok(path)
 }
-pub async fn sync_catalog(state: &State) -> Result<Value> {
+const CURSOR_KEY: &str = "remote_catalog_cursor";
+/// Where an unfinished full sync continues after the app was closed.
+const FULL_CURSOR_KEY: &str = "catalog_full_cursor";
+/// Raise to make every install read the whole catalog once more, for example
+/// when sounds carry something older versions never saved.
+const CATALOG_DATA_VERSION: &str = "1";
+const VERSION_KEY: &str = "catalog_data_version";
+/// The counts (server/here) a full sync ended with. The same difference again is
+/// not repaired twice: reading everything did not close it.
+const COUNTS_KEY: &str = "catalog_full_counts";
+
+/// What a run over the change feed did.
+#[derive(Default)]
+struct Pulled {
+    cursor: String,
+    added: usize,
+    changed: usize,
+    // Sounds that arrived (new, or back after being removed), by pack.
+    arrived: std::collections::BTreeMap<String, Arrival>,
+    /// Published sounds on the server; older servers do not say.
+    total: Option<u64>,
+}
+
+fn sync_progress(app: Option<&tauri::AppHandle>, done: usize, total: Option<u64>, active: bool) {
+    if let Some(app) = app {
+        let _ = app.emit("catalog-progress", json!({"done": done, "total": total, "active": active}));
+    }
+}
+
+/// Bring the library up to date. Normally that is what changed since the last
+/// sync; the whole catalog is read again when `full` is asked for, when this
+/// install predates [`CATALOG_DATA_VERSION`], or when the number of sounds here
+/// does not match the server's.
+pub async fn sync_catalog(state: &State, app: Option<&tauri::AppHandle>, full: bool) -> Result<Value> {
     let _guard = state.catalog_gate.lock().await;
-    let initial = state.library.get_value("remote_catalog_cursor")?.is_none();
-    let mut cursor = state
-        .library
-        .get_value("remote_catalog_cursor")?
-        .unwrap_or_default();
+    let library = &state.library;
+    let cursor = library.get_value(CURSOR_KEY)?;
+    let initial = cursor.is_none();
+    if initial {
+        // Starting from nothing reads everything anyway.
+        library.set_value(VERSION_KEY, CATALOG_DATA_VERSION)?;
+        library.delete_value(FULL_CURSOR_KEY)?;
+    }
+    let outdated = library.get_value(VERSION_KEY)?.as_deref() != Some(CATALOG_DATA_VERSION);
+    if full || outdated {
+        return full_sync(state, app).await;
+    }
+    let pulled = pull(state, app, cursor.unwrap_or_default(), CURSOR_KEY, initial, None).await;
+    if initial {
+        sync_progress(app, 0, None, false);
+    }
+    let pulled = pulled?;
+    // Compare only when nothing was arriving, so a pack being published right
+    // now does not look like a gap.
+    if let Some(total) = pulled.total.filter(|_| pulled.changed == 0) {
+        let here = library.cloud_sample_count()?;
+        if here != total && library.get_value(COUNTS_KEY)?.as_deref() != Some(&format!("{total}/{here}")) {
+            tracing::info!(total, here, "Library is incomplete; reading the whole catalog");
+            return full_sync(state, app).await;
+        }
+    }
+    finish_sync(state, pulled, initial.then_some("Library connected")).await
+}
+
+/// Read every sound again. Favorites and downloaded files stay as they are.
+async fn full_sync(state: &State, app: Option<&tauri::AppHandle>) -> Result<Value> {
+    let library = &state.library;
+    let resumed = library.get_value(FULL_CURSOR_KEY)?.filter(|cursor| !cursor.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    let complete = resumed.is_none();
+    let pulled = pull(state, app, resumed.unwrap_or_default(), FULL_CURSOR_KEY, true, Some(&mut seen)).await;
+    sync_progress(app, 0, None, false);
+    let mut pulled = pulled?;
+    // Only a run that saw the whole catalog can tell what is gone from it.
+    if complete && !seen.is_empty() {
+        pulled.changed += library.retire_cloud_samples(&seen)?;
+    }
+    let here = library.cloud_sample_count()?;
+    library.set_value(CURSOR_KEY, &pulled.cursor)?;
+    library.set_value(VERSION_KEY, CATALOG_DATA_VERSION)?;
+    if let Some(total) = pulled.total {
+        library.set_value(COUNTS_KEY, &format!("{total}/{here}"))?;
+    }
+    library.delete_value(FULL_CURSOR_KEY)?;
+    finish_sync(state, pulled, Some("Library completed")).await
+}
+
+/// Follow the change feed from `cursor` to its end, saving each page together
+/// with its cursor under `cursor_key`.
+async fn pull(
+    state: &State,
+    app: Option<&tauri::AppHandle>,
+    mut cursor: String,
+    cursor_key: &str,
+    everything: bool,
+    mut seen: Option<&mut std::collections::HashSet<String>>,
+) -> Result<Pulled> {
     let mut added = 0usize;
     let mut changed = 0usize;
-    // Sounds that arrived (new, or back after being removed), by pack.
     let mut arrived: std::collections::BTreeMap<String, Arrival> = Default::default();
+    let mut total = None;
+    let mut done = 0usize;
+    let mut pages = 0usize;
     loop {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("cursor", &cursor)
-            .finish();
+        let query = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("cursor", &cursor);
+            if pages == 0 {
+                query.append_pair("total", "1");
+            }
+            query.finish()
+        };
         // This endpoint and its SSE companion expose published metadata publicly.
         // Catalog paging must not wait for Keychain/session access on every page.
         let settings=state.library.settings()?;
@@ -542,13 +639,14 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
                 continue;
             }
             let product = &event["sample"];
-            let id = product["id"]
-                .as_str()
-                .context("Catalog sample ID missing")?;
-            ensure!(
-                id.len() == 64 || uuid::Uuid::parse_str(id).is_ok(),
-                "Invalid catalog sample ID"
-            );
+            // One unreadable entry must not keep every later sound out.
+            let Some(id) = product["id"].as_str().filter(|id| valid_id(id)) else {
+                tracing::warn!("Skipped a catalog entry without a valid ID");
+                continue;
+            };
+            if let Some(seen) = seen.as_mut() {
+                seen.insert(id.to_owned());
+            }
             let existing = state.library.record(id).ok();
             let fresh = existing.is_none();
             let returned = existing.as_ref().is_some_and(|r| r.sample.cloud_state == "removed");
@@ -669,18 +767,35 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             .as_str()
             .context("Catalog cursor missing")?
             .into();
-        tx.execute("INSERT INTO settings VALUES('remote_catalog_cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&cursor])?;
+        tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[cursor_key, &cursor])?;
         tx.commit()?;
+        total = result["total"].as_u64().or(total);
+        done += events.len();
+        if everything {
+            sync_progress(app, done, total, true);
+            // Sounds show up while the rest is still coming.
+            if let Some(app) = app.filter(|_| pages % 8 == 0) {
+                let _ = app.emit("library-changed", ());
+            }
+        }
+        pages += 1;
         if result["hasMore"] != true {
             break;
         }
     }
+    Ok(Pulled { cursor, added, changed, arrived, total })
+}
+
+/// Tell the user what arrived. After reading everything that is one line under
+/// `summary`, not a card per pack.
+async fn finish_sync(state: &State, pulled: Pulled, summary: Option<&str>) -> Result<Value> {
+    let Pulled { cursor, added, changed, arrived, .. } = pulled;
     let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone())?;
     let mut packs = Vec::new();
     let mut notified = false;
-    if initial {
+    if let Some(title) = summary {
         if added > 0 {
-            catalog.notify("Library connected", &format!("{added} sounds added to your library"), "", "")?;
+            catalog.notify(title, &format!("{added} sounds added to your library"), "", "")?;
             notified = true;
         }
         catalog.remember_packs()?;
@@ -798,7 +913,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
             if refresh_facets(&state.library).await {
                 let _ = app.emit("library-changed", ());
             }
-            let initial = sync_catalog(&state).await?;
+            let initial = sync_catalog(&state, Some(&app), false).await?;
             after_sync(&app, &state.library, &initial).await;
             let settings = state.library.settings()?;
             let url = remote::api_url(&settings, "/v1/events")?;
@@ -820,7 +935,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                     break;
                 }
                 if decoder.push(&chunk)? > 0 {
-                    let result = sync_catalog(&state).await?;
+                    let result = sync_catalog(&state, Some(&app), false).await?;
                     after_sync(&app, &state.library, &result).await;
                 }
             }
@@ -902,7 +1017,7 @@ pub async fn resume_requested(app: tauri::AppHandle, state: State) {
 }
 
 #[cfg(test)]
-mod transfer_tests {
+pub(crate) mod transfer_tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::sync::Arc;
@@ -936,7 +1051,7 @@ mod transfer_tests {
         assert_eq!(catalog_failure_status(&failure.into()), "offline");
     }
 
-    fn state(temp: &tempfile::TempDir, port: u16) -> State {
+    pub(crate) fn state(temp: &tempfile::TempDir, port: u16) -> State {
         let library = r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
             data_dir: temp.path().join("data"),
             music_dir: temp.path().join("music"),
@@ -1247,7 +1362,7 @@ mod transfer_tests {
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
             socket.write_all(&body).await.unwrap();
         });
-        let result=remote::FORBID_AUTH_LOOKUP.scope(true,sync_catalog(&state)).await.unwrap();
+        let result=remote::FORBID_AUTH_LOOKUP.scope(true,sync_catalog(&state, None, false)).await.unwrap();
         assert_eq!(result["changed"],0);assert_eq!(state.library.get_value("remote_catalog_cursor").unwrap().as_deref(),Some("00000000000000000001"));
         server.await.unwrap();
     }
@@ -1278,9 +1393,9 @@ mod transfer_tests {
         let t = tempfile::tempdir().unwrap();
         let (port, server) = catalog_pages(vec![first, second, third]).await;
         let state = state(&t, port);
-        let connected = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        let connected = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state, None, false)).await.unwrap();
         assert_eq!(connected["packs"], json!([])); // the first sync is the library connecting, not news
-        let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state, None, false)).await.unwrap();
         // Only the new pack is news; a sound added to a pack the user has is not.
         assert_eq!(
             result["packs"],
@@ -1289,7 +1404,7 @@ mod transfer_tests {
         assert_eq!(result["notified"], true);
         let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap();
         catalog.notifications(true).unwrap(); // the user opens the bell
-        let later = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        let later = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state, None, false)).await.unwrap();
         server.await.unwrap();
         assert_eq!(later["packs"], json!([]), "the same pack is not announced again");
         assert_eq!(later["notified"], false, "the bell stays quiet");
@@ -1304,19 +1419,52 @@ mod transfer_tests {
     }
 
     #[tokio::test]
-    async fn catalog_sync_persists_pack_genre_for_desktop_filters() {
-        let id = "a".repeat(64);
-        let page = json!({"cursor":"00000000000000000001","hasMore":false,"events":[
-            {"action":"upsert","sample":{"id":id,"name":"Hip Hop Kick","genre":"Melodic Bass","packGenre":"Melodic Bass","packId":"test","packName":"Test Pack"}}
-        ]}).to_string();
+    async fn an_incomplete_library_is_read_again_and_keeps_favorites() {
+        let upsert = |id: char| json!({"action":"upsert","sample":{"id":id.to_string().repeat(64),"name":"S","filename":"s.wav","packName":"P","packId":"p"}});
+        let page = |cursor: &str, total: u64, events: Vec<Value>| json!({"cursor":cursor,"hasMore":false,"total":total,"events":events}).to_string();
         let t = tempfile::tempdir().unwrap();
-        let (port, server) = catalog_pages(vec![page]).await;
+        let (port, server) = catalog_pages(vec![
+            page("1", 2, vec![upsert('a'), upsert('b')]),
+            // Nothing new, but the server has three sounds and this library two.
+            page("1", 3, vec![]),
+            // Everything again: `b` is gone, `c` and `d` were missed, one entry is unreadable.
+            page("4", 3, vec![upsert('a'), json!({"action":"upsert","sample":{"id":"../x"}}), upsert('c'), upsert('d')]),
+            page("4", 3, vec![]),
+            // The server still claims more than it sends: not repaired forever.
+            page("4", 9, vec![]),
+            page("4", 9, vec![upsert('a'), upsert('c'), upsert('d')]),
+            page("4", 9, vec![]),
+        ]).await;
         let state = state(&t, port);
-        sync_catalog(&state).await.unwrap();
+        let id = |c: char| c.to_string().repeat(64);
+        sync_catalog(&state, None, false).await.unwrap();
+        state.library.favorite(&id('a')).unwrap();
+        let repaired = sync_catalog(&state, None, false).await.unwrap();
+        assert_eq!((repaired["added"].as_u64(), repaired["packs"].clone()), (Some(2), json!([])));
+        assert_eq!(state.library.cloud_sample_count().unwrap(), 3);
+        assert!(state.library.record(&id('a')).unwrap().sample.favorite);
+        assert_eq!(state.library.record(&id('b')).unwrap().sample.cloud_state, "removed");
+        for _ in 0..3 {
+            sync_catalog(&state, None, false).await.unwrap();
+        }
         server.await.unwrap();
-        assert_eq!(state.library.record(&id).unwrap().sample.pack_genre, "Melodic Bass");
-        let filter = r9_cloud_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
-        assert_eq!(state.library.search(&filter).unwrap().total, 1);
+    }
+
+    #[tokio::test]
+    async fn an_install_from_before_the_data_version_reads_everything_once() {
+        let page = |events: Value| json!({"cursor":"7","hasMore":false,"events":events}).to_string();
+        let id = "a".repeat(64);
+        let t = tempfile::tempdir().unwrap();
+        let (port, server) = catalog_pages(vec![
+            page(json!([{"action":"upsert","sample":{"id":id,"name":"S","packName":"P","packId":"p"}}])),
+            page(json!([])),
+        ]).await;
+        let state = state(&t, port);
+        state.library.set_value(CURSOR_KEY, "7").unwrap();
+        assert_eq!(sync_catalog(&state, None, false).await.unwrap()["added"], 1);
+        assert_eq!(sync_catalog(&state, None, false).await.unwrap()["changed"], 0);
+        assert_eq!(state.library.get_value(FULL_CURSOR_KEY).unwrap(), None);
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1328,11 +1476,10 @@ mod transfer_tests {
         let t = tempfile::tempdir().unwrap();
         let (port, server) = catalog_pages(vec![page]).await;
         let state = state(&t, port);
-        sync_catalog(&state).await.unwrap();
+        sync_catalog(&state, None, false).await.unwrap();
         server.await.unwrap();
         assert_eq!(state.library.record(&id).unwrap().sample.pack_genre, "Melodic Bass");
-        let filter = samplevault_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
+        let filter = r9_cloud_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
         assert_eq!(state.library.search(&filter).unwrap().total, 1);
     }
-
 }

@@ -5,6 +5,7 @@ import { AudioWaveform, Check, ChevronLeft, ChevronRight, Download, FileMusic, F
 import { bytes, errorMessage, remote } from "../../lib/api";
 import { readCached } from "../../lib/remoteCache";
 import { useDelivery } from "../../hooks/useDelivery";
+import { requireAccount } from "../../lib/account";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { t } from "../../lib/i18n";
 import { IconButton } from "../../components/ui/Primitives";
@@ -163,8 +164,10 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
   const assetKey = useCallback((index: number) => assets[index]?.id ?? index, [assets]);
   const rows=useVirtualizer({count:assets.length,getScrollElement:()=>scroll.current,
     estimateSize:()=>82,getItemKey:assetKey,paddingStart:8,paddingEnd:8,gap:5,overscan:5});
-  const {detail,error:detailError}=useDetail(selected?.id??"",selected?.version??"");
-  const {detail:referenceDetail}=useDetail(reference?.id??"",reference?.version??"");
+  // Guests see what is there; the notes and settings inside a file need an account.
+  const guest=!w.session.authenticated;
+  const {detail,error:detailError}=useDetail(guest?"":selected?.id??"",selected?.version??"");
+  const {detail:referenceDetail}=useDetail(guest?"":reference?.id??"",reference?.version??"");
   const delivery=useDelivery(w.notify,refresh,undefined,"preset");
   const midi=detail?.preview?.ticksPerBeat ? detail.preview : undefined;
   const other=reference?.id!==selected?.id && referenceDetail?.preview?.ticksPerBeat ? referenceDetail.preview : undefined;
@@ -251,7 +254,8 @@ export function MediaCatalogPage({w,kind}: {w:Workspace;kind:"midi"|"preset"}) {
           {reference?<span className="media-reference"><strong>B</strong> {reference.filename}<IconButton label="Clear MIDI reference" onClick={()=>setReference(null)}><X size={15}/></IconButton></span>:
             <button className="button secondary" disabled={!midi} onClick={()=>setReference(selected)}><Pin size={14}/>{t("Pin as reference B")}</button>}
         </div>}
-        {detailError?<p role="alert" className="media-index-message">{detailError}</p>:
+        {guest?<p className="media-index-message">{t("Sign in to see what is inside this file")} <button className="text-button" onClick={()=>requireAccount()}>{t("Sign in")}</button></p>:
+          detailError?<p role="alert" className="media-index-message">{detailError}</p>:
           !detail||detail.previewState==="pending"?<p className="media-index-message" role="status">{t("Preparing file details")}</p>:
           kind==="midi"?midi?<MidiRoll key={selected.id} a={midi} b={other} label={selected.filename} reference={other?reference?.filename:undefined}/>:
             <p className="media-index-message">{t("MIDI preview unavailable")}</p>:

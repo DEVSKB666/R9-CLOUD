@@ -3,7 +3,7 @@
 //! by the Link scripts (see fl_link.rs); this module only finds folders and
 //! FL Studio's own app icon for the page.
 
-use crate::{Response, State};
+use crate::{err, Response, State};
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use std::{
@@ -226,7 +226,48 @@ pub async fn chords_fl_icon(app: tauri::AppHandle, state: tauri::State<'_, State
     crate::blocking(move || Ok(fl_studio_path(&app).and_then(|path| icon_data_url(&state, &path)))).await
 }
 
+/// The FL Studio the user pointed at themselves; it wins over searching.
+const FL_CHOSEN_KEY: &str = "fl_studio_path";
+
+/// FL64.exe / FL.exe, or "FL Studio ….app" on a Mac.
+fn is_fl_studio(path: &std::path::Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    if cfg!(target_os = "macos") {
+        name.starts_with("fl studio") && name.ends_with(".app") && path.is_dir()
+    } else {
+        ["fl64.exe", "fl.exe", "fl64 (scaled).exe", "fl (scaled).exe"].contains(&name.as_str()) && path.is_file()
+    }
+}
+
+/// Lets the user show where FL Studio is. False = the dialog was closed.
+#[tauri::command]
+pub async fn fl_choose_path(state: tauri::State<'_, State>) -> Response<bool> {
+    let dialog = rfd::AsyncFileDialog::new().set_title("FL64.exe");
+    let dialog = if cfg!(target_os = "windows") { dialog.add_filter("FL Studio", &["exe"]) } else { dialog.set_directory("/Applications") };
+    let Some(file) = dialog.pick_file().await else { return Ok(false) };
+    if !is_fl_studio(file.path()) {
+        return Err("Choose FL64.exe in the FL Studio folder.".into());
+    }
+    state.library.set_value(FL_CHOSEN_KEY, &file.path().to_string_lossy()).map_err(err)?;
+    Ok(true)
+}
+
 pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    // The page asks every few seconds: remember the answer while it stays true.
+    static LAST: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let chosen = app.state::<State>().library.get_value(FL_CHOSEN_KEY).ok().flatten().map(PathBuf::from);
+    if let Some(path) = chosen.filter(|path| is_fl_studio(path)) {
+        return Some(path);
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_some_and(|path| path.exists()) {
+        return last.clone();
+    }
+    *last = find_fl_studio(app);
+    last.clone()
+}
+
+fn find_fl_studio(app: &tauri::AppHandle) -> Option<PathBuf> {
     if let Some(path) = locate(&FL_STUDIO, app) {
         tracing::info!(?path, "FL Studio exe located (Program Files glob)");
         return Some(path);
@@ -245,7 +286,7 @@ pub(crate) fn fl_studio_path(app: &tauri::AppHandle) -> Option<PathBuf> {
         }
         // Last resort: the path of FL if it is running right now — wherever it
         // was installed.
-        if let Some(path) = crate::fl_windows::fl_process_path() {
+        if let Some(path) = crate::fl_windows::fl_running().then(crate::fl_windows::fl_process_path).flatten() {
             tracing::info!(?path, "FL Studio exe located (running process)");
             return Some(path);
         }
@@ -279,7 +320,17 @@ pub(crate) fn fl_user_data(app: &tauri::AppHandle) -> Option<PathBuf> {
     roots
         .into_iter()
         .find(|root| root.join("FL Studio").join("Settings").is_dir())
-        .or_else(|| fl_studio_path(app).and(default))
+        .or_else(|| fl_studio_path(app).and(default.clone()))
+        // Windows: FL runs, or registered itself, somewhere its program file
+        // cannot be read from (started as administrator, for example). Its
+        // folder is still the default one.
+        .or_else(|| {
+            #[cfg(target_os = "windows")]
+            if crate::fl_windows::fl_installed() || crate::fl_windows::fl_running() {
+                return default;
+            }
+            None
+        })
 }
 
 /// FL Studio's settings folder ("…/FL Studio/Settings"), see `fl_user_data`.

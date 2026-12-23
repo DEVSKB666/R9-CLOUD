@@ -379,7 +379,17 @@ pub async fn request(
         .http
         .request(reqwest::Method::from_bytes(method.as_bytes())?, url);
     if method=="GET" && path=="/v1/admin/sources/progress" {req=req.timeout(Duration::from_secs(15));}
-    if let Some(token) = access_token(&settings, &state.http).await? {
+    // Previews and file lists are open to guests: a session that cannot be
+    // read or renewed right now must not stop them.
+    let public = path == "/v1/previews/lookup" || path.starts_with("/v1/catalog/assets?");
+    let token = match access_token(&settings, &state.http).await {
+        Err(error) if public => {
+            tracing::debug!(%error, "Session unavailable; continuing as a guest");
+            None
+        }
+        token => token?,
+    };
+    if let Some(token) = token {
         req = req.bearer_auth(token);
     }
     if let Some(body) = body {
