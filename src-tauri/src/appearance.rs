@@ -103,9 +103,10 @@ pub fn refresh_material(window: &WebviewWindow, settings: &Settings) -> tauri::R
 #[cfg(test)]
 mod tests {
     #[test]
-    fn memory_is_only_reported_on_a_mac() {
+    fn installed_memory_is_reported_on_mac_and_windows() {
+        // The light-memory mode reads installed RAM on both desktops now.
         let gb = super::mac_memory_gb();
-        assert_eq!(gb.is_some(), cfg!(target_os = "macos"));
+        assert_eq!(gb.is_some(), cfg!(any(target_os = "macos", target_os = "windows")));
         assert!(gb.is_none_or(|gb| (2..=2048).contains(&gb)));
     }
 }

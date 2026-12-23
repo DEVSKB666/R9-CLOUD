@@ -397,6 +397,16 @@ a {
   min-height: 0;
   padding: 18px 12px 12px;
 }
+/* The nav takes the free space and scrolls on its own when the window is too
+ * short to show every item, so the lower pages and the footer (sign-in,
+ * profile) stay reachable instead of being clipped by the sidebar. */
+.primary-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .brand {
   display: flex;
   gap: 10px;
