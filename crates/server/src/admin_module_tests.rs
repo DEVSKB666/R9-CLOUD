@@ -747,3 +747,46 @@ async fn desktop_project_routes_require_an_approved_account() {
         assert_eq!(call(&s, "GET", path, CUSTOMER, Value::Null).await.0, StatusCode::FORBIDDEN, "pending {path}");
     }
 }
+
+/// A better parser or decoder re-runs what the old one stored, exactly once.
+#[tokio::test]
+async fn improved_analysers_requeue_older_results_once() {
+    let (_dir, s) = setup().await;
+    for (id, status, key) in [("ready", "ready", "drive:a"), ("failed", "failed", "drive:b"), ("uploading", "uploading", ""), ("running", "processing", "drive:c")] {
+        sqlx::query("INSERT INTO projects(id,owner_user_id,title,slug,category,source_object_key,source_sha256,byte_size,status,created_at,updated_at) VALUES($1,$2,$1,$1,'',$3,'',1,$4,0,0)")
+            .bind(id).bind(OWNER).bind(key).bind(status).execute(&s.db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO source_jobs(id,kind,payload,state,attempts,error) VALUES \
+        ('project-extract:ready','project-extract','{}','complete',0,''),\
+        ('waveform-v3:a:1','waveform-v3','a','failed',8,'Waveform source could not be read'),\
+        ('preview:a','preview','{\"id\":\"a\"}','failed',8,'Unsupported or damaged audio file'),\
+        ('derive-v1:a:1','derive-v1','a','failed',7,'Preview could not be prepared: Preview derivation failed: Unsupported audio file: malformed stream'),\
+        ('derive-v1:b:1','derive-v1','b','failed',7,'Preview could not be prepared: Preview derivation failed: FLAC preview is not bit-identical to the original'),\
+        ('waveform-v3:c:1','waveform-v3','c','complete',0,'')").execute(&s.db).await.unwrap();
+
+    // Several workers start at once: together they queue each thing one time.
+    let (one, two) = tokio::join!(crate::reanalysis::projects(&s), crate::reanalysis::projects(&s));
+    assert_eq!(one.unwrap_or(0) + two.unwrap_or(0), 2);
+    assert_eq!(crate::reanalysis::audio(&s).await.unwrap(), 3);
+
+    let state = |id: &'static str| {
+        let db = s.db.clone();
+        async move { sqlx::query_scalar::<_, String>("SELECT state FROM source_jobs WHERE id=$1").bind(id).fetch_one(&db).await.unwrap() }
+    };
+    for id in ["project-extract:ready", "project-extract:failed", "waveform-v3:a:1", "preview:a", "derive-v1:a:1"] {
+        assert_eq!(state(id).await, "queued", "{id}");
+    }
+    assert_eq!(state("derive-v1:b:1").await, "failed", "a different fault");
+    assert_eq!(state("waveform-v3:c:1").await, "complete");
+    let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM projects ORDER BY id").fetch_all(&s.db).await.unwrap();
+    assert_eq!(statuses, ["processing", "processing", "processing", "uploading"]);
+    let payload: String = sqlx::query_scalar("SELECT payload FROM source_jobs WHERE id='project-extract:failed'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["projectId"], "failed");
+
+    // The same version again changes nothing, even for new failures.
+    sqlx::query("UPDATE source_jobs SET state='failed',error='Waveform source could not be read' WHERE id='waveform-v3:a:1'").execute(&s.db).await.unwrap();
+    sqlx::query("UPDATE projects SET status='ready'").execute(&s.db).await.unwrap();
+    assert_eq!(crate::reanalysis::projects(&s).await.unwrap(), 0);
+    assert_eq!(crate::reanalysis::audio(&s).await.unwrap(), 0);
+    assert_eq!(state("waveform-v3:a:1").await, "failed");
+}

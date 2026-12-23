@@ -376,6 +376,7 @@ pub async fn run(s: AppState) -> Result<()> {
         .open(s.config.cloud_data_dir.join("waveform-worker.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)?;
     sqlx::query("UPDATE source_jobs SET state='queued' WHERE kind='waveform-v3' AND state='running'").execute(&s.db).await?;
+    crate::reanalysis::report("sounds", crate::reanalysis::audio(&s).await);
     tokio::try_join!(backfill_loop(&s), work_loop(&s), work_loop(&s), work_loop(&s))?;
     Ok(())
 }
@@ -415,6 +416,18 @@ async fn work_loop(s: &AppState) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9_WAVS=a.wav:b.wav cargo test -p r9-cloud-server --lib waveforms::tests::real_wavs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_wavs_measure() {
+        for path in std::env::var("R9_WAVS").expect("R9_WAVS").split(':') {
+            let result = PacketDecoder::new(Box::new(std::fs::File::open(path).unwrap()), "wav").and_then(measure);
+            eprintln!("{path}: {:?}", result.as_ref().map(|w| (w.frames, w.rate, w.channels)).map_err(|e| format!("{e:#}")));
+            result.unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "requires ffmpeg on the test host"]
     fn waveform_matches_ffmpeg_reference_pcm() {
