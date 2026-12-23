@@ -34,16 +34,9 @@ pub async fn ensure_ytdlp(app_data: &Path) -> Result<PathBuf> {
     // Download the latest yt-dlp release from GitHub.
     tracing::info!("Downloading yt-dlp binary…");
     let url = ytdlp_download_url();
-    let client = reqwest::Client::new();
-    let bytes = client
-        .get(&url)
-        .send()
-        .await
-        .context("Failed to download yt-dlp")?
-        .bytes()
-        .await?;
-
-    tokio::fs::write(&binary_path, &bytes).await?;
+    let part = dir.join("yt-dlp.part");
+    fetch(&url, &part).await.context("Failed to download yt-dlp")?;
+    tokio::fs::rename(&part, &binary_path).await?;
 
     // Make it executable on Unix.
     #[cfg(unix)]
@@ -58,56 +51,78 @@ pub async fn ensure_ytdlp(app_data: &Path) -> Result<PathBuf> {
     Ok(binary_path)
 }
 
-/// Ensure ffmpeg binary exists. Returns path to the binary.
+/// A program run in the background (no console window flashing up on Windows).
+fn command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
+async fn runs(program: &Path) -> bool {
+    command(program).arg("-version").output().await.is_ok_and(|output| output.status.success())
+}
+
+/// Downloads `url` to `path`, piece by piece (the ffmpeg archive is large).
+async fn fetch(url: &str, path: &Path) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut response = reqwest::Client::new().get(url).send().await?.error_for_status()?;
+    let mut file = tokio::fs::File::create(path).await?;
+    while let Some(chunk) = response.chunk().await? {
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(())
+}
+
+/// Takes the programs `names` out of a zip, whatever folder they are in there.
+fn unzip_programs(archive: &Path, dir: &Path, names: &[&str]) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name().rsplit('/').next().unwrap_or("").to_string();
+        if !entry.is_file() || !names.contains(&name.as_str()) {
+            continue;
+        }
+        let part = dir.join(format!("{name}.part"));
+        std::io::copy(&mut entry, &mut std::fs::File::create(&part)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::rename(&part, dir.join(name))?;
+    }
+    Ok(())
+}
+
+/// Ensure ffmpeg and ffprobe exist (yt-dlp needs both to convert audio).
+/// Returns the path to ffmpeg.
 pub async fn ensure_ffmpeg(app_data: &Path) -> Result<PathBuf> {
     let dir = bin_dir(app_data);
     tokio::fs::create_dir_all(&dir).await?;
+    let names = if cfg!(target_os = "windows") { ["ffmpeg.exe", "ffprobe.exe"] } else { ["ffmpeg", "ffprobe"] };
+    let (ffmpeg, ffprobe) = (dir.join(names[0]), dir.join(names[1]));
 
-    let binary_name = if cfg!(target_os = "windows") {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let binary_path = dir.join(binary_name);
-
-    if binary_path.exists() {
-        return Ok(binary_path);
+    if runs(&ffmpeg).await && runs(&ffprobe).await {
+        return Ok(ffmpeg);
+    }
+    if runs(Path::new("ffmpeg")).await && runs(Path::new("ffprobe")).await {
+        return Ok(PathBuf::from("ffmpeg"));
     }
 
-    // Check if ffmpeg is already on PATH.
-    if let Ok(output) = Command::new("ffmpeg").arg("-version").output().await {
-        if output.status.success() {
-            // System ffmpeg exists; create a symlink or just use system one.
-            return Ok(PathBuf::from("ffmpeg"));
-        }
+    tracing::info!("Downloading ffmpeg…");
+    let archive = dir.join("ffmpeg.zip.part");
+    for url in ffmpeg_download_urls() {
+        fetch(url, &archive).await.context("Failed to download ffmpeg")?;
+        let (from, to) = (archive.clone(), dir.clone());
+        tokio::task::spawn_blocking(move || unzip_programs(&from, &to, &names)).await??;
     }
-
-    // Download ffmpeg from a static builds source.
-    tracing::info!("Downloading ffmpeg binary…");
-    let url = ffmpeg_download_url();
-    let client = reqwest::Client::new();
-    let bytes = client
-        .get(&url)
-        .send()
-        .await
-        .context("Failed to download ffmpeg")?
-        .bytes()
-        .await?;
-
-    // ffmpeg downloads are usually archives — for now write the raw binary.
-    // In production, we'd extract the archive and find the ffmpeg binary inside.
-    tokio::fs::write(&binary_path, &bytes).await?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = tokio::fs::metadata(&binary_path).await?.permissions();
-        perms.set_mode(0o755);
-        tokio::fs::set_permissions(&binary_path, perms).await?;
-    }
-
-    tracing::info!(?binary_path, "ffmpeg installed");
-    Ok(binary_path)
+    tokio::fs::remove_file(&archive).await.ok();
+    anyhow::ensure!(runs(&ffmpeg).await && runs(&ffprobe).await, "The downloaded ffmpeg does not run on this computer");
+    tracing::info!(?ffmpeg, "ffmpeg installed");
+    Ok(ffmpeg)
 }
 
 fn ytdlp_download_url() -> String {
@@ -123,13 +138,21 @@ fn ytdlp_download_url() -> String {
     )
 }
 
-fn ffmpeg_download_url() -> String {
+fn ffmpeg_download_urls() -> &'static [&'static str] {
     if cfg!(target_os = "windows") {
-        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".into()
+        &["https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"]
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        &[
+            "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip",
+            "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip",
+        ]
     } else if cfg!(target_os = "macos") {
-        "https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip".into()
+        &[
+            "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip",
+            "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip",
+        ]
     } else {
-        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz".into()
+        &[] // Linux: the system's own ffmpeg
     }
 }
 
@@ -207,13 +230,14 @@ pub async fn search(
 
     let search_query = format!("{search_prefix}{max_results}:{query}");
 
-    let output = Command::new(ytdlp_bin)
+    let output = command(ytdlp_bin)
         .args([
             "--dump-json",
             "--flat-playlist",
             "--no-warnings",
             "--default-search",
-            &search_prefix,
+            search_prefix,
+            "--",
             &search_query,
         ])
         .stdout(Stdio::piped())
@@ -417,12 +441,13 @@ pub async fn download(
     for a in quality_args(quality) {
         args.push(a.into());
     }
+    args.push("--".into()); // what follows is an address, never an option
     args.push(url.into());
 
-    let mut child = Command::new(ytdlp_bin)
+    let mut child = command(ytdlp_bin)
         .args(&args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null()) // not read; a full pipe would stop yt-dlp
         .spawn()
         .context("Failed to spawn yt-dlp")?;
 
@@ -499,6 +524,32 @@ fn parse_progress(line: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_are_taken_out_of_the_archive() {
+        use std::io::Write;
+        let t = tempfile::tempdir().unwrap();
+        let archive = t.path().join("a.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        for name in ["build/bin/ffmpeg", "build/bin/ffprobe", "build/readme.txt"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(name.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        unzip_programs(&archive, t.path(), &["ffmpeg", "ffprobe"]).unwrap();
+        assert_eq!(std::fs::read(t.path().join("ffmpeg")).unwrap(), b"build/bin/ffmpeg");
+        assert_eq!(std::fs::read(t.path().join("ffprobe")).unwrap(), b"build/bin/ffprobe");
+        assert!(!t.path().join("readme.txt").exists());
+    }
+
+    /// The real downloads: `cargo test real_ffmpeg -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_ffmpeg_installs_and_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let ffmpeg = ensure_ffmpeg(t.path()).await.unwrap();
+        assert!(runs(&ffmpeg).await);
+    }
 
     #[test]
     fn parse_progress_line() {
