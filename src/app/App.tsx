@@ -50,6 +50,8 @@ const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
 const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
 const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
 const ProjectsPage = lazy(() => import("../pages/projects/ProjectsPage"));
+const PackGallery = lazy(() => import("../pages/packs/PackGallery").then((m) => ({ default: m.PackGallery })));
+const ArtistsPage = lazy(() => import("../pages/artists/Artists").then((m) => ({ default: m.ArtistsPage })));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -58,7 +60,6 @@ import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
 import { Avatar } from "../components/ui/Avatar";
 import { LibraryView } from "../pages/library/LibraryView";
-import { PackGallery } from "../pages/packs/PackGallery";
 import { Player } from "./shell/Player";
 import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
@@ -66,7 +67,6 @@ import { UpdateBanner } from "./shell/UpdateBanner";
 import { RequiredUpdate } from "./shell/RequiredUpdate";
 import { WindowControls } from "./shell/WindowControls";
 import { CommandPalette } from "./shell/CommandPalette";
-import { ArtistsPage } from "../pages/artists/Artists";
 import {
   GlassPopover,
   IconButton,
@@ -379,9 +379,13 @@ export default function App() {
           {soundsPage ? (
             <LibraryView w={w} delivery={delivery} onDetails={details} />
           ) : w.page === "artists" ? (
-            <ArtistsPage w={w} />
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <ArtistsPage w={w} />
+            </Suspense>
           ) : w.page === "packs" ? (
-            <PackGallery w={w} />
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <PackGallery w={w} />
+            </Suspense>
           ) : w.page === "presets" || w.page === "midi" ? (
             <MediaCatalogPage w={w} kind={w.page === "midi" ? "midi" : "preset"} />
           ) : w.page === "stems" ? (
