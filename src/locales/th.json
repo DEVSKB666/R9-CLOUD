@@ -1530,5 +1530,6 @@
   "Sample name": "ชื่อแซมเปิล",
   "Player": "เครื่องเล่น",
   "Calm on Macs with 8 GB": "Mac แรม 8 GB จะใช้แบบเรียบ",
-  "Project ZIP saved": "บันทึกไฟล์ ZIP ของโปรเจกต์แล้ว"
+  "Project ZIP saved": "บันทึกไฟล์ ZIP ของโปรเจกต์แล้ว",
+  "Too many requests. Try again shortly.": "มีการเรียกถี่เกินไป รอสักครู่แล้วลองใหม่"
 }
