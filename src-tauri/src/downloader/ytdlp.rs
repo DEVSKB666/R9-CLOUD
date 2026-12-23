@@ -542,6 +542,7 @@ async fn stop(child: &mut Child) {
 /// The reason yt-dlp gave, without its advice for command line users.
 fn error_line(stderr: &str) -> String {
     let line = stderr.lines().rev().find_map(|l| l.trim().strip_prefix("ERROR:")).unwrap_or("yt-dlp failed");
+    let line = line.split(" Use --").next().unwrap_or(line);
     line.trim().chars().take(300).collect()
 }
 
@@ -603,6 +604,7 @@ mod tests {
     #[test]
     fn reasons_and_versions() {
         assert_eq!(error_line("WARNING: x\nERROR: HTTP Error 403: Forbidden\n"), "HTTP Error 403: Forbidden");
+        assert_eq!(error_line("ERROR: Log in. Use --cookies for it"), "Log in.");
         assert_eq!(error_line(""), "yt-dlp failed");
         assert!(node_is_recent("v24.24.0\n") && !node_is_recent("v18.1.0") && !node_is_recent(""));
     }

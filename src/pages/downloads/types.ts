@@ -138,6 +138,9 @@ export const VIDEO_SERVICES = SERVICES.filter((s) => s.category === "video");
 /** Services whose link only names the song; the song itself comes from YouTube. */
 export const MATCHED_SERVICES: StreamingService[] = ["spotify", "apple_music", "tidal", "qobuz", "deezer"];
 
+/** Sites that ask for a login before showing a post. */
+export const LOGIN_SERVICES: StreamingService[] = ["reddit", "vimeo"];
+
 export function getServiceMeta(id: StreamingService): ServiceMeta {
   return SERVICES.find((s) => s.id === id) ?? { id: "other", label: "Web", color: "#8f89b3", category: "video" };
 }
@@ -168,7 +171,7 @@ export function explainError(raw: string): string {
   const has = (...parts: string[]) => parts.some((p) => raw.toLowerCase().includes(p.toLowerCase()));
   if (has("TRACK_LINK_ONLY")) return "This link is not a single song. Open the song itself and copy its link.";
   if (has("LIVE_STREAM")) return "This is a live stream, so it has no finished file to download.";
-  if (has("private video", "log in", "logged-in", "login", "sign in", "cookies", "registered users"))
+  if (has("private video", "log in", "logged-in", "login", "sign in", "cookies", "authentication", "registered users"))
     return "This post is private or the site asks for a login, so it cannot be downloaded.";
   if (has("not available in your", "geo", "blocked it")) return "This is not available in your country.";
   if (has("unavailable", "is not available", "404", "removed", "No song at this link", "does not exist")) return "Nothing was found at this link. It may have been deleted.";

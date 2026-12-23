@@ -14,6 +14,7 @@ import {
   formatRelativeTime,
   getServiceMeta,
   linkService,
+  LOGIN_SERVICES,
   MATCHED_SERVICES,
   SERVICES,
   type DownloadJob,
@@ -482,7 +483,7 @@ function Start() {
         <h2>{t("Find a song or paste a link")}</h2>
         <p>{t("Paste a link and it opens straight away.")}</p>
         <h3>{t("Downloads directly from")}</h3>
-        {icons(SERVICES.map((s) => s.id).filter((id) => !MATCHED_SERVICES.includes(id)))}
+        {icons(SERVICES.map((s) => s.id).filter((id) => !MATCHED_SERVICES.includes(id) && !LOGIN_SERVICES.includes(id)))}
         <h3>{t("Finds the same song on YouTube for links from")}</h3>
         {icons(MATCHED_SERVICES)}
       </div>
