@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "../lib/api";
+import { configureUpdates } from "../lib/updates";
 
 type Announcement = {
   id: string;
@@ -14,12 +15,36 @@ type DesktopStatus = {
   maintenance: { enabled: boolean; message: string };
   supportEmail: string;
   announcements: Announcement[];
+  /** How the cloud service is doing: "degraded" when a core service on the server is down. */
+  serviceStatus?: "ok" | "degraded" | "maintenance";
+  /** Channel, minimum version and newest release the Admin manages. */
+  updates?: { channel: string; minimumVersion: string; latest: { version: string; notes: string; publishedAt: string } | null };
+  /** Feature switches the Admin turns on and off without a new release. */
+  flags?: Record<string, boolean>;
 };
 
 const READ_UNTIL = "r9.desktop-announcements.read-until";
+const LAST_STATUS = "r9.desktop-status";
+/** Announcements and switches change rarely; focus brings a fresh copy sooner. */
+const REFRESH_MS = 3 * 60_000;
+
+function valid(value: unknown): value is DesktopStatus {
+  const v = value as DesktopStatus | null;
+  return !!v && Array.isArray(v.announcements) && !!v.maintenance;
+}
+
+/** The last status the server sent, so a launch without internet still knows it. */
+function lastStatus(): DesktopStatus | null {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(LAST_STATUS) ?? "null");
+    return valid(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
 
 export function useDesktopStatus() {
-  const [status, setStatus] = useState<DesktopStatus | null>(null);
+  const [status, setStatus] = useState<DesktopStatus | null>(lastStatus);
   const [readUntil, setReadUntil] = useState(() => Number(localStorage.getItem(READ_UNTIL)) || 0);
   const latest = useRef<Announcement[]>([]);
 
@@ -32,9 +57,15 @@ export function useDesktopStatus() {
       inFlight = true;
       try {
         const value = await call<DesktopStatus>("remote_request", { method: "GET", path: "/v1/desktop-status", body: null });
-        if (active && Array.isArray(value.announcements) && value.maintenance) {
+        if (active && valid(value)) {
           latest.current = value.announcements;
           setStatus(value);
+          configureUpdates(value.updates);
+          try {
+            localStorage.setItem(LAST_STATUS, JSON.stringify(value));
+          } catch {
+            // Storage full: the next launch asks the server again.
+          }
         }
       } catch {
         // The last known announcement list remains available during a disconnect.
@@ -42,8 +73,15 @@ export function useDesktopStatus() {
         inFlight = false;
       }
     };
+    const cached = lastStatus();
+    if (cached) {
+      latest.current = cached.announcements;
+      configureUpdates(cached.updates);
+    }
     void refresh();
-    const timer = window.setInterval(refresh, 30_000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, REFRESH_MS);
     window.addEventListener("focus", refresh);
     return () => {
       active = false;
@@ -63,6 +101,8 @@ export function useDesktopStatus() {
   return {
     maintenance: status?.maintenance,
     supportEmail: status?.supportEmail,
+    serviceStatus: status?.serviceStatus ?? "ok",
+    flags: status?.flags ?? {},
     announcements: (status?.announcements ?? []).map((announcement) => ({
       ...announcement,
       read: announcement.createdAt <= readUntil,

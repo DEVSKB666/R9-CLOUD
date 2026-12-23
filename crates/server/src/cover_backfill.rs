@@ -1,7 +1,7 @@
 //! Recover source artwork and import an operator-reviewed pack-to-image manifest.
 use crate::{cover_search, covers, remote_audio::RemoteAudio, AppState};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{archive, cloud, pack_layout::Layout};
+use r9_cloud_library::{archive, cloud, pack_layout::Layout};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::Row;

@@ -1,10 +1,10 @@
 //! Command-line stem separation, used for parity checks against Demucs.
 //!
-//!   cargo run --release -p samplevault-library --example separate -- \
+//!   cargo run --release -p r9-cloud-library --example separate -- \
 //!       <runtime_dir> <model.ts.pt> <input audio> <out_dir> [--hq] [--mode standard]
 
 use anyhow::{Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     audio::{decode_long, write_wav},
     stems::{separate, Mode, Options, Stem},
     stems_torch::TorchModel,

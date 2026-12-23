@@ -183,6 +183,8 @@ export default function ChordsPage({ notify }: { notify: (message: string, error
           onShortcut={(accelerator) => void link.setShortcut(accelerator)}
           onChordChannel={(name) => void link.setChordChannel(name)}
           onPauseShortcut={link.pauseShortcut}
+          onSetup={() => void link.setup()}
+          settingUp={link.settingUp}
         />
       </motion.div>
 

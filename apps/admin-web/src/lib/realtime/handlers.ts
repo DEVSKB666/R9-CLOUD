@@ -1,5 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { AdminEvent } from "./client";
+import { pushLive, toLivePoint } from "./live";
+import { pushServer, type ServerPayload } from "./server-live";
 
 /** Query key roots used by the feature modules. */
 export const keys = {
@@ -23,13 +25,14 @@ export const keys = {
   backups: ["backups"] as const,
   releases: ["releases"] as const,
   plugins: ["plugins"] as const,
+  projects: ["projects"] as const,
   billing: ["billing"] as const,
   artists: ["artists"] as const,
   securityMonitoring: ["security-monitoring"] as const,
 };
 
 /** Which cached views an event makes stale. Exported for tests. */
-export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): QueryKey[] {
+export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType"> & { payload?: unknown }): QueryKey[] {
   switch (event.type) {
     case "audit.created":
     case "audit.exported":
@@ -43,6 +46,8 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): Que
       return [keys.packs, keys.library, keys.overview];
     case "artist.updated":
       return [keys.artists, keys.packs];
+    case "ai.updated":
+      return [["ai"], keys.packs, keys.artists, keys.library];
     case "source.updated":
       return [keys.sources, keys.library];
     case "job.updated":
@@ -62,15 +67,34 @@ export function staleKeys(event: Pick<AdminEvent, "type" | "resourceType">): Que
       return [keys.releases];
     case "plugin.updated":
       return [keys.plugins];
+    case "project.updated":
+      return [keys.projects, keys.overview];
     case "billing.updated":
       return [keys.billing, keys.accounts];
     case "security.alert":
       return [keys.securityMonitoring];
     case "service.health.changed":
       return [keys.system, keys.overview];
+    case "data.changed":
+      return areaKeys((event as { payload?: { areas?: string[] } }).payload?.areas ?? []);
     default:
       return [];
   }
+}
+
+/** Views to refetch when the server reports that an area of data changed. */
+export function areaKeys(areas: string[]): QueryKey[] {
+  const map: Record<string, QueryKey[]> = {
+    catalog: [keys.library, keys.packs, keys.overview, keys.storage],
+    packs: [keys.packs, keys.overview],
+    metadata: [keys.library, keys.packs],
+    users: [keys.accounts, keys.overview, keys.analytics],
+    usage: [keys.analytics, keys.overview],
+    uploads: [keys.library, keys.storage],
+  };
+  const out = new Map<string, QueryKey>();
+  for (const a of areas) for (const k of map[a] ?? []) out.set(JSON.stringify(k), k);
+  return [...out.values()];
 }
 
 /**
@@ -90,6 +114,11 @@ export function createEventHandler(client: QueryClient) {
     event(event: AdminEvent) {
       if (event.type === "metrics.updated") {
         client.setQueryData(keys.metrics, event.payload);
+        pushLive(toLivePoint(event.payload as Parameters<typeof toLivePoint>[0]));
+        return;
+      }
+      if (event.type === "server.updated") {
+        pushServer(event.payload as ServerPayload);
         return;
       }
       if (event.type === "job.stats") {

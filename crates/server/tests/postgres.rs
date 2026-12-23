@@ -14,21 +14,21 @@ async fn nullable_bpm_reuses_prepared_statement_after_null_without_binary_type_m
         .expect("PostgreSQL connection failed");
     let mut tx = db.begin().await.unwrap();
     sqlx::query(
-        "CREATE TEMP TABLE samplevault_bpm_regression(bpm DOUBLE PRECISION) ON COMMIT DROP",
+        "CREATE TEMP TABLE r9_bpm_regression(bpm DOUBLE PRECISION) ON COMMIT DROP",
     )
     .execute(&mut *tx)
     .await
     .unwrap();
     for value in [None, Some(136.5), None, Some(80.0), Some(174.0), None] {
         sqlx::query(
-            "INSERT INTO samplevault_bpm_regression(bpm) VALUES(CAST($1 AS DOUBLE PRECISION))",
+            "INSERT INTO r9_bpm_regression(bpm) VALUES(CAST($1 AS DOUBLE PRECISION))",
         )
-        .bind(samplevault_server::storage::optional_real(value))
+        .bind(r9_cloud_server::storage::optional_real(value))
         .execute(&mut *tx)
         .await
         .unwrap();
     }
-    let rows = sqlx::query("SELECT bpm FROM samplevault_bpm_regression")
+    let rows = sqlx::query("SELECT bpm FROM r9_bpm_regression")
         .fetch_all(&mut *tx)
         .await
         .unwrap();

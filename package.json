@@ -1,5 +1,5 @@
 {
-  "name": "samplevault",
+  "name": "r9-cloud",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,15 +9,15 @@
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
     "desktop": "node scripts/desktop-dev.mjs",
-    "desktop:build": "SAMPLEVAULT_API_URL=${SAMPLEVAULT_API_URL:-https://samplevault-api.r9clubradio.com} tauri build --bundles app && bash scripts/package-macos.sh",
+    "desktop:build": "R9_API_URL=${R9_API_URL:-https://samplevault-api.r9clubradio.com} tauri build --bundles app && bash scripts/package-macos.sh",
     "test": "cargo test --workspace",
     "check": "tsc -b",
     "test:ui": "vitest run",
     "cloud:setup": "python3 scripts/configure-cloud.py",
     "cloud:owner": "python3 scripts/setup-owner.py",
     "cloud:check": "python3 scripts/configure-cloud.py --check",
-    "server": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo run -p samplevault-server",
-    "sampledrive:sync": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo run -p samplevault-server -- --sampledrive-sync"
+    "server": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo run -p r9-cloud-server",
+    "sampledrive:sync": "CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo run -p r9-cloud-server -- --sampledrive-sync"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.0",

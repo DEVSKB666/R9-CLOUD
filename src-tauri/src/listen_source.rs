@@ -2,7 +2,7 @@
 use crate::{remote, State};
 use crate::playback_issue::PlaybackIssue;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::audio::MediaSource;
+use r9_cloud_library::audio::MediaSource;
 use std::{
     collections::VecDeque,
     io::{Read, Seek, SeekFrom},
@@ -93,7 +93,7 @@ struct PageData {
 }
 impl PageData {
     fn push(&self, bytes: &[u8]) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure!(
             state.bytes.len() + bytes.len() <= self.expected,
             "Streaming response overflow"
@@ -103,7 +103,7 @@ impl PageData {
         Ok(())
     }
     fn finish(&self, error: Option<PlaybackIssue>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.error = error;
         state.done = true;
         self.changed.notify_all();
@@ -134,7 +134,7 @@ impl Page {
         cancel: &AtomicBool,
         seek: Option<(&AtomicU64, u64)>,
     ) -> std::io::Result<usize> {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             if cancel.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire)
                 || seek.is_some_and(|(latest, generation)| latest.load(Ordering::Acquire) != generation) {
@@ -158,7 +158,7 @@ impl Page {
                 .shared
                 .changed
                 .wait_timeout(state, std::time::Duration::from_millis(20))
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
     }
@@ -184,11 +184,11 @@ async fn fetch_page(
     stopped: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
-    let before = page.state.lock().unwrap().bytes.len();
+    let before = page.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes.len();
     let first = fetch_range(&client, &url, size, start, end, page.clone(), stopped.clone(), cancel.clone()).await;
     if matches!(first.as_ref().err().and_then(|e| e.downcast_ref::<PlaybackIssue>()), Some(PlaybackIssue::Network))
         && !stopped.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-        let gained = page.state.lock().unwrap().bytes.len() - before;
+        let gained = page.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes.len() - before;
         let next = start + gained as u64;
         if next <= end { return fetch_range(&client, &url, size, next, end, page, stopped, cancel).await; }
         return Ok(());
@@ -223,7 +223,7 @@ async fn fetch_range(
 async fn receive_page(
     mut response: reqwest::Response, size: u64, start: u64, end: u64,
     page: Arc<PageData>, stopped: Arc<AtomicBool>, cancel: Arc<AtomicBool>,
-    began: std::time::Instant,
+    #[cfg_attr(not(any(test, dev)), allow(unused_variables))] began: std::time::Instant,
 ) -> Result<()> {
     if !response.status().is_success() {
         if matches!(response.status().as_u16(), 409 | 424) {
@@ -252,7 +252,7 @@ async fn receive_page(
         };
         let Some(bytes) = chunk else { break };
         #[cfg(any(test, dev))]
-        if received == 0 && !bytes.is_empty() && std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+        if received == 0 && !bytes.is_empty() && r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
             println!("listen rangeStart={start} headersMs={headers_ms:.1} firstByteMs={:.1}", began.elapsed().as_secs_f64() * 1000.);
         }
         page.push(&bytes)?;
@@ -263,7 +263,7 @@ async fn receive_page(
         "Truncated streaming response"
     );
     #[cfg(any(test, dev))]
-    if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+    if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
         println!(
             "range={start}-{end}, headersMs={headers_ms:.1}, totalMs={:.1}",
             began.elapsed().as_secs_f64() * 1000.
@@ -301,7 +301,7 @@ pub(crate) async fn playback_grant(state: &State, id: &str) -> Result<serde_json
         .map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Auth))?
         .ok_or(PlaybackIssue::Auth)?;
     #[cfg(any(test, dev))]
-    if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+    if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
         println!("listen sessionMs={:.1}", auth_started.elapsed().as_secs_f64() * 1000.);
     }
     // Only the production workspace can send its session to this dedicated media origin.
@@ -357,7 +357,7 @@ async fn initial_request(state: &State, id: &str) -> Result<(serde_json::Value, 
         if response.status() != reqwest::StatusCode::NOT_FOUND {
             if !response.status().is_success() { return Ok((remote::response(response).await?, None)); }
             ensure!(response.status() == reqwest::StatusCode::PARTIAL_CONTENT, "Invalid playback response status");
-            let raw = response.headers().get("x-samplevault-playback").context("Playback metadata missing")?;
+            let raw = response.headers().get("x-r9-playback").or_else(|| response.headers().get("x-samplevault-playback")).context("Playback metadata missing")?;
             ensure!(raw.as_bytes().len() <= 12 * 1024, "Playback metadata too large");
             let grant = serde_json::from_slice(raw.as_bytes())?;
             return Ok((grant, Some(response)));
@@ -398,7 +398,7 @@ impl ListenSource {
             _ = cancelled(&cancel) => anyhow::bail!("Playback cancelled"),
         };
         #[cfg(any(test, dev))]
-        if std::env::var_os("SAMPLEVAULT_TRACE_LISTEN").is_some() {
+        if r9_cloud_library::env::var_os("TRACE_LISTEN").is_some() {
             println!(
                 "grantMs={:.1} accessMs={:?} sourceMs={:?}",
                 began.elapsed().as_secs_f64() * 1000.,
@@ -443,7 +443,7 @@ impl ListenSource {
                 let result = receive_page(response, size, 0, end, shared.clone(), stopped.clone(), cancel.clone(), began).await;
                 let result = if matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<PlaybackIssue>()), Some(PlaybackIssue::Network))
                     && !stopped.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
-                    let next = shared.state.lock().unwrap().bytes.len() as u64;
+                    let next = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes.len() as u64;
                     if next <= end { fetch_range(&client, &url, size, next, end, shared.clone(), stopped, cancel).await } else { Ok(()) }
                 } else { result };
                 shared.finish(result.err().map(|e| PlaybackIssue::classify(&e, PlaybackIssue::Service)));
@@ -458,7 +458,7 @@ impl ListenSource {
         if generation != 0 {
             if let Some(ahead) = self.ahead.take() { self.keep(ahead); }
         }
-        *self.read_issue.lock().unwrap() = None;
+        *self.read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
     pub fn codec_start(&self) -> Option<u64> {
         self.codec_start
@@ -484,7 +484,7 @@ impl ListenSource {
     }
     fn keep(&mut self, page: Page) {
         let valid = {
-            let data = page.shared.state.lock().unwrap();
+            let data = page.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             data.done && data.error.is_none() && data.bytes.len() == page.shared.expected
         };
         if valid {
@@ -596,14 +596,16 @@ impl Read for ListenSource {
         {
             self.fill().map_err(|error| {
                 let issue = PlaybackIssue::classify(&error, PlaybackIssue::Service);
-                *self.read_issue.lock().unwrap() = Some(issue);
+                *self.read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(issue);
                 std::io::Error::other(issue)
             })?;
         }
-        let page = self.page.as_ref().unwrap();
+        let Some(page) = self.page.as_ref() else {
+            return Err(std::io::Error::other("audio page missing after fill"));
+        };
         let n = page.read_at((self.position - page.start) as usize, out, &self.cancel, self.seek.as_ref().map(|(latest, generation)| (&**latest, *generation))).map_err(|error| {
             if let Some(issue) = error.get_ref().and_then(|error| error.downcast_ref::<PlaybackIssue>()) {
-                *self.read_issue.lock().unwrap() = Some(*issue);
+                *self.read_issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*issue);
             }
             error
         })?;
@@ -733,7 +735,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         assert_eq!(page.read_at(0, &mut out, &cancel, None).unwrap(), 3);
         assert_eq!(&out[..3], &[1, 2, 3]);
-        assert!(!page.shared.state.lock().unwrap().done);
+        assert!(!page.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done);
         page.shared.push(&[4, 5, 6, 7, 8]).unwrap();
         page.shared.finish(None);
         assert_eq!(page.read_at(3, &mut out, &cancel, None).unwrap(), 5);
@@ -760,7 +762,7 @@ mod tests {
         let page = Page::new(0, 7);
         tokio::time::timeout(std::time::Duration::from_secs(3), fetch_page(remote::client(), format!("http://{address}/fixture").parse().unwrap(),
             8, 0, 7, page.shared.clone(), page.stopped.clone(), Arc::new(AtomicBool::new(false)))).await.unwrap().unwrap();
-        assert_eq!(page.shared.state.lock().unwrap().bytes, b"ABCDEFGH");
+        assert_eq!(page.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes, b"ABCDEFGH");
         server.await.unwrap();
     }
     #[test]

@@ -2,6 +2,9 @@
 mod listen_source;
 mod stream_player;
 mod appearance;
+mod artwork;
+mod accounts;
+mod waveform_store;
 mod catalog_transfer;
 mod drive;
 mod security;
@@ -12,13 +15,18 @@ mod playback;
 mod preview_cache;
 mod playback_issue;
 mod presets;
+mod legacy;
+mod updates;
+mod logs;
 mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
+mod fl_windows;
 mod stems;
 mod chord_ai;
-use samplevault_library::{
+mod project_bridge;
+use r9_cloud_library::{
     audio, Library, LibraryConfig, LibraryStats, PreparedSample, SearchQuery,
     SearchResult, Settings,
 };
@@ -76,7 +84,7 @@ async fn library_search(
 }
 /// Look up catalog sounds by id (e.g. "find similar" results), in the given order.
 #[tauri::command]
-async fn samples_by_ids(state: tauri::State<'_, State>, ids: Vec<String>) -> Response<Vec<samplevault_library::Sample>> {
+async fn samples_by_ids(state: tauri::State<'_, State>, ids: Vec<String>) -> Response<Vec<r9_cloud_library::Sample>> {
     let lib = state.library.clone();
     blocking(move || {
         Ok(ids.iter().take(100).filter_map(|id| lib.record(id).ok().map(|r| r.sample)).collect())
@@ -93,7 +101,7 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
     blocking(move || {
     let db = library.connect()?;
     let demo = library.settings()?.show_demo_sounds;
-    let mut st = db.prepare(samplevault_library::library::PACK_LIST_SQL)?;
+    let mut st = db.prepare(r9_cloud_library::library::PACK_LIST_SQL)?;
     let packs = st.query_map([demo], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -121,7 +129,7 @@ async fn list_packs(state: tauri::State<'_, State>) -> Response<Value> {
     let mut values = Vec::with_capacity(packs.len());
     for (id, name, color, count, genre, cover) in packs {
         let placeholder = ["", "uncategorized", "electronic", "unknown", "other"].contains(&genre.trim().to_lowercase().as_str());
-        let genre = if placeholder { samplevault_library::library::pack_label(&id, &name, &profiles, &names) } else { genre };
+        let genre = if placeholder { r9_cloud_library::library::pack_label(&id, &name, &profiles, &names) } else { genre };
         let folders = folders_by_pack.remove(&id).unwrap_or_default();
         values.push(json!({"id":id,"name":name,"color":color,"count":count,"genre":genre,"coverAssetId":cover,"folders":folders.into_iter().collect::<Vec<_>>() }));
     }
@@ -157,9 +165,9 @@ async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuer
         result["counts"]=Value::Object(counts);
         result["smart"]=serde_json::to_value(&smart)?;
         Ok(result)
-    }).await
+    }).await.inspect_err(|error| tracing::warn!(%error, "Category filters could not be read"))
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool> {
     state.library.favorite(&id).map_err(err)
 }
@@ -170,13 +178,13 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) 
         let _ = app.emit("catalog-status", json!({ "status": status }));
         err(error)
     })?;
+    drive::after_sync(&app, &state.library, &result).await;
     let _ = app.emit("library-changed", ());
-    drive::announce(&app, &result);
     Ok(result)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn notifications(state: tauri::State<'_, State>, mark_read: bool) -> Response<Value> {
-    samplevault_library::cloud::Catalog::new(state.library.clone())
+    r9_cloud_library::cloud::Catalog::new(state.library.clone())
         .map_err(err)?
         .notifications(mark_read)
         .map_err(err)
@@ -188,6 +196,11 @@ async fn prepare_sample(
     id: String,
 ) -> Response<PreparedSample> {
     drive::prepare_original(&app, &state, &id).await.map_err(err)
+}
+/// Fetches the selected sound's original ahead of a drag (see drive::warm_original).
+#[tauri::command]
+async fn warm_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
+    drive::warm_original(&state, &id).await.map_err(err)
 }
 #[tauri::command]
 fn cancel_sample_drag(state: tauri::State<'_, State>, gesture_id: String) {
@@ -259,7 +272,7 @@ async fn play_sample(
     use playback_issue::PlaybackIssue;
     use std::sync::atomic::Ordering;
     let request = {
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let client = request_id.unwrap_or(0);
         if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
         if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
@@ -271,7 +284,7 @@ async fn play_sample(
     let result = async {
         let sample = state.library.record(&id).map_err(|_| PlaybackIssue::Media)?.sample;
         if sample.source == "cloud" {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if PLAY_REQUEST.load(Ordering::SeqCst) != request {
                 return Ok(json!({"superseded":true}));
             }
@@ -285,7 +298,7 @@ async fn play_sample(
                 .map_err(|error| PlaybackIssue::classify(&error, PlaybackIssue::Media))?,
         };
         let decoded = blocking(move || audio::decode(&source)).await.map_err(|_| PlaybackIssue::Media)?;
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if PLAY_REQUEST.load(Ordering::SeqCst) != request {
             return Ok(json!({"superseded":true}));
         }
@@ -293,7 +306,7 @@ async fn play_sample(
         Ok(json!({"playing":true,"id":id}))
     }.await;
     if let Err(issue) = result {
-        let _guard = PLAY_COMMIT.lock().unwrap();
+        let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if PLAY_REQUEST.load(Ordering::SeqCst) == request && !state.player.streaming.active() {
             state.player.fail_selection(id, issue);
         }
@@ -303,7 +316,7 @@ async fn play_sample(
 #[tauri::command]
 async fn listen_full(state: tauri::State<'_, State>, id: String, request_id: Option<u64>) -> Response<Value> {
     use std::sync::atomic::Ordering;
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let client = request_id.unwrap_or(0);
     if client > 0 && client <= CLIENT_REQUEST.load(Ordering::SeqCst) { return Ok(json!({"superseded":true})); }
     if client > 0 { CLIENT_REQUEST.store(client, Ordering::SeqCst); }
@@ -324,7 +337,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
     // 1. Disk cache: no network at all.
     if let Some((path, _)) = preview_cache::cached(&state, &id) {
         if let Ok(Ok(audio)) = tauri::async_runtime::spawn_blocking(move || preview_cache::decode(&path)).await {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !current() || state.player.load(audio, id.clone()).is_ok() {
                 return;
             }
@@ -343,8 +356,8 @@ async fn start_cloud(state: State, id: String, request: u64) {
         started: AtomicBool,
     }
     impl preview_cache::Sink for PlayerSink {
-        fn start(&self, audio: samplevault_library::audio::Audio, total: f64) -> Option<u64> {
-            let _guard = PLAY_COMMIT.lock().unwrap();
+        fn start(&self, audio: r9_cloud_library::audio::Audio, total: f64) -> Option<u64> {
+            let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !self.wanted() {
                 return None;
             }
@@ -352,7 +365,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
             self.started.store(true, Ordering::Release);
             Some(generation)
         }
-        fn extend(&self, generation: u64, audio: samplevault_library::audio::Audio, complete: bool) {
+        fn extend(&self, generation: u64, audio: r9_cloud_library::audio::Audio, complete: bool) {
             self.state.player.extend(generation, audio, complete);
         }
         fn wanted(&self) -> bool {
@@ -379,7 +392,7 @@ async fn start_cloud(state: State, id: String, request: u64) {
     }
 
     // 3. No preview yet (or the CDN failed): stream the original.
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     sink.abandoned.store(true, Ordering::Release);
     if current() && !sink.started.load(Ordering::Acquire) {
         if let Err(error) = state.player.streaming.start(state.clone(), id.clone(), 0.) {
@@ -411,6 +424,25 @@ fn every_registered_ipc_command_has_a_manifest_and_main_window_permission() {
         assert!(permissions.iter().any(|p| p.as_str() == Some(permission.as_str())), "{command} denied to main window");
     }
 }
+/// Tempo and key of a song the user chose, read on this computer from the
+/// middle of the track. The file is not uploaded anywhere.
+#[tauri::command]
+async fn analyze_track(path: String) -> Response<Value> {
+    blocking(move || {
+        let path = std::path::PathBuf::from(path);
+        anyhow::ensure!(path.is_file(), "Choose an audio file");
+        let audio = r9_cloud_library::audio::decode_long(&path)?;
+        let duration = audio.duration();
+        let found = r9_cloud_library::audio::analyze(&audio.middle(30.0));
+        Ok(json!({
+            "bpm": found.bpm.map(|b| (b * 10.0).round() / 10.0),
+            "key": found.key,
+            "duration": duration,
+            "name": path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+        }))
+    })
+    .await
+}
 #[tauri::command]
 async fn warm_preview(_app: tauri::AppHandle,state: tauri::State<'_,State>,id:String)->Response<()> {
     let prefetch = state.inner().clone();
@@ -432,7 +464,7 @@ fn playback_control(
     request_id: Option<u64>,
     seek_id: Option<u64>,
 ) -> Response<()> {
-    let _guard = PLAY_COMMIT.lock().unwrap();
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if request_id.is_some_and(|id| id > 0 && id != CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst)) {
         return Ok(());
     }
@@ -444,12 +476,12 @@ fn playback_control(
     if action=="stop" {PLAY_REQUEST.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}
     state.player.control(&action, value).map_err(err)
 }
-#[tauri::command]
-fn playback_status(state: tauri::State<'_, State>) -> playback::Status {
-    let _guard = PLAY_COMMIT.lock().unwrap();
+#[tauri::command(async)]
+fn playback_status(state: tauri::State<'_, State>) -> Response<playback::Status> {
+    let _guard = PLAY_COMMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut status = state.player.status();
     status.request_id = CLIENT_REQUEST.load(std::sync::atomic::Ordering::SeqCst);
-    status
+    Ok(status)
 }
 #[tauri::command]
 async fn clear_preview_cache(state: tauri::State<'_, State>) -> Response<u64> {
@@ -457,7 +489,7 @@ async fn clear_preview_cache(state: tauri::State<'_, State>) -> Response<u64> {
     let lib = state.library.clone();
     blocking(move || lib.clear_cache()).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(state: tauri::State<'_, State>) -> Response<Settings> {
     let mut s = state.library.settings().map_err(err)?;
     s.drive_client_secret.clear();
@@ -476,9 +508,14 @@ async fn save_settings(
             return Err("Supabase must use HTTPS without embedded credentials".into());
         }
     }
-    let _lock = state.catalog_gate.lock().await;
+    // Only a change of server has to wait for a running catalog sync (its
+    // cursor is reset). Preferences (theme, language, cache size) save at
+    // once: waiting here held "Start listening" and every Settings control
+    // for as long as a sync took.
     let old = state.library.settings().map_err(err)?;
-    if old.api_url != settings.api_url || old.supabase_url != settings.supabase_url {
+    let server_changed = old.api_url != settings.api_url || old.supabase_url != settings.supabase_url;
+    let _lock = if server_changed { Some(state.catalog_gate.lock().await) } else { None };
+    if server_changed {
         remote::sign_out(&state).await.map_err(err)?;
         state
             .library
@@ -514,6 +551,18 @@ async fn choose_vault_folder(state: tauri::State<'_, State>) -> Response<Option<
 #[tauri::command]
 fn open_admin_web() -> Response<()> {
     open::that("https://admin.r9clubradio.com").map_err(err)
+}
+/// Pages the readiness check links to. Only these open: the page never passes a URL.
+fn help_link(name: &str) -> Option<&'static str> {
+    match name {
+        "loopmidi" => Some("https://www.tobias-erichsen.de/software/loopmidi.html"),
+        "fl-studio" => Some("https://www.image-line.com/fl-studio-download/"),
+        _ => None,
+    }
+}
+#[tauri::command]
+fn open_help_link(name: String) -> Response<()> {
+    open::that(help_link(&name).ok_or("Unknown link")?).map_err(err)
 }
 #[tauri::command]
 fn reveal_sample(state: tauri::State<'_, State>, id: String) -> Response<()> {
@@ -571,7 +620,32 @@ async fn sign_out(state: tauri::State<'_, State>) -> Response<()> {
 }
 #[tauri::command]
 async fn get_session(state: tauri::State<'_, State>) -> Response<Value> {
-    remote::session(&state).await.map_err(err)
+    let session = remote::session(&state).await.map_err(err)?;
+    remember_account(&state, &session);
+    Ok(session)
+}
+/// Keep the one-tap sign-in list current whenever a session is confirmed. The
+/// write is small; a failure only means the list misses this sign-in.
+fn remember_account(state: &tauri::State<'_, State>, session: &Value) {
+    let library = state.library.clone();
+    let snapshot = session.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = accounts::remember(&library, &snapshot) {
+            tracing::debug!(%error, "Could not record the signed-in account");
+        }
+    });
+}
+/// The accounts this computer has signed in with, newest first (sign-in screen).
+#[tauri::command]
+async fn known_accounts(state: tauri::State<'_, State>) -> Response<Value> {
+    let library = state.library.clone();
+    blocking(move || Ok(Value::Array(accounts::list(&library)))).await
+}
+/// Remove one account from the one-tap sign-in list.
+#[tauri::command]
+async fn forget_account(state: tauri::State<'_, State>, email: String) -> Response<()> {
+    let library = state.library.clone();
+    blocking(move || accounts::forget(&library, &email)).await
 }
 #[tauri::command]
 async fn sign_in_google(
@@ -580,6 +654,9 @@ async fn sign_in_google(
 ) -> Response<Value> {
     let result = google_login::sign_in(&state).await.map_err(err);
     let _ = window.set_focus();
+    if let Ok(session) = &result {
+        remember_account(&state, session);
+    }
     result
 }
 #[tauri::command]
@@ -588,12 +665,11 @@ fn cancel_google_sign_in() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter("samplevault=info")
-        .init();
+    logs::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -603,27 +679,38 @@ fn main() {
                 })
                 .build(),
         )
-        .on_page_load(|webview, payload| {
+        .on_page_load(|_webview, _payload| {
             #[cfg(dev)]
-            tracing::info!(window=webview.label(), origin=%payload.url().origin().ascii_serialization(), event=?payload.event(), "Development page navigation");
+            tracing::info!(window=_webview.label(), origin=%_payload.url().origin().ascii_serialization(), event=?_payload.event(), "Development page navigation");
         })
         .setup(|app| {
-            let mut data = app.path().app_data_dir()?;
+            // The first launch after the SampleVault -> R9 CLOUD rename moves the
+            // old app data and ~/Music folders to their new names (legacy.rs).
+            let (mut data, moved_data) = legacy::adopt_data_dir(&app.path().app_data_dir()?);
             if remote::owner_pilot() {
                 data = data.join("owner-pilot");
             }
             // ~/Music on macOS, %USERPROFILE%\Music on Windows.
-            let music = app
-                .path()
-                .audio_dir()
-                .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("SampleVault");
+            let (music, moved_music) = legacy::adopt_music_dir(
+                &app.path()
+                    .audio_dir()
+                    .or_else(|_| app.path().home_dir().map(|home| home.join("Music")))
+                    .unwrap_or_else(|_| PathBuf::from(".")),
+            );
             let library = Library::open(LibraryConfig {
                 data_dir: data.clone(),
                 music_dir: music,
                 min_free_bytes: 10 * 1024 * 1024 * 1024,
             })?.with_background_facets();
+            for moved in [moved_data, moved_music].into_iter().flatten() {
+                match library.relocate(&moved.from, &moved.to) {
+                    Ok(paths) => tracing::info!(paths, from=%moved.from.display(), to=%moved.to.display(), "Moved a SampleVault folder to its R9 CLOUD name"),
+                    Err(error) => tracing::warn!(%error, "Stored paths could not follow a moved folder"),
+                }
+            }
+            if let Err(error) = library.adopt_vault_name() {
+                tracing::warn!(%error, "The DAW folder keeps its SampleVault name");
+            }
             if remote::owner_pilot() {
                 let mut settings = library.settings()?;
                 settings.api_url = "http://127.0.0.1:18787".into();
@@ -632,13 +719,22 @@ fn main() {
             remote::migrate_release_api_url(&library)?;
             // Cache cleanup touches the disk only; keep it off the launch path.
             let cleanup = library.clone();
+            let (home, data_dir) = (app.path().home_dir().ok(), data.clone());
             std::thread::spawn(move || {
+                if let Some(home) = home {
+                    let removed = legacy::retire_old_leftovers(&home, &data_dir);
+                    if removed > 0 {
+                        tracing::info!(removed, "Removed SampleVault leftovers");
+                    }
+                }
                 match drive::retire_legacy_previews(&cleanup){Ok(bytes) if bytes>0=>tracing::info!(bytes,"Retired legacy cloud listening cache"),Err(_)=>tracing::warn!("Legacy listening cache cleanup deferred"),_=>{}}
             });
-            std::fs::write(
-                data.join("drag-icon.png"),
-                include_bytes!("../icons/drag.png"),
-            )?;
+            // Written once, not on every launch.
+            let drag_icon = data.join("drag-icon.png");
+            let drag_png: &[u8] = include_bytes!("../icons/drag.png");
+            if std::fs::metadata(&drag_icon).map(|m| m.len() != drag_png.len() as u64).unwrap_or(true) {
+                std::fs::write(&drag_icon, drag_png)?;
+            }
             let state = State {
                 library: library.clone(),
                 player: playback::Player::new(),
@@ -683,6 +779,17 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            analyze_track,
+            updates::update_check,
+            updates::update_install,
+            updates::update_restart,
+            updates::update_notify,
+            appearance::mac_memory_gb,
+            project_bridge::scan_plugins,
+            project_bridge::open_project_in_fl,
+            project_bridge::prepare_project,
+            project_bridge::project_local_info,
+            project_bridge::export_project_zip,
             presets::preset_search,
             presets::sync_presets,
             presets::prepare_preset,
@@ -691,6 +798,9 @@ fn main() {
             presets::reveal_preset,
             presets::open_google_auth,
             presets::cover_preview,
+            artwork::remote_image,
+            waveform_store::waveform_load,
+            waveform_store::waveform_save,
             library_search,
             samples_by_ids,
             library_stats,
@@ -700,6 +810,9 @@ fn main() {
             refresh_catalog,
             notifications,
             prepare_sample,
+            known_accounts,
+            forget_account,
+            warm_sample,
             start_sample_drag,
             cancel_sample_drag,
             play_sample,
@@ -747,6 +860,11 @@ fn main() {
             stems::start_stem_drag,
             chords::chords_fl_icon,
             fl_link::fl_link_status,
+            fl_link::fl_link_install,
+            fl_link::fl_link_setup,
+            open_help_link,
+            logs::open_logs_folder,
+            logs::log_client_error,
             fl_link::fl_link_ping,
             fl_link::fl_link_run,
             fl_link::fl_link_import,

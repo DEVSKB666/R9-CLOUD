@@ -136,3 +136,33 @@
     transition-duration: 1ms !important;
   }
 }
+
+/* Server page: dashes travelling along a live link (Topology). */
+@keyframes server-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+.server-flow {
+  animation: server-flow linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .server-flow {
+    animation: none;
+  }
+}
+
+/* A live indicator that breathes while data streams in (not a loading state). */
+@keyframes live-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+.live-dot {
+  animation: live-dot 2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}

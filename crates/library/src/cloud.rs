@@ -55,6 +55,9 @@ impl Catalog {
     pub fn new(library: Library) -> Result<Self> {
         library.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS drive_watches(id TEXT PRIMARY KEY,name TEXT NOT NULL,is_primary INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,auto_zip INTEGER NOT NULL DEFAULT 0,initialized INTEGER NOT NULL DEFAULT 0,last_scan INTEGER NOT NULL DEFAULT 0,error TEXT,removed INTEGER NOT NULL DEFAULT 0);CREATE TABLE IF NOT EXISTS drive_nodes(root_id TEXT NOT NULL REFERENCES drive_watches(id),file_id TEXT NOT NULL,parent_id TEXT NOT NULL,payload TEXT NOT NULL,path TEXT NOT NULL,pack TEXT NOT NULL,pack_id TEXT NOT NULL,sample_id TEXT,generation TEXT NOT NULL,removed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(root_id,file_id));CREATE INDEX IF NOT EXISTS drive_nodes_parent ON drive_nodes(root_id,parent_id);CREATE INDEX IF NOT EXISTS drive_nodes_sample ON drive_nodes(sample_id);CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,root_id TEXT NOT NULL,pack TEXT NOT NULL,created_at INTEGER NOT NULL,read_at INTEGER);CREATE TABLE IF NOT EXISTS pack_catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL,root_id TEXT NOT NULL,path TEXT NOT NULL);")?;
         library.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS source_audit_outbox(id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,reason TEXT NOT NULL,created_at INTEGER NOT NULL)")?;
+        // Packs the user has been told about, so a pack published in many
+        // batches is announced once (kept apart from the 500-line bell list).
+        library.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS announced_packs(pack_key TEXT PRIMARY KEY,announced_at INTEGER NOT NULL)")?;
         Ok(Self { library })
     }
     pub fn roots(&self) -> Result<Vec<WatchRoot>> {
@@ -104,7 +107,7 @@ impl Catalog {
             "Use a folder label of 1–160 characters"
         );
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM drive_watches WHERE removed=0",
             [],
@@ -149,7 +152,7 @@ impl Catalog {
     }
     fn update_root_inner(&self, id: &str, action: &str, actor: Option<&str>) -> Result<()> {
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(
             tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM drive_watches WHERE id=?1 AND removed=0)",
@@ -351,7 +354,7 @@ impl Catalog {
     /// Include previously marked nodes so replaying a Drive page can retry publication.
     pub fn remove_subtree(&self, root: &str, file: &str) -> Result<Vec<String>> {
         let mut db = self.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ids = {
             let mut statement = tx.prepare("WITH RECURSIVE subtree(id) AS(SELECT file_id FROM drive_nodes WHERE root_id=?1 AND file_id=?2 UNION SELECT n.file_id FROM drive_nodes n JOIN subtree p ON n.parent_id=p.id WHERE n.root_id=?1) UPDATE drive_nodes SET removed=1 WHERE root_id=?1 AND file_id IN(SELECT id FROM subtree) RETURNING file_id")?;
             let rows = statement.query_map(params![root, file], |r| r.get(0))?;
@@ -432,6 +435,39 @@ impl Catalog {
             json!({"id":id,"title":title,"body":body,"rootId":root,"pack":pack,"createdAt":created,"read":false}),
         )
     }
+    /// One bell line per pack. A pack whose sounds all just arrived is
+    /// announced once ("New pack arrived"); later batches of the same pack,
+    /// and sounds added to a pack the user already has, only update the count
+    /// on that line, which stays read once read and keeps its place.
+    /// Returns true only the first time a new pack is announced.
+    pub fn notify_pack(&self, pack_id: &str, pack: &str, total: usize, new_pack: bool) -> Result<bool> {
+        let key = if pack_id.is_empty() { pack } else { pack_id };
+        let id = format!("pack:{key}");
+        let body = format!("{total} sounds");
+        let now = chrono::Utc::now().timestamp_millis();
+        let db = self.library.connect()?;
+        let first = db.execute("INSERT OR IGNORE INTO announced_packs(pack_key,announced_at) VALUES(?1,?2)", params![key, now])? > 0;
+        if new_pack && first {
+            db.execute(
+                "INSERT INTO notifications VALUES(?1,'New pack arrived',?2,'',?3,?4,NULL) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                params![id, body, pack, now],
+            )?;
+            db.execute("DELETE FROM notifications WHERE id IN(SELECT id FROM notifications ORDER BY created_at DESC LIMIT -1 OFFSET 500)", [])?;
+            return Ok(true);
+        }
+        db.execute("UPDATE notifications SET body=?1 WHERE id=?2", params![body, id])?;
+        Ok(false)
+    }
+    /// Every pack already in the library counts as announced: the first sync
+    /// says "Library connected" once instead of a line per pack, and an app
+    /// updated from a version without this list does not announce old packs.
+    pub fn remember_packs(&self) -> Result<()> {
+        self.library.connect()?.execute(
+            "INSERT OR IGNORE INTO announced_packs(pack_key,announced_at) SELECT DISTINCT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')),?1 FROM samples WHERE COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack'),'')!=''",
+            [chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    }
     /// Older syncs wrote one "N sounds added" line without a pack. Name the
     /// packs those sounds belong to (by when they arrived), one line each.
     pub fn split_old_notifications(&self) -> Result<usize> {
@@ -455,7 +491,7 @@ impl Catalog {
             if packs.is_empty() {
                 continue;
             }
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute("DELETE FROM notifications WHERE id=?1", [&id])?;
             for (i, (pack, count, first)) in packs.iter().enumerate() {
                 let title = if *first > since { "New pack arrived" } else { "New sounds" };

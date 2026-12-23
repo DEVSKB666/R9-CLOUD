@@ -114,7 +114,7 @@ sudo docker exec -i samplevault-owner-postgres-1 \
   psql -v ON_ERROR_STOP=1 -U samplevault_app -d samplevault < deploy/admin-postgres.sql
 ```
 
-- **ที่มาของไฟล์:** สร้างจาก `samplevault-server --admin-postgres-sql` และมี test ตรวจว่าตรงกับ generator และไม่มีคำสั่งทำลายข้อมูล
+- **ที่มาของไฟล์:** สร้างจาก `r9-cloud-server --admin-postgres-sql` และมี test ตรวจว่าตรงกับ generator และไม่มีคำสั่งทำลายข้อมูล
 - **ไม่ต้อง GRANT:** `samplevault_app` เป็นเจ้าของ schema อยู่แล้ว
 - **ปลอดภัยที่จะรันซ้ำ:** CI รันสองรอบบน Postgres 16 ทุก PR
 

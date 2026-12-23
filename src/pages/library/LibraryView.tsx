@@ -2,8 +2,9 @@ import { PackPrepare } from "./PackPrepare";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
-import { t } from "../../lib/i18n";
+import { currentLanguage, t } from "../../lib/i18n";
 import { time, remote } from "../../lib/api";
+import { readCached } from "../../lib/remoteCache";
 import { useSamplePlayback, warmSample, cancelWarmSample } from "../../hooks/playback";
 import type { Workspace } from "../../hooks/useWorkspace";
 import type { Sample } from "../../lib/types";
@@ -18,6 +19,10 @@ import { BlurText, CountUp } from "../../components/reactbits";
 import { EmptyCrate, EqBars, SearchWave, UnpluggedCable } from "../../components/art";
 import { parseSmartQuery } from "../../lib/search/smartQuery";
 import { PackCard } from "../packs/PackCard";
+import { AiBadge, AiSearchChips } from "../../app/shell/AiSearch";
+import { FeaturedChip, FeaturedCollections } from "./FeaturedCollections";
+import { usePackInfo } from "../../hooks/usePackInfo";
+import { folderColor } from "../../lib/folderColor";
 
 /** Shows which filters were understood from a natural-language search. */
 function SmartSearchHint({ search }: { search: string }) {
@@ -31,9 +36,10 @@ function SmartSearchHint({ search }: { search: string }) {
   );
 }
 function Filters({ w }: { w: Workspace }) {
+  // Last known list first (works offline), refreshed in the background.
   const [categories, setCategories] = useState<
     { id: string; parentId: string | null; name: string }[]
-  >([]);
+  >(() => readCached<{ categories: { id: string; parentId: string | null; name: string }[] }>("/v1/categories")?.data.categories ?? []);
   useEffect(() => {
     let active = true;
     void remote<{
@@ -234,6 +240,13 @@ export function LibraryView({
     const timer = setTimeout(() => prioritizeWaveforms(waveformDemand.split(",")), 300);
     return () => clearTimeout(timer);
   }, [waveformDemand]);
+  // Infinite scroll: load the next window when the view nears the last rows (or
+  // when the whole list fits and more remain), so the list fills without paging.
+  const lastVisible = visible.length ? visible[visible.length - 1].index : 0;
+  const hasMore = w.samples.length < w.total;
+  useEffect(() => {
+    if (hasMore && !w.loading && lastVisible >= w.samples.length - 12) w.loadMore();
+  }, [hasMore, w.loading, lastVisible, w.samples.length, w.loadMore]);
   const filters = [
     w.query.categoryId,
     w.query.instrument,
@@ -247,8 +260,10 @@ export function LibraryView({
     w.query.tag,
     w.query.folderPath,
     w.query.downloaded,
+    w.query.ids?.length,
   ].filter(Boolean);
   const pack = w.packs.find((p) => p.id === w.pack);
+  const info = usePackInfo(pack?.id);
   const packFolders = [...new Set((pack?.folders ?? []).filter(path => !folder || path.startsWith(folder + "/")).map(path => path.slice(folder ? folder.length + 1 : 0).split("/")[0]).filter(Boolean))].sort();
   useEffect(() => {setFolder(""); w.setQuery(q => ({...q,folderPath:undefined,offset:0}));}, [w.pack]);
   const navigateFolder = (path: string) => {setFolder(path); w.setQuery(q => ({...q, folderPath:path || undefined,offset:0}));};
@@ -306,7 +321,35 @@ export function LibraryView({
             <p>
               {[pack.genre && t(pack.genre), `${pack.count.toLocaleString()} ${t("sounds")}`].filter(Boolean).join(" · ")}
             </p>
-            <span>{t("Explore every sound in this pack")}</span><PackPrepare packId={pack.id}/>
+            {info?.artist && (
+              <p className="pack-artist">
+                {t("Artist")} <strong>{info.artist.name}</strong>
+                {info.ai.artist && <AiBadge />}
+              </p>
+            )}
+            {info?.description ? (
+              currentLanguage() === "th" && info.descriptionTh ? (
+                <p className="pack-description" title={info.description}>
+                  {info.descriptionTh}
+                  <AiBadge title="Translated by AI" />
+                </p>
+              ) : (
+                <p className="pack-description">
+                  {info.description}
+                  {info.ai.description && <AiBadge />}
+                </p>
+              )
+            ) : (
+              <span>{t("Explore every sound in this pack")}</span>
+            )}
+            {!!info?.tags.length && (
+              <div className="pack-tags" aria-label={t("Tags")}>
+                {info.tags.map((tag) => (
+                  <button key={tag} type="button" onClick={() => w.searchFor(tag)}>{tag}</button>
+                ))}
+              </div>
+            )}
+            <PackPrepare packId={pack.id}/>
           </div>
         </div>
       )}
@@ -325,18 +368,21 @@ export function LibraryView({
           {packFolders.map((name) => (
             <button
               key={name}
-              className={folder === name ? "active" : ""}
+              className={`folder-leaf ${folder === name ? "active" : ""}`}
               aria-pressed={folder === name}
+              style={{ ["--folder-accent" as string]: folderColor(name) }}
               onClick={() => {
                 navigateFolder(folder ? `${folder}/${name}` : name);
               }}
             >
+              <span className="folder-dot" aria-hidden="true" />
               {name}
             </button>
           ))}
         </div>
       )}
       <CatalogFilters w={w} />
+      {w.page === "library" && !filtered && !w.search && <FeaturedCollections w={w} />}
       {w.page === "library" && !filtered && w.packs.length > 0 && (
         <section className="pack-strip" aria-label={t("Your sample packs")}>
           <div className="section-caption">
@@ -360,6 +406,8 @@ export function LibraryView({
       )}
       {checked.length>0&&<div className="batch-prepare-toolbar"><PackPrepare ids={checked}/><button className="text-button" onClick={()=>setChecked([])}>ยกเลิกการเลือก</button></div>}
       <SmartSearchHint search={w.search} />
+      <AiSearchChips w={w} />
+      <FeaturedChip w={w} />
       <div className="library-toolbar">
         <div
           className="type-segments"
@@ -580,35 +628,27 @@ export function LibraryView({
           <CheckCircle2 size={13} />
           <span>{t("DAW files stay in your permanent library")}</span>
         </span>
-        {w.total > 100 && (
-          <nav className="pagination" aria-label={t("Results pages")}>
-            <IconButton
-              label="Previous"
-              disabled={!w.query.offset}
-              onClick={() =>
-                w.setQuery((q) => ({
-                  ...q,
-                  offset: Math.max(0, q.offset - 100),
-                }))
-              }
-            >
-              <ChevronLeft size={17} />
-            </IconButton>
-            <span>
-              {Math.floor(w.query.offset / 100) + 1} /{" "}
-              {Math.ceil(w.total / 100)}
+        {hasMore ? (
+          <div className="library-loadmore" aria-live="polite">
+            {w.loading ? (
+              <span className="loadmore-status">
+                <LoaderCircle size={13} className="spin" />
+                {t("Loading more sounds…")}
+              </span>
+            ) : (
+              <button type="button" className="loadmore-button" onClick={() => w.loadMore()}>
+                {t("Load more")}
+              </button>
+            )}
+            <span className="loadmore-count">
+              {w.samples.length.toLocaleString()} / {w.total.toLocaleString()}
             </span>
-            <IconButton
-              label="Next"
-              disabled={w.query.offset + 100 >= w.total}
-              onClick={() =>
-                w.setQuery((q) => ({ ...q, offset: q.offset + 100 }))
-              }
-            >
-              <ChevronRight size={17} />
-            </IconButton>
-          </nav>
-        )}
+          </div>
+        ) : w.total > 100 ? (
+          <span className="loadmore-count">
+            {w.total.toLocaleString()} {t("sounds")}
+          </span>
+        ) : null}
       </div>
     </section>
   );

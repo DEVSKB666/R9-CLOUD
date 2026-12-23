@@ -1,7 +1,7 @@
 //! Publish new metadata in bounded SQL batches; audio analysis is a separate queue.
 use crate::{sources::Sources, AppState};
 use anyhow::Result;
-use samplevault_library::{cloud::{WatchRoot,DriveFile,content_version}, Sample};
+use r9_cloud_library::{cloud::{WatchRoot,DriveFile,content_version}, Sample};
 use serde_json::{json, Value};
 use sqlx::{Any, QueryBuilder, Row};
 use sha2::Digest;
@@ -230,7 +230,7 @@ impl Sources {
                     .or(payload["entry"].as_str())
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{}/{}", sample.folder_path, sample.filename));
-                let classification = samplevault_library::taxonomy::classify(&relative);
+                let classification = r9_cloud_library::taxonomy::classify(&relative);
                 value["packId"] = json!(pack);
                 value["pack"] = json!(title);
                 value["packSeriesId"] = json!(pack);
@@ -272,10 +272,10 @@ impl Sources {
                 if let Some(source_file) = source_file {
                     value["categoryIds"] = json!(crate::metadata::auto_categories(&root.id, &source_file));
                 }
-                if let Some(bpm) = samplevault_library::library::bpm_from_name(&sample.filename) {
+                if let Some(bpm) = r9_cloud_library::library::bpm_from_name(&sample.filename) {
                     value["bpm"] = json!(bpm);
                 }
-                if let Some(key) = samplevault_library::library::key_from_name(&sample.filename) {
+                if let Some(key) = r9_cloud_library::library::key_from_name(&sample.filename) {
                     value["key"] = json!(key);
                 }
                 if payload.get("archive").is_some() {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AudioLines, Heart, Music2, Package, Play, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Zap,
+  AudioLines, FolderOpen, Heart, Music2, Package, Play, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Zap,
 } from "lucide-react";
 import { call, openAdminWeb } from "../../lib/api";
 import { t } from "../../lib/i18n";
@@ -73,6 +73,7 @@ export function CommandPalette({ w, open, onClose, onSignIn }: { w: Workspace; o
       go("library", "All sounds", <AudioLines size={16} />, "library samples"),
       go("favorites", "Favorites", <Heart size={16} />, "liked saved"),
       go("packs", "Sample packs", <Package size={16} />, "collections"),
+      go("projects", "Project Library", <FolderOpen size={16} />, "flp fl studio projects"),
       go("artists", "Artists", <Sparkles size={16} />, "artist collections style"),
       go("presets", "Presets", <SlidersHorizontal size={16} />, "synth patches"),
       go("midi", "MIDI", <Music2 size={16} />, "melodies chords"),

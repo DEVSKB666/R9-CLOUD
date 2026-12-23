@@ -113,11 +113,11 @@ pub async fn auth_config(State(s): State<AppState>) -> Json<Value> {
 }
 pub async fn health(State(s): State<AppState>) -> Json<Value> {
     Json(
-        json!({"ok":s.config.auth_ready(),"service":"samplevault","capabilities":["archive-inspector","drive-browser","pack-management"]}),
+        json!({"ok":s.config.auth_ready(),"service":"r9-cloud","capabilities":["archive-inspector","drive-browser","pack-management"]}),
     )
 }
 pub async fn checkout_return() -> Html<&'static str> {
-    Html("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SampleVault checkout</title></head><body style='background:#111215;color:#e9eee9;font:16px system-ui;display:grid;place-items:center;min-height:95vh'><main style='max-width:420px;text-align:center'><h1>Your next idea is waiting.</h1><p style='color:#a4b3a8;line-height:1.8'>Return to SampleVault. Your purchases and credits update once the payment is confirmed.</p><p>You can close this window.</p></main></body></html>")
+    Html("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>R9 CLOUD checkout</title></head><body style='background:#111215;color:#e9eee9;font:16px system-ui;display:grid;place-items:center;min-height:95vh'><main style='max-width:420px;text-align:center'><h1>Your next idea is waiting.</h1><p style='color:#a4b3a8;line-height:1.8'>Return to R9 CLOUD. Your purchases and credits update once the payment is confirmed.</p><p>You can close this window.</p></main></body></html>")
 }
 
 #[derive(Default, Deserialize)]
@@ -188,9 +188,53 @@ pub async fn packs(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     )
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(
-        json!({"packs":rows.iter().map(pack_json).collect::<ApiResult<Vec<_>>>()?}),
-    ))
+    // Packs the team featured in Admin Web come first, in the order they chose.
+    let featured: Vec<String> = crate::admin_modules::setting(&s, "packs.featured").await["ids"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let mut packs = rows.iter().map(pack_json).collect::<ApiResult<Vec<_>>>()?;
+    for pack in &mut packs {
+        let rank = featured.iter().position(|id| pack["id"].as_str() == Some(id.as_str()));
+        pack["featured"] = json!(rank.is_some());
+        pack["featuredRank"] = json!(rank);
+    }
+    packs.sort_by_key(|p| p["featuredRank"].as_u64().unwrap_or(u64::MAX));
+    // What the AI found for each pack: tags with its description, the artist,
+    // and a Thai translation of the description.
+    let found = sqlx::query("SELECT logical_key,field,value FROM metadata_overrides WHERE field IN ('aiDescribe','aiArtist','aiThai') AND logical_key LIKE 'pack:%'")
+        .fetch_all(&s.db)
+        .await?;
+    let mut ai: std::collections::HashMap<String, (Value, Value, Value)> = std::collections::HashMap::new();
+    for row in found {
+        let value: Value = serde_json::from_str(&row.try_get::<String, _>("value")?).unwrap_or(Value::Null);
+        if value["state"] != "found" {
+            continue;
+        }
+        let entry = ai.entry(row.try_get::<String, _>("logical_key")?.trim_start_matches("pack:").to_owned()).or_insert((Value::Null, Value::Null, Value::Null));
+        match row.try_get::<String, _>("field")?.as_str() {
+            "aiDescribe" => entry.0 = value["tags"].clone(),
+            "aiArtist" => entry.1 = json!({"name": value["artist"], "slug": value["slug"]}),
+            _ => entry.2 = value,
+        }
+    }
+    for pack in &mut packs {
+        let id = pack["id"].as_str().unwrap_or_default().to_owned();
+        let (tags, artist, thai) = ai.get(&id).cloned().unwrap_or((Value::Null, Value::Null, Value::Null));
+        // Only a translation of the description as it reads now.
+        let th = if thai["source"] == pack["description"] { thai["th"].clone() } else { Value::Null };
+        // Which parts the AI wrote, so the app can say so.
+        pack["ai"] = json!({ "description": tags.is_array(), "artist": !artist.is_null(), "descriptionTh": !th.is_null() });
+        pack["descriptionTh"] = th;
+        pack["tags"] = if tags.is_array() { tags } else { json!([]) };
+        pack["artist"] = artist;
+    }
+    for pack in &mut packs {
+        if let Some(map) = pack.as_object_mut() {
+            map.remove("featuredRank");
+        }
+    }
+    Ok(Json(json!({"packs": packs})))
 }
 pub async fn plans(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     if !s.config.billing_enabled {
@@ -232,8 +276,12 @@ pub async fn me(State(s): State<AppState>, User(user): User) -> ApiResult<Json<V
         .fetch_one(&s.db)
         .await?
         .try_get("balance")?;
+    let profile = sqlx::query("SELECT status,display_name,avatar_url FROM users WHERE id=$1")
+        .bind(&user.sub)
+        .fetch_one(&s.db)
+        .await?;
     Ok(Json(
-        json!({"authenticated":true,"userId":user.sub,"email":user.email,"isOwner":user.sub==s.config.owner_user_id,"role":if user.sub==s.config.owner_user_id {"owner"} else {"customer"},"credits":balance,"accessStatus":sqlx::query("SELECT status FROM users WHERE id=$1").bind(&user.sub).fetch_one(&s.db).await?.try_get::<String,_>("status")?}),
+        json!({"authenticated":true,"userId":user.sub,"email":user.email,"isOwner":user.sub==s.config.owner_user_id,"role":if user.sub==s.config.owner_user_id {"owner"} else {"customer"},"credits":balance,"accessStatus":profile.try_get::<String,_>("status")?,"name":profile.try_get::<Option<String>,_>("display_name")?,"picture":profile.try_get::<Option<String>,_>("avatar_url")?}),
     ))
 }
 pub async fn licenses(State(s): State<AppState>, User(user): User) -> ApiResult<Json<Value>> {

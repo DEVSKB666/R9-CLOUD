@@ -65,7 +65,7 @@ const emptySession: Session = {
 };
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
-  const { maintenance, supportEmail, announcements, markAnnouncementsRead } = useDesktopStatus();
+  const { maintenance, supportEmail, serviceStatus, announcements, markAnnouncementsRead } = useDesktopStatus();
   const openPackRef = useRef<(id: string) => void>(() => {});
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
@@ -94,6 +94,15 @@ export function useWorkspace() {
     tracks = useRef(new Map<string, Sample>()),
     mounted = useRef(true);
   selection.current = selected;
+  // Fetch the selected sound's original ahead of a drag (into the library's
+  // transfer folder), so dragging it into a DAW starts at once instead of
+  // needing a second try while the download runs.
+  const warmId = selected?.source === "cloud" && !selected.localAvailable ? selected.id : "";
+  useEffect(() => {
+    if (!warmId || !isTauri()) return;
+    const timer = setTimeout(() => void call("warm_sample", { id: warmId }).catch(() => {}), 600);
+    return () => clearTimeout(timer);
+  }, [warmId]);
   const notify = useCallback(
     (message: string, error = false) =>
       void toast(t(message), error ? "error" : "success"),
@@ -189,6 +198,12 @@ export function useWorkspace() {
   const refreshAll = useCallback(async () => {
     await Promise.all([refresh(), refreshStats()]);
   }, [refresh, refreshStats]);
+  // Infinite scroll: widen the window (offset stays 0) instead of paging, so
+  // earlier rows never refetch or jump — the list only grows at the end, and a
+  // "library-changed" refresh re-reads the same window without duplicating.
+  const loadMore = useCallback(() => {
+    setQuery((q) => ((q.limit ?? 100) < total ? { ...q, limit: (q.limit ?? 100) + 100 } : q));
+  }, [total]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
   useEffect(() => {
@@ -201,14 +216,29 @@ export function useWorkspace() {
   useEffect(() => {
     const change = (e: Event) =>
       setPreferences((e as CustomEvent<Settings>).detail);
-    window.addEventListener("samplevault-preferences", change);
+    window.addEventListener("r9-preferences", change);
     void call<Settings>("get_settings").then(applyPreferences).catch(fail);
-    return () => window.removeEventListener("samplevault-preferences", change);
+    return () => window.removeEventListener("r9-preferences", change);
   }, [fail]);
   useEffect(() => {
     const timer = setTimeout(() => void refresh(), search ? 160 : 0);
     return () => clearTimeout(timer);
   }, [refresh, search]);
+  // A different result set (new search, filters, pack, sort or page) starts at
+  // the first window again, so growth from a previous view never carries over.
+  const listKey = JSON.stringify([
+    { ...query, offset: 0, limit: 0 },
+    search,
+    pack,
+    page,
+    preferences?.showDemoSounds,
+  ]);
+  const listKeyRef = useRef(listKey);
+  useEffect(() => {
+    if (listKeyRef.current === listKey) return;
+    listKeyRef.current = listKey;
+    setQuery((q) => (q.offset === 0 && q.limit === 100 ? q : { ...q, offset: 0, limit: 100 }));
+  }, [listKey]);
   useEffect(() => {
     void refreshStats();
     void refreshSession();
@@ -387,6 +417,7 @@ export function useWorkspace() {
     search,
     query,
     setQuery,
+    loadMore,
     pack,
     setPack,
     samples,
@@ -402,6 +433,7 @@ export function useWorkspace() {
     notifications: notifications.concat(announcements).sort((a, b) => b.createdAt - a.createdAt),
     maintenance,
     supportEmail,
+    serviceStatus,
     catalogRevision,
     syncing,
     connection,

@@ -1,6 +1,6 @@
 //! Seekable, bounded HTTP Range source. Encoded originals stay off disk during preview.
 use anyhow::{ensure, Context, Result};
-use samplevault_library::audio::MediaSource;
+use r9_cloud_library::audio::MediaSource;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 use std::{
@@ -51,14 +51,14 @@ impl RemoteAudio {
             refresh: None,
         })
     }
-    pub fn header(state:&crate::AppState,file:&samplevault_library::cloud::DriveFile,token:String)->Result<Self>{
+    pub fn header(state:&crate::AppState,file:&r9_cloud_library::cloud::DriveFile,token:String)->Result<Self>{
         let size=file.size.parse::<u64>()?;
         let mut source=Self::new(state.http.clone(),format!("{}/files/{}?alt=media&supportsAllDrives=true",state.sources.api(),file.id),token,size.min(512*1024*1024))?;
         source.size=size;Ok(source.for_index(state,file))
     }
     pub fn archive(
         state: &crate::AppState,
-        file: &samplevault_library::cloud::DriveFile,
+        file: &r9_cloud_library::cloud::DriveFile,
     ) -> Result<Self> {
         let size = file.size.parse::<u64>()?;
         ensure!(
@@ -85,7 +85,7 @@ impl RemoteAudio {
             format!(
                 "{}:{}",
                 file.id,
-                samplevault_library::cloud::content_version(file)
+                r9_cloud_library::cloud::content_version(file)
             ),
         ));
         Ok(source)
@@ -129,7 +129,7 @@ impl RemoteAudio {
     pub fn for_index(
         mut self,
         s: &crate::AppState,
-        file: &samplevault_library::cloud::DriveFile,
+        file: &r9_cloud_library::cloud::DriveFile,
     ) -> Self {
         // ZIP metadata seeks need small headers, not a megabyte per member.
         self.page_size = 64 * 1024;
@@ -140,7 +140,7 @@ impl RemoteAudio {
             format!(
                 "index:{}:{}",
                 file.id,
-                samplevault_library::cloud::content_version(file)
+                r9_cloud_library::cloud::content_version(file)
             ),
         ));
         self

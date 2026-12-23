@@ -1,7 +1,9 @@
 pub mod admin;
 pub mod admin_events;
 pub mod admin_modules;
+pub mod host_agent;
 pub mod monitor;
+pub mod server_ops;
 pub mod rbac;
 mod stream_cache;
 mod zip_stream;
@@ -19,6 +21,12 @@ pub mod billing;
 mod catalog_audio;
 mod catalog_ingest;
 pub mod catalog_extras;
+pub mod projects;
+pub mod project_extract;
+mod reanalysis;
+pub mod drive_storage;
+pub mod plugin_icons;
+pub mod share;
 mod midi;
 pub mod production;
 mod drive_scan;
@@ -38,6 +46,10 @@ mod pilot_media_cache;
 pub mod taxonomy_admin;
 pub mod pack_registry;
 pub mod pack_genre;
+pub mod ai_jobs;
+pub mod ai_studio;
+pub mod app_updates;
+pub mod ai_router;
 pub mod security;
 pub mod presets;
 mod remote_audio;
@@ -139,6 +151,12 @@ const PROTECTED_TABLES:&[&str]=&[
                 "plugin_versions",
                 "security_events",
                 "security_screenshots",
+                "projects",
+                "project_assets",
+                "project_sample_waveforms",
+                "project_plugins",
+                "plugin_icons",
+                "project_shares",
             ];
 
 /// Admin Web columns added to existing auth tables (SQLite lacks ADD COLUMN IF NOT EXISTS).
@@ -151,6 +169,17 @@ const ADMIN_AUTH_COLUMNS: &[(&str, &str, &str)] = &[
     ("login_sessions", "created_at", "BIGINT"),
     ("login_sessions", "last_seen_at", "BIGINT"),
     ("login_sessions", "mfa_at", "BIGINT"),
+    // Google profile name and avatar, shown on the desktop sign-in screen and in
+    // the account menu. Nullable, so externally managed schemas gain them too.
+    ("users", "display_name", "TEXT"),
+    ("users", "avatar_url", "TEXT"),
+];
+
+/// Columns added to Project Library tables after migration 024 created them.
+const PROJECT_COLUMNS: &[(&str, &str, &str)] = &[
+    // A project sample's own tempo and key.
+    ("project_assets", "bpm", "DOUBLE PRECISION"),
+    ("project_assets", "audio_key", "TEXT"),
 ];
 
 #[derive(Clone)]
@@ -188,11 +217,18 @@ impl AppState {
             // Playback and sign-in record usage; without migration 019 those inserts only log, but the admin pages would fail.
             sqlx::query("SELECT u.id,n.id,r.user_id,b.id,p.id,v.id FROM usage_events u,admin_notifications n,admin_notification_reads r,backup_runs b,plugins p,plugin_versions v LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 019) is missing: {e}"))?;
+            // Project Library tables; without migration 024 the projects pages and worker would fail.
+            sqlx::query("SELECT p.id,a.id,w.content_key,pp.plugin_key,pi.plugin_key FROM projects p,project_assets a,project_sample_waveforms w,project_plugins pp,plugin_icons pi LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 024) is missing: {e}"))?;
+            sqlx::query("SELECT bpm,audio_key FROM project_assets LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (project_assets.bpm/audio_key) is missing — apply deploy/admin-postgres.sql: {e}"))?;
+            sqlx::query("SELECT token,project_id,revoked FROM project_shares LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 025) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
             ).fetch_one(&state.db).await?;
-            anyhow::ensure!(!public_grant, "Remove PUBLIC grants from the SampleVault database");
+            anyhow::ensure!(!public_grant, "Remove PUBLIC grants from the R9 CLOUD database");
         } else {
             let tables=PROTECTED_TABLES.iter().map(|t|format!("'{t}'")).collect::<Vec<_>>().join(",");
             let n:i64=sqlx::query_scalar(&format!("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ({tables}) AND c.relrowsecurity AND NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AND NOT has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')")).fetch_one(&state.db).await?;
@@ -283,10 +319,16 @@ impl AppState {
             include_str!("../migrations/017_admin_rbac.sql"),
             include_str!("../migrations/018_admin_events.sql"),
             include_str!("../migrations/019_admin_modules.sql"),
+            include_str!("../migrations/020_ai_studio.sql"),
+            include_str!("../migrations/021_app_installs.sql"),
+            include_str!("../migrations/022_catalog_latest.sql"),
+            include_str!("../migrations/023_security_monitoring.sql"),
+            include_str!("../migrations/024_project_library.sql"),
+            include_str!("../migrations/025_project_shares.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&db).await?;
         }
-        for (table, column, definition) in ADMIN_AUTH_COLUMNS {
+        for (table, column, definition) in ADMIN_AUTH_COLUMNS.iter().chain(PROJECT_COLUMNS) {
             if missing_column(sqlx::query(&format!("SELECT {column} FROM {table} LIMIT 0")).execute(&db).await)? {
                 sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&db).await?;
             }
@@ -421,13 +463,13 @@ DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();";
 
 /// The Admin Web schema for a production PostgreSQL that runs with
-/// `SAMPLEVAULT_EXISTING_SCHEMA=1` (no automatic migrations): migrations 017–019,
+/// `R9_EXISTING_SCHEMA=1` (or the older `SAMPLEVAULT_EXISTING_SCHEMA`) (no automatic migrations): migrations 017–020,
 /// the added auth columns and both audit triggers, in one transaction. Additive and
-/// idempotent. Printed by `samplevault-server --admin-postgres-sql` and kept in
+/// idempotent. Printed by `r9-cloud-server --admin-postgres-sql` and kept in
 /// `deploy/admin-postgres.sql`; a test fails if the two drift apart.
 pub fn admin_postgres_sql() -> String {
     let mut sql = String::from(
-        "-- Generated by `samplevault-server --admin-postgres-sql`. Do not edit by hand.\n\
+        "-- Generated by `r9-cloud-server --admin-postgres-sql`. Do not edit by hand.\n\
          -- Run as samplevault_app (owner of the public schema), e.g.\n\
          --   docker exec -i <postgres> psql -v ON_ERROR_STOP=1 -U samplevault_app -d samplevault < admin-postgres.sql\n\
          -- Additive only: CREATE ... IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, CREATE OR REPLACE triggers.\n\
@@ -442,6 +484,22 @@ pub fn admin_postgres_sql() -> String {
     sql.push_str(include_str!("../migrations/018_admin_events.sql"));
     sql.push('\n');
     sql.push_str(include_str!("../migrations/019_admin_modules.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/020_ai_studio.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/021_app_installs.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/022_catalog_latest.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/023_security_monitoring.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/024_project_library.sql"));
+    sql.push('\n');
+    sql.push_str(include_str!("../migrations/025_project_shares.sql"));
+    sql.push_str("\n-- Project Library columns added after migration 024.\n");
+    for (table, column, definition) in PROJECT_COLUMNS {
+        sql.push_str(&format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition};\n"));
+    }
     sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
     sql.push_str(&admin_events::audit_trigger_postgres());
     sql.push_str("\n\n-- The audit log is append-only.\n");
@@ -460,6 +518,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(routes::health))
         .route("/v1/capabilities", get(routes::health))
+        .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
@@ -527,6 +586,19 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/pack-genres", get(pack_genre::list))
         .route("/v1/admin/pack-genres/lookup", post(pack_genre::lookup_now))
         .route("/v1/admin/packs/{id}/genre", put(pack_genre::set))
+        .route("/v1/admin/pack-genres/retry", post(pack_genre::retry))
+        .route("/v1/admin/ai", get(ai_router::status))
+        .route("/v1/admin/ai/models", get(ai_router::list_models))
+        .route("/v1/admin/ai/key", put(ai_router::set_key))
+        .route("/v1/admin/ai/model", put(ai_router::set_model))
+        .route("/v1/admin/ai/test", post(ai_router::test))
+        .route("/v1/admin/ai/activity", get(ai_jobs::activity))
+        .route("/v1/admin/ai/activity/undo", post(ai_jobs::undo))
+        .route("/v1/admin/ai/digest", post(ai_studio::digest_now))
+        .route("/v1/admin/collections", get(ai_studio::list))
+        .route("/v1/admin/collections/generate", post(ai_studio::generate))
+        .route("/v1/admin/collections/{id}/{action}", post(ai_studio::act))
+        .route("/v1/admin/ai/activity/redo", post(ai_jobs::redo))
         .route("/v1/admin/packs/{id}/cover", put(covers::select_pack))
         .route(
             "/v1/admin/assets/{id}/cover-candidates",
@@ -541,6 +613,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/preset-media/{id}", get(presets::media))
         .route("/v1/admin/drive/oauth/start", post(connections::start))
         .route("/v1/admin/drive/connection", get(connections::status))
+        .route("/v1/admin/drive/folders", get(connections::project_folders))
+        .route("/v1/admin/settings/project-folder", get(connections::get_project_folder).put(connections::set_project_folder))
         .route("/v1/admin/drive/client", put(connections::set_client).layer(DefaultBodyLimit::max(4096)))
         .route("/v1/admin/drive/disconnect", post(connections::disconnect))
         .route("/v1/oauth/google/callback", get(connections::callback))
@@ -578,6 +652,13 @@ pub fn router(state: AppState) -> Router {
             post(archive_inspector::retry),
         )
         .route("/v1/packs", get(routes::packs))
+        .route("/v1/projects", get(projects::user_list_projects))
+        .route("/v1/projects/{id}", get(projects::user_get_project))
+        .route("/v1/projects/{id}/assets", get(projects::user_list_assets))
+        .route("/v1/projects/{id}/plugins", get(projects::user_list_plugins))
+        .route("/v1/projects/{id}/archive", get(projects::user_archive))
+        .route("/v1/collections/featured", get(ai_studio::featured))
+        .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))
         .route("/v1/me", get(routes::me))
@@ -645,6 +726,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/analytics/export.csv", get(admin_modules::analytics_export))
         .route("/v1/admin/settings", get(admin_modules::settings))
         .route("/v1/admin/settings/{key}", put(admin_modules::set_setting))
+        .route("/v1/admin/notifications/discord", put(admin_modules::set_discord))
+        .route("/v1/admin/server", get(server_ops::overview))
+        .route("/v1/admin/server/containers/{id}/{action}", post(server_ops::act))
+        .route("/v1/admin/connections/cloudflare", put(server_ops::set_cloudflare))
+        .route("/v1/admin/notifications/discord/test", post(admin_modules::test_discord))
         .route("/v1/admin/notifications", get(admin_modules::notifications).post(admin_modules::announce))
         .route("/v1/admin/notifications/read", post(admin_modules::notifications_read))
         .route("/v1/admin/backups", get(admin_modules::backups))
@@ -660,7 +746,29 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/uploads/{id}/complete",
             post(routes::complete_upload),
         )
+        .route(
+            "/v1/admin/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
+        .route(
+            "/v1/admin/projects/{id}",
+            get(projects::get_project).patch(projects::patch_project).delete(projects::delete_project),
+        )
+        .route("/v1/admin/projects/{id}/complete", post(projects::complete_project))
+        .route("/v1/admin/projects/{id}/source", get(projects::download_source))
+        .route("/v1/admin/projects/{id}/assets", get(projects::list_project_assets))
+        .route("/v1/admin/projects/{id}/plugins", get(projects::list_project_plugins))
+        .route("/v1/admin/projects/{id}/retry", post(projects::retry_project))
+        .route("/v1/admin/projects/{id}/share", post(projects::create_share).delete(projects::revoke_share))
+        .route("/v1/share/projects/{token}", get(share::shared_project))
+        .route("/share/{token}", get(share::shared_page))
+        .route("/v1/admin/plugin-icons/{key}", post(plugin_icons::upload_plugin_icon))
+        .route("/v1/admin/plugin-icons/{key}/complete", post(plugin_icons::complete_plugin_icon))
         .merge(security::routes())
+        .route(
+            "/v1/security/screenshot",
+            post(security::upload_screenshot).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(
             CorsLayer::new()

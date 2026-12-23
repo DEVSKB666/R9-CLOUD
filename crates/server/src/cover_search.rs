@@ -24,6 +24,25 @@ pub(crate) async fn key(s: &AppState) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
+/// Seal a credential and write it atomically with private permissions.
+pub(crate) async fn write_sealed(s: &AppState, path: &std::path::Path, secret: &str) -> Result<()> {
+    tokio::fs::create_dir_all(&s.config.cloud_data_dir).await?;
+    let sealed = crate::connections::seal(&s.config, secret)?;
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    use tokio::io::AsyncWriteExt;
+    let mut file = options.open(&temp).await?;
+    file.write_all(sealed.as_bytes()).await?;
+    file.flush().await?;
+    drop(file);
+    tokio::fs::rename(&temp, path).await?;
+    Ok(())
+}
 pub async fn status(State(s): State<AppState>, _owner: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let rows = sqlx::query("SELECT state,COUNT(*) AS n FROM pack_web_covers GROUP BY state")
         .fetch_all(&s.db)
@@ -54,29 +73,9 @@ pub async fn configure(
     {
         return Err(ApiError::bad("Enter a valid Serper API key"));
     }
-    let path = key_path(&s);
-    tokio::fs::create_dir_all(&s.config.cloud_data_dir)
-        .await
-        .map_err(anyhow::Error::from)?;
-    let sealed = crate::connections::seal(&s.config, input.api_key.trim())?;
-    // Atomic replacement, private permissions before committing any encrypted credential.
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600);
-    }
-    use tokio::io::AsyncWriteExt;
-    let mut file = options.open(&temp).await.map_err(anyhow::Error::from)?;
-    file.write_all(sealed.as_bytes())
-        .await
-        .map_err(anyhow::Error::from)?;
-    file.flush().await.map_err(anyhow::Error::from)?;
-    drop(file);
-    tokio::fs::rename(&temp, &path)
-        .await
-        .map_err(anyhow::Error::from)?;
+    write_sealed(&s, &key_path(&s), input.api_key.trim()).await?;
+    // A new key: search again now, including packs a refused key held back.
+    KEY_REFUSED_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
     sqlx::query("UPDATE pack_web_covers SET next_attempt=0 WHERE state='failed'")
         .execute(&s.db)
         .await?;
@@ -98,12 +97,12 @@ pub async fn fallback(s: &AppState, asset: &str) -> Result<Option<String>> {
     Ok(sqlx::query("SELECT w.cover_asset_id FROM pack_web_covers w JOIN asset_registry a ON a.pack_id=w.pack_id WHERE a.id=$1 AND w.state IN ('verified','archive','drive') AND w.cover_asset_id!=''").bind(asset).fetch_optional(&s.db).await?.map(|r|r.get("cover_asset_id")))
 }
 fn relevant(title: &str, candidate: &str) -> bool {
-    let words = samplevault_library::taxonomy::words(title);
+    let words = r9_cloud_library::taxonomy::words(title);
     let terms = words
         .split_whitespace()
         .filter(|w| !matches!(*w, "sample" | "samples" | "pack" | "wav" | "zip" | "rar"))
         .collect::<Vec<_>>();
-    let found = samplevault_library::taxonomy::words(candidate);
+    let found = r9_cloud_library::taxonomy::words(candidate);
     !terms.is_empty()
         && terms
             .iter()
@@ -186,8 +185,20 @@ pub(crate) async fn attach_verified(
         .bind(pack).fetch_optional(&s.db).await? else { return Ok(0); };
     publish_missing(s, pack, &approved).await
 }
+/// Until when the image search rests after Serper refused the key (ms).
+pub(crate) static KEY_REFUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Serper refuses a wrong key, or one out of credits, with 401/403 (429 when rate limited).
+pub(crate) fn refused(error: &anyhow::Error) -> Option<u16> {
+    let status = error.downcast_ref::<reqwest::Error>()?.status()?.as_u16();
+    matches!(status, 401 | 403 | 429).then_some(status)
+}
+
 pub async fn work_one(s: &AppState) -> Result<()> {
     if !crate::covers::configured(s) {
+        return Ok(());
+    }
+    if crate::routes::now() < KEY_REFUSED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
     }
     let Some(api_key) = key(s).await? else {
@@ -233,27 +244,85 @@ pub async fn work_one(s: &AppState) -> Result<()> {
     if sqlx::query("INSERT INTO pack_web_covers(pack_id,title,state,searched_at) VALUES($1,$2,'searching',$3) ON CONFLICT(pack_id) DO UPDATE SET title=excluded.title,state='searching',searched_at=excluded.searched_at WHERE pack_web_covers.state NOT IN ('verified','archive','drive','searching')").bind(&pack).bind(&title).bind(now).execute(&s.db).await?.rows_affected() == 0 {
         return Ok(());
     }
+    // With the AI switched on: it writes the query and picks the real cover.
+    let ai = crate::ai_router::task_ready(s, "covers").await.ok().flatten();
+    let mut query = format!("\"{title}\" sample pack cover");
+    if let Some((ai_key, model)) = &ai {
+        if let Some(better) = crate::ai_jobs::cover_query(s, ai_key, model, &title).await {
+            query = better;
+        }
+    }
     let result=async{
-        let response=s.http.post("https://google.serper.dev/images").timeout(std::time::Duration::from_secs(30)).header("X-API-KEY",api_key).json(&json!({"q":format!("\"{title}\" sample pack cover"),"num":10})).send().await?.error_for_status()?;
+        let response=s.http.post("https://google.serper.dev/images").timeout(std::time::Duration::from_secs(30)).header("X-API-KEY",api_key).json(&json!({"q":query,"num":10})).send().await?.error_for_status()?;
         let bytes=crate::sampledrive::bounded_body(response,2*1024*1024).await?;let data:Value=serde_json::from_slice(&bytes)?;
         let mut count = 0;
-        for item in data["images"].as_array().context("No image results")?.iter().take(10) {
+        let items = data["images"].as_array().context("No image results")?.iter().take(10).collect::<Vec<_>>();
+        let picked = match &ai {
+            Some((ai_key, model)) => {
+                let listed = items.iter().map(|i| (i["title"].as_str().unwrap_or("").to_owned(), i["source"].as_str().or(i["domain"].as_str()).unwrap_or("").to_owned())).collect::<Vec<_>>();
+                crate::ai_jobs::pick_web_cover(s, ai_key, model, &title, &listed).await
+            }
+            None => None,
+        };
+        let mut chosen: Option<String> = None;
+        for (index, item) in items.iter().enumerate() {
             let result_title = item["title"].as_str().unwrap_or("");
-            if !relevant(&title, result_title) { continue; }
+            if picked != Some(index) && !relevant(&title, result_title) { continue; }
             let Some(image) = item["imageUrl"].as_str() else { continue; };
             let Some(source) = item["link"].as_str() else { continue; };
             let (Ok(image), Ok(source)) = (crate::sampledrive::safe_url(image), crate::sampledrive::safe_url(source)) else { continue; };
             if image.scheme() != "https" || source.scheme() != "https" { continue; }
             sqlx::query("INSERT INTO pack_cover_candidates(pack_id,image_url,title,source_url) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
                 .bind(&pack).bind(image.as_str()).bind(result_title).bind(source.as_str()).execute(&s.db).await?;
+            if picked == Some(index) {
+                chosen = Some(image.to_string());
+            }
             count += 1;
         }
         ensure!(count > 0, "No matching image candidates found");
+        if let Some(url) = chosen {
+            // The AI is sure: use it now. The other results stay for review.
+            let adopted = async {
+                let bytes = fetch_image(&url).await?;
+                let cover = crate::covers::store(s, bytes).await?;
+                crate::covers::select(s, crate::ai_jobs::AUTO_AI, &pack, true, Some(cover.clone())).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                sqlx::query("UPDATE pack_web_covers SET state='verified',error='',cover_asset_id=$1 WHERE pack_id=$2").bind(&cover).bind(&pack).execute(&s.db).await?;
+                let note = json!({"state": "found", "source": "web", "image": url, "coverAssetId": cover, "at": crate::routes::now()});
+                sqlx::query("INSERT INTO metadata_overrides(logical_key,field,value,updated_by,updated_at) VALUES($1,'aiCover',$2,$3,$4) ON CONFLICT(logical_key,field) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+                    .bind(format!("pack:{pack}")).bind(note.to_string()).bind(crate::ai_jobs::AUTO_AI).bind(crate::routes::now()).execute(&s.db).await?;
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            if adopted.is_ok() {
+                return Ok(());
+            }
+        }
         sqlx::query("UPDATE pack_web_covers SET state='review',error='' WHERE pack_id=$1 AND state='searching'")
             .bind(&pack).execute(&s.db).await?;
         Ok::<_, anyhow::Error>(())
     }.await;
     if let Err(e) = result {
+        if let Some(status) = refused(&e) {
+            // Not this pack's fault: rest, retry it with the others, and tell the team once.
+            KEY_REFUSED_UNTIL.store(now + 6 * 3600 * 1000, std::sync::atomic::Ordering::Relaxed);
+            let why = if status == 429 { "ส่งคำขอถี่เกินไป (429)" } else { "ปฏิเสธ key (อาจผิด หมดอายุ หรือเครดิตหมด)" };
+            sqlx::query("UPDATE pack_web_covers SET state='failed',error=$1,next_attempt=0 WHERE pack_id=$2 AND state='searching'")
+                .bind(format!("Serper refused the request ({status})"))
+                .bind(&pack)
+                .execute(&s.db)
+                .await?;
+            let _ = crate::admin_modules::raise(
+                s,
+                "covers",
+                "warning",
+                "หาปกจากเว็บไม่ได้: Serper ปฏิเสธคำขอ",
+                &format!("Serper {why} ระบบจะลองใหม่ทุก 6 ชั่วโมง หรือทันทีเมื่อใส่ key ใหม่ใน Settings → การเชื่อมต่อ → Serper"),
+                ("covers", "serper"),
+                crate::rbac::Perm::Read,
+                "covers.serper.refused",
+            )
+            .await;
+            return Ok(());
+        }
         sqlx::query(
             "UPDATE pack_web_covers SET state='failed',error=$1,next_attempt=$2 WHERE pack_id=$3 AND state='searching'",
         )
@@ -307,14 +376,14 @@ pub struct Control {
 
 /// One image search result the owner can pick from.
 #[derive(Debug, PartialEq)]
-struct Candidate {
-    image: String,
-    title: String,
-    source: String,
+pub(crate) struct Candidate {
+    pub(crate) image: String,
+    pub(crate) title: String,
+    pub(crate) source: String,
 }
 
 /// HTTPS image results from a Serper response, unfiltered: the owner chooses.
-fn parse_candidates(data: &Value) -> Vec<Candidate> {
+pub(crate) fn parse_candidates(data: &Value) -> Vec<Candidate> {
     data["images"]
         .as_array()
         .map(Vec::as_slice)
@@ -333,7 +402,7 @@ fn parse_candidates(data: &Value) -> Vec<Candidate> {
         .collect()
 }
 
-fn serper_url() -> String {
+pub(crate) fn serper_url() -> String {
     std::env::var("SERPER_IMAGES_URL").unwrap_or_else(|_| "https://google.serper.dev/images".into())
 }
 
@@ -350,7 +419,7 @@ fn search_query(title: &str, custom: Option<&str>) -> Result<String, ApiError> {
 
 /// Download an image from a public URL, following up to 4 redirects; every hop
 /// is re-checked against private networks (and DNS-pinned in `public_get`).
-async fn fetch_image(url: &str) -> Result<Vec<u8>> {
+pub(crate) async fn fetch_image(url: &str) -> Result<Vec<u8>> {
     let mut url = crate::sampledrive::safe_url(url)?;
     for _ in 0..5 {
         let response = crate::sampledrive::public_get(&url, Arc::new(reqwest::cookie::Jar::default())).await?;

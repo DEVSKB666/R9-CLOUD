@@ -1,5 +1,5 @@
 // Lightweight React Bits components (MIT, reactbits.dev), adapted to TypeScript,
-// the SampleVault tokens and the EffectsProvider levels. When effects are "off"
+// the R9 CLOUD tokens and the EffectsProvider levels. When effects are "off"
 // every component renders its plain, final state so behaviour and tests stay stable.
 import {
   Children,

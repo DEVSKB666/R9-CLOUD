@@ -1,7 +1,7 @@
 //! Shared identities and resumable relocation of application-owned outputs only.
 use crate::AppState;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::pack_layout::Layout;
+use r9_cloud_library::pack_layout::Layout;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -23,10 +23,16 @@ impl ArchiveParent {
 
 /// The Drive folder is authoritative for a ZIP inside a named pack. Archives
 /// directly under a watched source or a collection still define their own pack.
+/// SQL (on alias `p`): an empty `packs` row left behind by a merge or a re-import:
+/// its sounds moved to another pack (it is now an alias), or another pack with the
+/// same title holds them. Rows are kept (audit, aliases); lists leave them out so a
+/// pack never appears twice. A new, empty pack with its own title is not one.
+pub(crate) const LEFTOVER_PACK: &str = "(NOT EXISTS(SELECT 1 FROM samples lx WHERE lx.pack_id=p.id) AND NOT EXISTS(SELECT 1 FROM presets lp WHERE lp.pack_id=p.id) AND (EXISTS(SELECT 1 FROM canonical_pack_aliases la WHERE la.alias_id=p.id) OR EXISTS(SELECT 1 FROM packs lo WHERE lo.id<>p.id AND lower(trim(lo.title))=lower(trim(p.title)) AND EXISTS(SELECT 1 FROM samples ly WHERE ly.pack_id=lo.id))))";
+
 pub(crate) fn archive_parent(
-    catalog: &samplevault_library::cloud::Catalog,
-    root: &samplevault_library::cloud::WatchRoot,
-    file: &samplevault_library::cloud::DriveFile,
+    catalog: &r9_cloud_library::cloud::Catalog,
+    root: &r9_cloud_library::cloud::WatchRoot,
+    file: &r9_cloud_library::cloud::DriveFile,
     layout: &Layout,
 ) -> Result<Option<ArchiveParent>> {
     // A bundle with independently identified packs has its own boundaries.
@@ -52,6 +58,13 @@ pub(crate) fn archive_parent(
     Ok(None)
 }
 
+/// The Drive folder that holds organized packs. Trees made before the rename
+/// keep the folder they have: it is found by its logical key, not its name.
+pub const PACKS_FOLDER: &str = "R9 CLOUD Packs";
+pub const LEGACY_PACKS_FOLDER: &str = "SampleVault Packs";
+pub fn is_packs_folder(name: &str) -> bool {
+    name == PACKS_FOLDER || name == LEGACY_PACKS_FOLDER
+}
 pub fn identity(title: &str) -> (String, String, String) {
     let pack = Layout::canonical(title);
     (
@@ -61,10 +74,11 @@ pub fn identity(title: &str) -> (String, String, String) {
     )
 }
 /// Where a sound from a Drive folder (not an archive) goes before pack
-/// organization places it. Its folder's own id, unless that folder has no pack
-/// yet and organization already made the pack of that exact name: then that
-/// pack, so a pack still arriving does not show twice under one name. Two
-/// different folders that share a name still get their own packs.
+/// organization places it: the pack organization made for its name when that
+/// pack exists, otherwise its folder's own id. The named pack wins even when the
+/// folder's own pack exists too. Checking the folder's pack first split one
+/// upload in two: organization moved the first sounds to the named pack while
+/// every later batch kept filling the folder's pack.
 pub fn arriving_pack(
     title: &str,
     source_identity: &str,
@@ -72,7 +86,7 @@ pub fn arriving_pack(
     existing: &std::collections::HashMap<String, String>,
 ) -> String {
     let own = hex::encode(Sha256::digest(source_identity.as_bytes()));
-    if from_archive || existing.contains_key(&own) || Layout::canonical(title).key.is_empty() {
+    if from_archive || Layout::canonical(title).key.is_empty() {
         return own;
     }
     let named = identity(title).0;
@@ -134,7 +148,7 @@ pub async fn destination(
         .find(|r| r.primary && r.enabled)
         .context("Enable a primary Drive source before organizing packs")?;
     let container =
-        crate::drive_extract::folder(s, "pack-root-v4", &primary.id, "SampleVault Packs").await?;
+        crate::drive_extract::folder(s, "pack-root-v4", &primary.id, PACKS_FOLDER).await?;
     let folder =
         crate::drive_extract::folder(s, &format!("pack-v4:{id}"), &container, &name).await?;
     sqlx::query("INSERT INTO canonical_packs(id,title,folder_id) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET title=excluded.title,folder_id=excluded.folder_id").bind(&id).bind(name).bind(&folder).execute(&s.db).await?;
@@ -205,7 +219,7 @@ async fn relocate(s: &AppState, file: &str, title: &str, path: &str) -> Result<(
     ensure!(
         value["trashed"] != true
             && matches!(
-                value["appProperties"]["samplevault"].as_str(),
+                crate::drive_extract::app_mark(&value),
                 Some("extract" | "sampledrive")
             ),
         "Only application-owned outputs may be moved"
@@ -226,7 +240,7 @@ async fn relocate(s: &AppState, file: &str, title: &str, path: &str) -> Result<(
                 .await?;
             ensure!(
                 matches!(
-                    container["appProperties"]["samplevault"].as_str(),
+                    crate::drive_extract::app_mark(&container),
                     Some("extract" | "sampledrive")
                 ),
                 "File was moved to a user-managed folder; organization paused for this file"
@@ -327,6 +341,7 @@ pub async fn reconcile(s: &AppState) -> Result<()> {
     }
     let rows=sqlx::query("SELECT e.drive_file_id AS file_id,j.name AS title,e.path FROM drive_archive_entries e JOIN drive_archive_jobs j ON j.id=e.job_id WHERE j.state='complete' AND e.state='verified' UNION ALL SELECT o.drive_id AS file_id,p.title,o.path FROM sampledrive_outputs o JOIN sampledrive_jobs j ON j.id=o.job_id JOIN sampledrive_packs p ON p.id=j.post_id WHERE j.state='complete' AND o.sha256!=''").fetch_all(&s.db).await?;
     reconcile_catalog(s).await?;
+    join_stray_packs(s).await?;
     let mut changed = false;
     for row in rows {
         let file: String = row.get("file_id");
@@ -390,7 +405,7 @@ async fn cleanup_empty(s: &AppState) -> Result<()> {
         if v["trashed"] == true
             || v["mimeType"] != "application/vnd.google-apps.folder"
             || !matches!(
-                v["appProperties"]["samplevault"].as_str(),
+                crate::drive_extract::app_mark(&v),
                 Some("extract" | "sampledrive")
             )
         {
@@ -537,11 +552,7 @@ pub async fn merge(
         .bind(&input.source_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE asset_registry SET pack_id=$1 WHERE pack_id=$2")
-        .bind(&target)
-        .bind(&input.source_id)
-        .execute(&mut *tx)
-        .await?;
+    move_files_tx(&mut tx, &input.source_id, &target).await?;
     for row in rows {
         let id: String = row.get("id");
         for table in ["asset_metadata_base", "asset_metadata_effective"] {
@@ -578,6 +589,159 @@ pub async fn merge(
     .await?;
     tx.commit().await?;
     Ok(axum::Json(json!({"ok":true})))
+}
+
+/// Points a pack's presets, extra files and registry rows at `target`.
+/// Samples move separately: each one also needs its metadata and a catalog event.
+async fn move_files_tx(tx: &mut sqlx::Transaction<'_, sqlx::Any>, source: &str, target: &str) -> Result<()> {
+    for table in ["presets", "catalog_extras", "asset_registry"] {
+        sqlx::query(&format!("UPDATE {table} SET pack_id=$1 WHERE pack_id=$2"))
+            .bind(target)
+            .bind(source)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Files of each top-level Drive folder (an upload), keyed by the folder's
+/// pack id as stored for sounds and presets: sha256 of `drive:<root>:<folder>`.
+/// Everything below one top-level folder is one pack, whatever its subfolders.
+fn drive_folders(s: &AppState) -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let db = s.sources.catalog.library.connect()?;
+    let mut statement = db.prepare(
+        "SELECT pack_id,file_id FROM drive_nodes WHERE removed=0 AND pack_id LIKE 'drive:%' AND json_extract(payload,'$.mimeType')!='application/vnd.google-apps.folder'",
+    )?;
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (folder, file) = row?;
+        out.entry(hex::encode(Sha256::digest(folder.as_bytes()))).or_default().push(file);
+    }
+    Ok(out)
+}
+
+/// The packs that hold the published sounds of these Drive files.
+async fn sound_packs_of(s: &AppState, files: &[String]) -> Result<std::collections::HashSet<String>> {
+    let mut packs = std::collections::HashSet::new();
+    for chunk in files.chunks(500) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new(
+            "SELECT DISTINCT s.pack_id FROM source_assets a JOIN samples s ON s.id=a.sample_id WHERE s.status='published' AND a.file_id IN (",
+        );
+        {
+            let mut sep = q.separated(",");
+            for file in chunk {
+                sep.push_bind(file.clone());
+            }
+        }
+        q.push(")");
+        for row in crate::catalog_ingest::fetch_batch(&mut q, &s.db).await? {
+            packs.insert(row.get::<String, _>("pack_id"));
+        }
+    }
+    Ok(packs)
+}
+
+/// Where an upload's presets and extra files belong: the one pack that holds
+/// the sounds of the same top-level Drive folder (`drive_pack` is the
+/// folder's `drive:<root>:<folder>` id). None until a sound has arrived, or
+/// when the folder's sounds sit in more than one pack.
+pub async fn folder_home(s: &AppState, drive_pack: &str) -> Result<Option<String>> {
+    let key = hex::encode(Sha256::digest(drive_pack.as_bytes()));
+    let files = {
+        let s = s.clone();
+        tokio::task::spawn_blocking(move || drive_folders(&s).map(|mut all| all.remove(&key).unwrap_or_default())).await??
+    };
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let packs = sound_packs_of(s, &files).await?;
+    Ok((packs.len() == 1).then(|| packs.into_iter().next()).flatten())
+}
+
+/// One upload made two packs when its presets (.fst) or extra files arrived
+/// under the folder's own pack id while its sounds went to the pack named
+/// after it (or the other way round, depending on which came first).
+///
+/// The rule is the Drive layout: everything below one top-level folder is one
+/// pack. A pack with no sounds whose files come from a folder whose sounds
+/// all sit in one other pack joins that pack. Packs that did not come from a
+/// Drive folder fall back to the name: exactly one pack with sounds under the
+/// same name. Presets and files move, the id becomes an alias so later
+/// arrivals follow, and nothing is deleted.
+pub async fn join_stray_packs(s: &AppState) -> Result<usize> {
+    let strays = sqlx::query(
+        "SELECT p.id,p.title FROM packs p
+         WHERE NOT EXISTS(SELECT 1 FROM samples x WHERE x.pack_id=p.id)
+           AND NOT EXISTS(SELECT 1 FROM canonical_pack_aliases a WHERE a.target_id=p.id)
+           AND (EXISTS(SELECT 1 FROM presets r WHERE r.pack_id=p.id) OR EXISTS(SELECT 1 FROM catalog_extras e WHERE e.pack_id=p.id))",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    if strays.is_empty() {
+        return Ok(0);
+    }
+    let homes = sqlx::query("SELECT p.id,p.title FROM packs p WHERE EXISTS(SELECT 1 FROM samples x WHERE x.pack_id=p.id AND x.status='published')")
+        .fetch_all(&s.db)
+        .await?;
+    let mut by_name: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in &homes {
+        let key = Layout::canonical(&row.get::<String, _>("title")).key;
+        if !key.is_empty() {
+            by_name.entry(key).or_default().push(row.get("id"));
+        }
+    }
+    let folders = {
+        let s = s.clone();
+        tokio::task::spawn_blocking(move || drive_folders(&s)).await?.unwrap_or_else(|error| {
+            tracing::warn!(%error, "Drive folders unavailable; joining packs by name only");
+            Default::default()
+        })
+    };
+    let mut joined = 0;
+    for row in strays {
+        let stray: String = row.get("id");
+        let title: String = row.get("title");
+        let by_folder = match folders.get(&stray) {
+            Some(files) => {
+                let packs = sound_packs_of(s, files).await?;
+                (packs.len() == 1).then(|| packs.into_iter().next()).flatten()
+            }
+            None => None,
+        };
+        let key = Layout::canonical(&title).key;
+        let by_title = match by_name.get(&key).map(Vec::as_slice) {
+            Some([home]) => Some(home.clone()),
+            // Two packs with sounds under one name: the team must choose.
+            _ => None,
+        };
+        let Some(home) = by_folder.or(by_title) else { continue };
+        let home = &home;
+        if *home == stray {
+            continue;
+        }
+        let mut tx = s.db.begin().await?;
+        sqlx::query("INSERT INTO canonical_pack_aliases(alias_id,target_id) VALUES($1,$2) ON CONFLICT(alias_id) DO UPDATE SET target_id=excluded.target_id")
+            .bind(&stray)
+            .bind(home)
+            .execute(&mut *tx)
+            .await?;
+        move_files_tx(&mut tx, &stray, home).await?;
+        sqlx::query("UPDATE canonical_pack_files SET pack_id=$1 WHERE pack_id=$2").bind(home).bind(&stray).execute(&mut *tx).await?;
+        crate::metadata::audit_tx(
+            &mut tx,
+            "system",
+            "packs.join",
+            &stray,
+            json!({"packId": stray}),
+            json!({"packId": home}),
+            "Presets and files of one upload joined its sounds' pack",
+        )
+        .await?;
+        tx.commit().await?;
+        tracing::info!(%stray, %home, %title, "joined a pack split by arrival order");
+        joined += 1;
+    }
+    Ok(joined)
 }
 
 /// Repair legacy catalog projections in bounded transactions; no media or IDs change.

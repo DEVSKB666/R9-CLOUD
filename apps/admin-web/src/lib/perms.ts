@@ -38,6 +38,7 @@ export const meSchema = z.object({
   billingEnabled: z.boolean(),
   features: z.object({ plugins: z.boolean(), backups: z.boolean(), analytics: z.boolean(), releases: z.boolean() }).optional(),
   siteName: z.string().optional(),
+  branding: z.object({ productName: z.string().optional(), accent: z.string().optional() }).partial().optional(),
 });
 export type Me = z.infer<typeof meSchema>;
 

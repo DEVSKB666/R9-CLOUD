@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move SampleVault catalog rows and Google identity links through a private directory."""
+"""Move R9 CLOUD catalog rows and Google identity links through a private directory."""
 import argparse
 import json
 import os
@@ -93,7 +93,7 @@ def restore(directory):
     target = psql("SELECT current_database();").strip()
     safe_name = target == "samplevault" or target.startswith("samplevault_stage")
     if not safe_name or psql("SELECT to_regclass('public.users') IS NULL;").strip() != "t":
-        raise RuntimeError("Restore requires a fresh SampleVault database.")
+        raise RuntimeError("Restore requires a fresh R9 CLOUD database.")
     subprocess.run([
         "pg_restore", "--single-transaction", "--exit-on-error", "--no-owner",
         "--no-privileges", "--dbname", target, str(directory / "catalog.dump"),

@@ -1,7 +1,10 @@
 "use client";
 
+import { DriveCard } from "@/features/settings/connections";
+import { SettingsLink } from "@/features/settings/parts";
+import { BrandIcon } from "@/components/brand-icon";
 import { useQuery } from "@tanstack/react-query";
-import { FolderPlus, Link2, MoreHorizontal, RefreshCw, Search } from "lucide-react";
+import { FolderPlus, MoreHorizontal, RefreshCw, Search } from "lucide-react";
 import { Suspense, useState } from "react";
 import { useConfirm } from "@/components/confirm";
 import { Empty, Mono, PageHeader, QueryError, Stat, StatRow } from "@/components/page";
@@ -113,14 +116,19 @@ function RootsTab() {
   return (
     <div className="grid gap-6">
       <StatRow>
-        <Stat label="แหล่งทั้งหมด" value={formatNumber(d.roots.length)} hint={d.configured ? "เชื่อม Google Drive แล้ว" : "ยังไม่ได้เชื่อม Google Drive"} tone={d.configured ? undefined : "warning"} />
+        <Stat label="แหล่งทั้งหมด" icon={<BrandIcon brand="googledrive" />} value={formatNumber(d.roots.length)} hint={d.configured ? "เชื่อม Google Drive แล้ว" : "ยังไม่ได้เชื่อม Google Drive"} tone={d.configured ? undefined : "warning"} />
         <Stat label="ไฟล์ที่พบ" value={formatNumber(d.roots.reduce((s, r) => s + r.files, 0))} />
         <Stat label="Preview cache" value={formatBytes(d.storage.previewBytes)} hint={`จำกัด ${formatBytes(d.storage.previewLimitBytes)}`} />
         <Stat label="พื้นที่ว่างบนเซิร์ฟเวอร์" value={formatBytes(d.storage.freeBytes)} />
       </StatRow>
       <Panel>
         <PanelHeader
-          title="โฟลเดอร์ใน Google Drive"
+          title={
+            <span className="flex items-center gap-2">
+              <BrandIcon brand="googledrive" />
+              โฟลเดอร์ใน Google Drive
+            </span>
+          }
           description="worker สแกนโฟลเดอร์เหล่านี้และเผยแพร่เสียงเป็นแพ็กอัตโนมัติ"
           actions={
             manage ? (
@@ -291,74 +299,17 @@ function ArchivesTab() {
   );
 }
 
-/* ---------- Drive connection ---------- */
-
-interface DriveConnection {
-  configured: boolean;
-  clientId: string;
-  clientSource: string;
-  redirectUri: string;
-  connected: boolean;
-  reauthorizationRequired: boolean;
-  source: string;
-  scopes: string[];
-}
+/* ---------- Drive connection (managed in Settings) ---------- */
 
 function DriveTab() {
   const me = useMe();
-  const confirm = useConfirm();
-  const q = useQuery({ queryKey: [...keys.sources, "drive"], queryFn: () => api<DriveConnection>("v1/admin/drive/connection") });
-  const connect = useAction(() => api<{ url: string }>("v1/admin/drive/oauth/start", { method: "POST" }), { success: "เปิดหน้ายืนยันของ Google ในแท็บใหม่แล้ว" });
-  const disconnect = useAction(() => api("v1/admin/drive/disconnect", { method: "POST" }), { success: "ตัดการเชื่อม Drive แล้ว", invalidate: [keys.sources] });
-  const d = q.data;
-  const write = can(me, "settings.write");
-  if (q.error) return <Panel><QueryError error={q.error} retry={() => void q.refetch()} /></Panel>;
-  if (!d) return <Skeleton className="h-48" />;
   return (
-    <Panel>
-      <PanelHeader
-        title="การเชื่อม Google Drive"
-        actions={d.connected ? (d.reauthorizationRequired ? <StatusBadge tone="warning" label="ต้องยืนยันสิทธิ์ใหม่" /> : <StatusBadge tone="success" label="เชื่อมแล้ว" />) : <StatusBadge tone="neutral" label="ยังไม่เชื่อม" />}
-      />
-      <dl className="grid gap-3 p-4 text-[13px] sm:grid-cols-2">
-        <div>
-          <dt className="text-muted">OAuth client</dt>
-          <dd>{d.configured ? <Mono>{d.clientId}</Mono> : "ยังไม่ได้ตั้ง"} <span className="text-muted">({d.clientSource})</span></dd>
-        </div>
-        <div>
-          <dt className="text-muted">ที่มาของสิทธิ์</dt>
-          <dd>{d.source}</dd>
-        </div>
-        <div className="sm:col-span-2">
-          <dt className="text-muted">Scopes</dt>
-          <dd className="flex flex-wrap gap-1.5">{d.scopes.length ? d.scopes.map((s) => <Mono key={s}>{s.replace("https://www.googleapis.com/auth/", "")}</Mono>) : "–"}</dd>
-        </div>
-      </dl>
-      {write ? (
-        <div className="flex flex-wrap gap-2 border-t border-border p-4">
-          <Button
-            variant="primary"
-            disabled={!d.configured}
-            loading={connect.isPending}
-            onClick={() =>
-              connect.mutate(undefined, {
-                onSuccess: (r) => {
-                  window.open(r.url, "_blank", "noopener,noreferrer");
-                },
-              })
-            }
-          >
-            <Link2 /> {d.connected ? "ยืนยันสิทธิ์ใหม่" : "เชื่อม Google Drive"}
-          </Button>
-          {d.connected ? (
-            <Button variant="ghost" onClick={() => confirm.ask({ title: "ตัดการเชื่อม Google Drive", description: "worker จะหยุดสแกนและนำเข้าจนกว่าจะเชื่อมใหม่ เสียงที่เผยแพร่แล้วยังฟังได้ถ้ามี preview", confirmLabel: "ตัดการเชื่อม", destructive: true }, () => disconnect.mutateAsync(undefined).then(() => undefined))}>
-              ตัดการเชื่อม
-            </Button>
-          ) : null}
-          <p className="w-full text-[13px] text-muted">OAuth client secret ตั้งได้จาก desktop หรือ env บนเซิร์ฟเวอร์เท่านั้น เว็บนี้ไม่รับความลับ</p>
-        </div>
-      ) : null}
-    </Panel>
+    <div className="grid gap-3">
+      <DriveCard editable={can(me, "settings.write")} />
+      <p className="text-[13px] text-muted">
+        การเชื่อมต่อทั้งหมดรวมอยู่ที่ <SettingsLink section="connections">Settings → การเชื่อมต่อ</SettingsLink>
+      </p>
+    </div>
   );
 }
 

@@ -1,6 +1,6 @@
 use crate::playback_issue::PlaybackIssue;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use samplevault_library::audio::Audio;
+use r9_cloud_library::audio::Audio;
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -103,7 +103,7 @@ impl LocalOutput {
         let health = Arc::new(OutputHealth::default());
         let worker = health.clone();
         std::thread::Builder::new()
-            .name("samplevault-audio".into())
+            .name("r9-audio".into())
             .spawn(move || {
                 let opened = (|| -> anyhow::Result<cpal::Stream> {
                     let device = cpal::default_host()
@@ -136,7 +136,7 @@ impl LocalOutput {
                         while !worker.closed.load(Ordering::Acquire)
                             && !worker.failed.load(Ordering::Acquire)
                         {
-                            match retired_rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                            match retired_rx.recv_timeout(std::time::Duration::from_millis(250)) {
                                 Ok(audio) => drop(audio),
                                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -179,7 +179,7 @@ impl Player {
     /// Bluetooth) can take seconds to wake; paying that at launch keeps the first
     /// click instant. Failures are ignored here and retried on play.
     pub fn prewarm(&self) {
-        let mut slot = self.output.lock().unwrap();
+        let mut slot = self.output.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = recover_output(
             &mut slot,
             |output| output.health.failed.load(Ordering::Acquire),
@@ -217,7 +217,7 @@ impl Player {
             self.shared.duration.store(audio.duration().to_bits(), Ordering::Relaxed);
         }
         let audio = Arc::new(audio);
-        let slot = self.output.lock().unwrap();
+        let slot = self.output.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(output) = slot.as_ref() else { return };
         // The final buffer must arrive; intermediate ones may be skipped if the
         // audio thread is behind (a newer one follows).
@@ -235,7 +235,7 @@ impl Player {
 
     fn load_with(&self, audio: Audio, id: String, total: f64, complete: bool) -> anyhow::Result<u64> {
         self.streaming.stop();
-        let mut slot = self.output.lock().unwrap();
+        let mut slot = self.output.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let output = recover_output(
             &mut slot,
             |output| output.health.failed.load(Ordering::Acquire),
@@ -246,8 +246,8 @@ impl Player {
         self.shared.buffered.store(audio.duration().to_bits(), Ordering::Release);
         self.shared.complete.store(complete, Ordering::Release);
         self.shared.cursor.store(0_f64.to_bits(), Ordering::Relaxed);
-        *self.shared.id.lock().unwrap() = id;
-        *self.shared.issue.lock().unwrap() = None;
+        *self.shared.id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        *self.shared.issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.shared.preparing.store(false, Ordering::Release);
         self.shared.playing.store(true, Ordering::Release);
         if let Err(error) = output.tx.try_send(Command::Load {
@@ -279,8 +279,8 @@ impl Player {
         self.shared
             .duration
             .store(0_f64.to_bits(), Ordering::Relaxed);
-        *self.shared.id.lock().unwrap() = id;
-        *self.shared.issue.lock().unwrap() = issue;
+        *self.shared.id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        *self.shared.issue.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = issue;
     }
 
     fn stop_local(&self) {
@@ -330,7 +330,7 @@ impl Player {
         if let Some(status) = self.streaming.status() {
             return status;
         }
-        let sample_id = self.shared.id.lock().unwrap().clone();
+        let sample_id = self.shared.id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let preparing = self.shared.preparing.load(Ordering::Acquire);
         let failed = !preparing
             && !sample_id.is_empty()
@@ -504,11 +504,11 @@ mod tests {
 
     /// End-to-end on this machine: real CDN preview, deliberately slowed download,
     /// real output device. Run with
-    /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p samplevault progressive_preview -- --ignored --nocapture`
+    /// `R9_PREVIEW_URL=https://preview…/x.flac cargo test -p r9-cloud progressive_preview -- --ignored --nocapture`
     #[test]
     #[ignore = "requires the real output device and network (set R9_PREVIEW_URL)"]
     fn progressive_preview_plays_before_download_and_through_to_the_end() {
-        use samplevault_library::progressive::{decode_progressive, Growing, Progress};
+        use r9_cloud_library::progressive::{decode_progressive, Growing, Progress};
         let url = std::env::var("R9_PREVIEW_URL").expect("R9_PREVIEW_URL");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let bytes = rt.block_on(async { crate::remote::client().get(&url).send().await.unwrap().bytes().await.unwrap() });
@@ -612,7 +612,7 @@ mod tests {
         assert!(original.closed.load(Ordering::Acquire));
         assert!(!Arc::ptr_eq(
             &original,
-            &player.output.lock().unwrap().as_ref().unwrap().health
+            &player.output.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().unwrap().health
         ));
     }
 }

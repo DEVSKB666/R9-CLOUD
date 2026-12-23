@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
-use samplevault_library::{
+use r9_cloud_library::{
     audio,
     cloud::{DriveFile, WatchRoot},
     Library,
@@ -21,7 +21,7 @@ use std::{
 
 fn semantic_stamp(file:&DriveFile,context:Value)->String {
     // Content checksum wins over Drive counters/mtime; paths remain significant.
-    hex::encode(Sha256::digest(json!([file.id,file.name,file.mime_type,file.parents,samplevault_library::cloud::content_version(file),file.size,file.trashed,context]).to_string()))
+    hex::encode(Sha256::digest(json!([file.id,file.name,file.mime_type,file.parents,r9_cloud_library::cloud::content_version(file),file.size,file.trashed,context]).to_string()))
 }
 pub(crate) fn publication_retry_code(code:&str)->bool {
     code.starts_with("08") || matches!(code,"57014"|"57P01"|"57P02"|"57P03"|"53300"|"53400"|"55P03"|"40001"|"40P01")
@@ -121,7 +121,7 @@ impl Sources {
             let target = value["shortcutDetails"]["targetId"]
                 .as_str()
                 .context("Shortcut target is unavailable")?;
-            samplevault_library::cloud::validate_id(target)?;
+            r9_cloud_library::cloud::validate_id(target)?;
             value = self
                 .get(
                     s,

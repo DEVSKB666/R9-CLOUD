@@ -7,5 +7,5 @@ services:
   # Preserve the independently verified playback binary during the DB route repair.
   media:
     <<: *private-db-route
-    image: samplevault-server:media-stable-20261114
+    image: r9-cloud-server:media-stable-20261114
     pull_policy: never

@@ -8,6 +8,9 @@ x-pilot: &pilot
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
   networks: [database, outbound]
+  # 9router (the owner's AI router) listens on the host's 127.0.0.1 only; the
+  # ai-relay service below makes it reachable at host.docker.internal:20129.
+  extra_hosts: ["host.docker.internal:host-gateway"]
   stop_grace_period: 20s
   logging:
     driver: json-file
@@ -16,10 +19,14 @@ services:
   api:
     <<: *pilot
     ports: ["127.0.0.1:58797:8787"]
+    volumes:
+      - "${SAMPLEVAULT_OWNER_DATA:?Set the separate pilot state directory}:/data"
+      # The host agent's socket and signing key (see the agent service below).
+      - "agent-run:/run/r9-agent"
     environment:
       SAMPLEVAULT_IMPORT_WORKER: external
     healthcheck:
-      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8787/health"]
+      test: ["CMD", "r9-cloud-server", "--healthcheck", "http://127.0.0.1:8787/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -36,7 +43,7 @@ services:
     environment:
       SAMPLEVAULT_PLAYBACK_V3: "1"
     healthcheck:
-      test: ["CMD", "samplevault-server", "--healthcheck", "http://127.0.0.1:8788/health"]
+      test: ["CMD", "r9-cloud-server", "--healthcheck", "http://127.0.0.1:8788/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -102,6 +109,47 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+  # Forwards the docker bridge gateway (172.17.0.1:20129) to 9router on the host's
+  # loopback (127.0.0.1:20128). 9router itself is not changed and nothing is
+  # opened to the internet: the listener is on the bridge address only.
+  ai-relay:
+    image: alpine/socat@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
+    network_mode: host
+    command: ["TCP-LISTEN:20129,bind=172.17.0.1,fork,reuseaddr", "TCP:127.0.0.1:20128"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 32m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+  # The host agent: the only R9 process that can reach the Docker socket. It has
+  # no network at all and a fixed set of operations (list/stats, start, stop,
+  # restart; no exec, logs or environment). The API reaches it through a unix
+  # socket in the agent-run volume and signs every request (see host_agent.rs).
+  # Root inside the container only to open the root-owned Docker socket; every
+  # capability is dropped and the filesystem is read-only.
+  agent:
+    image: ${SAMPLEVAULT_OWNER_IMAGE:?Set the verified pilot image}
+    pull_policy: never
+    command: ["--host-agent"]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /sys/fs/cgroup:/host/cgroup:ro
+      - agent-run:/run/r9-agent
+    restart: unless-stopped
+    cpus: 0.25
+    mem_limit: 96m
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
   # Cloudflare Tunnel for cloud.r9clubradio.com (media) and samplevault-api.r9clubradio.com
   # (API). Ingress is managed in Cloudflare and targets samplevault-owner-{media,api}-1.
   tunnel:
@@ -117,6 +165,8 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+volumes:
+  agent-run:
 networks:
   database:
     external: true

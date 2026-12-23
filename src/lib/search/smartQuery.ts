@@ -2,7 +2,11 @@ import type { Query } from "../types";
 import { extractSoundWords } from "./soundTypes";
 
 /** Filters understood from free text; only explicit patterns are recognised. */
-export type SmartFilters = Partial<Pick<Query, "bpmMin" | "bpmMax" | "keyRoot" | "keyMode" | "kind" | "types" | "genre">>;
+export type SmartFilters = Partial<Pick<Query, "bpmMin" | "bpmMax" | "keyRoot" | "keyMode" | "kind" | "types">> & {
+  /** A typed genre: sounds of that genre, or whose name, pack or tags carry the words. */
+  textGenre?: string;
+  textGenrePhrase?: string;
+};
 
 const FLATS: Record<string, string> = { DB: "C#", EB: "D#", GB: "F#", AB: "G#", BB: "A#" };
 
@@ -62,7 +66,12 @@ export function parseSmartQuery(input: string): { text: string; filters: SmartFi
   // Sound types and genre ("808", "vocal chop", "future bass"), same vocabulary as the filters.
   const words = extractSoundWords(text);
   if (words.types.length) filters.types = words.types;
-  if (words.genre) filters.genre = words.genre;
+  // Not a hard genre filter: a sound with a missing or wrong genre whose pack is
+  // called "... House ..." must still be found when someone types "house".
+  if (words.genre) {
+    filters.textGenre = words.genre;
+    filters.textGenrePhrase = words.genrePhrase;
+  }
   recognised.push(...words.recognised);
   return { text: words.text, filters, recognised };
 }

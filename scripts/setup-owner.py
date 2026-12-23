@@ -21,8 +21,8 @@ spec.loader.exec_module(config)
 
 def keychain_save(account, value):
     # stdin keeps credentials out of process arguments and terminal history.
-    executable = ROOT / 'target/debug/samplevault'
-    command = ['add-generic-password', '-U', '-s', 'studio.samplevault.desktop',
+    executable = ROOT / 'target/debug/r9-cloud'
+    command = ['add-generic-password', '-U', '-s', 'com.r9clubradio.r9cloud',
                '-a', account, '-w', value]
     if executable.is_file():
         command += ['-T', str(executable)]
@@ -44,7 +44,7 @@ def main():
     if values['SUPABASE_SECRET_KEY'].startswith('eyJ'):
         admin['Authorization'] = 'Bearer ' + values['SUPABASE_SECRET_KEY']
     default_email = state().get('ownerEmail', '')
-    print('SampleVault app Owner setup — separate from your Supabase dashboard account.')
+    print('R9 CLOUD app Owner setup — separate from your Supabase dashboard account.')
     email = input('Owner email' + (f' [{default_email}]' if default_email else '') + ': ').strip() or default_email
     if '@' not in email or len(email) > 320 or any(c in email for c in '\r\n\0'):
         raise RuntimeError('Enter a valid email address.')
@@ -75,7 +75,7 @@ def main():
         raise RuntimeError('Authenticated account mismatch.')
     values['OWNER_USER_ID'] = owner
     config.write_env(values)
-    library = Path.home() / 'Library/Application Support/studio.samplevault.desktop/library.sqlite'
+    library = Path.home() / 'Library/Application Support/com.r9clubradio.r9cloud/library.sqlite'
     if library.exists() and not library.is_symlink():
         with sqlite3.connect(library) as db:
             row = db.execute("SELECT value FROM settings WHERE key='app_settings'").fetchone()

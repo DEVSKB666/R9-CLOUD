@@ -1,3 +1,4 @@
+pub mod env;
 pub mod sound_types;
 pub mod progressive;
 pub mod fingerprint;
@@ -12,6 +13,7 @@ pub mod flp;
 pub mod demo;
 pub mod daw;
 pub mod library;
+pub mod relocate;
 pub mod models;
 pub mod pack_layout;
 pub mod taxonomy;

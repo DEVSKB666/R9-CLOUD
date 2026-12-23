@@ -1,9 +1,9 @@
 //! Desktop delivery: metadata, bounded previews, and one verified original at a time.
 use crate::{remote, State};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{audio, daw::DawLayout, PreparedSample, RenderSpec, Sample};
+use r9_cloud_library::{audio, daw::DawLayout, PreparedSample, RenderSpec, Sample};
 #[cfg(test)]
-use samplevault_library::library::hash_file;
+use r9_cloud_library::library::hash_file;
 use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +17,7 @@ fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
         || (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-pub fn retire_legacy_previews(library:&samplevault_library::Library)->Result<u64>{
+pub fn retire_legacy_previews(library:&r9_cloud_library::Library)->Result<u64>{
     if library.get_value("ram_only_listen_v1")?.as_deref()==Some("1"){return Ok(0);}
     let root=library.cache_dir();ensure!(!root.is_symlink(),"Preview cache cannot be a symlink");
     let mut removed=0;
@@ -81,7 +81,7 @@ pub(crate) async fn transfer(
     progress: impl Fn(u64),
     verifying: impl FnOnce(),
 ) -> Result<()> {
-    ensure!(samplevault_library::cloud::valid_sha(hash), "Original download checksum is invalid");
+    ensure!(r9_cloud_library::cloud::valid_sha(hash), "Original download checksum is invalid");
     transfer_verified(state, media_url(state,url)?, partial, total, Some(hash), None, false, progress, verifying)
         .await.map(|_| ())
 }
@@ -165,7 +165,15 @@ async fn transfer_verified(
             .await?;
         ensure!(file.metadata().await?.len() == offset, "Saved download size changed");
         let mut last = std::time::Instant::now();
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.without_url())? {
+        loop {
+            let chunk = match tokio::time::timeout(STALL, response.chunk()).await {
+                Ok(chunk) => chunk.map_err(|error| error.without_url())?,
+                Err(_) => {
+                    file.sync_all().await.ok();
+                    anyhow::bail!("Download stalled; resuming from the saved position");
+                }
+            };
+            let Some(chunk) = chunk else { break };
             offset += chunk.len() as u64;
             ensure!(offset <= total, "Download exceeded its expected size");
             digest.update(&chunk);
@@ -195,7 +203,7 @@ async fn transfer_verified(
         }
         let manifest = remote::response(response).await?;
         ensure!(manifest["version"] == checksum.version, "Original changed during download");
-        manifest["sha256"].as_str().filter(|sha| samplevault_library::cloud::valid_sha(sha))
+        manifest["sha256"].as_str().filter(|sha| r9_cloud_library::cloud::valid_sha(sha))
             .context("Original checksum is invalid")?.to_ascii_lowercase()
     };
     let actual = hex::encode(digest.finalize());
@@ -205,8 +213,38 @@ async fn transfer_verified(
     }
     Ok(expected)
 }
+/// No data for this long means the connection stalled: stop and resume.
+const STALL: Duration = Duration::from_secs(20);
+/// Download attempts per drag; each resumes where the last one stopped.
+const ATTEMPTS: u64 = 5;
+
 pub async fn prepare_original(app: &tauri::AppHandle, state: &State, id: &str) -> Result<PreparedSample> {
     prepare_selected_original(Some(app), state, id).await
+}
+
+/// Largest original fetched ahead of a drag.
+const WARM_MAX: u64 = 64 * 1024 * 1024;
+/// Downloaded-ahead originals that were never dragged are trimmed to this.
+const WARM_KEEP: u64 = 512 * 1024 * 1024;
+
+/// Fetches the original of the sound the user selected, ahead of a drag, into
+/// the library's transfer folder (not into a pack folder: nothing appears in
+/// the library until the user drags it). A drag then only verifies and moves
+/// the file, so it starts at once instead of needing a second try. Skips
+/// quietly when another download is running or the file is large.
+pub async fn warm_original(state: &State, id: &str) -> Result<()> {
+    ensure!(valid_id(id), "Invalid sound ID");
+    if ready_original(state, id).await?.is_some() {
+        return Ok(());
+    }
+    let Ok(_guard) = state.download_gate.try_lock() else { return Ok(()) };
+    let record = state.library.record(id)?;
+    if record.sample.source != "cloud" || record.vault_path.as_ref().is_some_and(|path| path.is_file()) {
+        return Ok(());
+    }
+    let root = state.library.vault_root()?.canonicalize()?;
+    receive(None, state, id, &root, false).await?;
+    Ok(())
 }
 
 async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State, id: &str) -> Result<PreparedSample> {
@@ -244,25 +282,31 @@ async fn prepare_selected_original(app: Option<&tauri::AppHandle>, state: &State
     }
 
     let job = format!("download:{id}");
-    state.library.connect()?.execute(
+    // The jobs row is bookkeeping (resume after a restart): a busy database
+    // must never stop the drag itself.
+    if let Err(error) = state.library.connect().and_then(|db| Ok(db.execute(
         "INSERT INTO jobs(id,kind,sample_id,payload,state) VALUES(?1,'store_download',?2,?3,'running')
         ON CONFLICT(id) DO UPDATE SET state='running',error=NULL",
         rusqlite::params![job,id,json!({"id":id}).to_string()],
-    )?;
+    )?)) {
+        tracing::warn!(%error, "could not record the download job");
+    }
     let result = receive_original(app, state, id, &root).await;
     match &result {
         Ok(prepared) => {
-            state.library.connect()?.execute("UPDATE jobs SET state='complete',error=NULL WHERE id=?1", [&job])?;
+            if let Err(error) = state.library.connect().and_then(|db| Ok(db.execute("UPDATE jobs SET state='complete',error=NULL WHERE id=?1", [&job])?)) {
+                tracing::warn!(%error, "could not record the finished download");
+            }
             emit_transfer(app, id, "ready", prepared.bytes, prepared.bytes);
             if let Some(app) = app { let _ = app.emit("library-changed", ()); }
             tracing::debug!(elapsed_ms=started.elapsed().as_millis(), bytes=prepared.bytes, "DAW download ready");
         }
         Err(error) => {
-            let status = if error.is::<samplevault_library::daw::DawConflict>() { "failed" } else { "retry" };
-            state.library.connect()?.execute(
+            let status = if error.is::<r9_cloud_library::daw::DawConflict>() { "failed" } else { "retry" };
+            let _ = state.library.connect().and_then(|db| Ok(db.execute(
                 "UPDATE jobs SET state=?1,attempts=attempts+1,error=?2 WHERE id=?3",
                 rusqlite::params![status, error.to_string(), job],
-            )?;
+            )?));
             if let Some(app) = app {
                 let _ = app.emit("transfer-progress", json!({"id":id,"state":"error","error":error.to_string()}));
             }
@@ -304,12 +348,21 @@ fn delivery_layout(manifest: &Value, sample: &Sample) -> Result<DawLayout> {
 async fn receive_original(
     app: Option<&tauri::AppHandle>, state: &State, id: &str, root: &Path,
 ) -> Result<PreparedSample> {
+    receive(app, state, id, root, true).await?.context("Could not download original audio")
+}
+
+/// Downloads (resuming) and verifies an original. With `finish`, it is then
+/// placed in its pack folder; without, it stays verified in the transfer
+/// folder for the next drag (`warm_original`).
+async fn receive(
+    app: Option<&tauri::AppHandle>, state: &State, id: &str, root: &Path, finish: bool,
+) -> Result<Option<PreparedSample>> {
     let sample = state.library.record(id)?.sample;
     let mut failure = None;
-    for attempt in 0..3 {
+    for attempt in 0..ATTEMPTS {
         emit_transfer(app, id, "requesting", 0, 0);
         let manifest = original_manifest(state, id).await?;
-        let hash = manifest["sha256"].as_str().filter(|hash| samplevault_library::cloud::valid_sha(hash));
+        let hash = manifest["sha256"].as_str().filter(|hash| r9_cloud_library::cloud::valid_sha(hash));
         let size = manifest["bytes"].as_u64().context("Original size is missing")?;
         let version = manifest["version"].as_str().filter(|value| value.len() <= 256);
         // Old ZIP grants sent an empty version. Their sample ID is versioned and
@@ -324,14 +377,14 @@ async fn receive_original(
         ensure!(hash.is_some() || checksum.is_some(), "Original checksum is missing");
         let layout = delivery_layout(&manifest, &sample)?;
         state.library.daw_destination(root, &layout)?;
-        let incoming = samplevault_library::cloud::incoming_at(&state.library, root)?;
+        let incoming = r9_cloud_library::cloud::incoming_at(&state.library, root)?;
         if let Some(expected) = hash {
             let library = state.library.clone();
             let (root, layout, id, expected) = (root.to_path_buf(), layout.clone(), id.to_owned(), expected.to_ascii_lowercase());
             if let Some(prepared) = tauri::async_runtime::spawn_blocking(move || {
                 library.reuse_daw_destination(&id, &root, &layout, &expected, size)
             }).await?? {
-                return Ok(prepared);
+                return Ok(Some(prepared));
             }
         }
         let partial_key = if let Some(hash) = hash {
@@ -340,6 +393,9 @@ async fn receive_original(
             hex::encode(Sha256::digest(format!("{id}:{}", version.context("Original version is missing")?)))
         };
         let partial = incoming.join(format!("{partial_key}.part"));
+        if !finish && size > WARM_MAX {
+            return Ok(None);
+        }
         let value = manifest["url"].as_str().context("Original URL is missing")?;
         let scoped = version.is_some();
         let url = if scoped { original_url(value, id, false)? } else { media_url(state, value)? };
@@ -349,10 +405,15 @@ async fn receive_original(
             || emit_transfer(app, id, "verifying", size, size),
         ).await {
             Err(error) => {
+                tracing::info!(%error, attempt, "original download attempt failed; the next one resumes");
                 failure = Some(error);
-                if attempt < 2 {
+                if attempt + 1 < ATTEMPTS {
                     tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
                 }
+            }
+            Ok(_) if !finish => {
+                crate::artwork::trim(&incoming, WARM_KEEP, &partial);
+                return Ok(None);
             }
             Ok(hash) => {
                 emit_transfer(app, id, "preparing", size, size);
@@ -360,7 +421,7 @@ async fn receive_original(
                 let (root, id) = (root.to_path_buf(), id.to_owned());
                 return tauri::async_runtime::spawn_blocking(move || {
                     library.finish_daw_original(&id, &root, &layout, &partial, &hash, size)
-                }).await?;
+                }).await?.map(Some);
             }
         }
     }
@@ -416,7 +477,7 @@ async fn receive_preview(state: &State, id: &str, url: &str) -> Result<PathBuf> 
     );
     state
         .library
-        .ensure_space(&state.library.cache_dir(), 24 * 1024 * 1024)?;
+        .ensure_room(&state.library.cache_dir(), 24 * 1024 * 1024)?;
     struct PreviewStaging(PathBuf);
     impl Drop for PreviewStaging {
         fn drop(&mut self) {
@@ -468,7 +529,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             .as_array()
             .context("Catalog change list is missing")?;
         let mut db = state.library.connect()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for event in events {
             if event["action"] == "remove" {
                 if let Some(id) = event["id"].as_str() {
@@ -526,7 +587,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
                     source: "cloud".into(),
                     local_available: false,
                     ready: false,
-                    color: samplevault_library::library::color_for(id),
+                    color: r9_cloud_library::library::color_for(id),
                     cloud_state: "online".into(),
                     analysis_state: "pending".into(),
                     created_at: chrono::Utc::now().timestamp_millis(),
@@ -614,23 +675,25 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
             break;
         }
     }
-    let catalog = samplevault_library::cloud::Catalog::new(state.library.clone())?;
+    let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone())?;
     let mut packs = Vec::new();
+    let mut notified = false;
     if initial {
         if added > 0 {
             catalog.notify("Library connected", &format!("{added} sounds added to your library"), "", "")?;
+            notified = true;
         }
+        catalog.remember_packs()?;
     } else {
         for (pack, arrival) in &arrived {
-            // A pack whose every sound just arrived is a new pack.
+            // A pack whose every sound just arrived is a new pack. A pack
+            // published in batches is announced by its first batch only.
             let total = state.library.pack_sample_count(pack)?;
             let new_pack = total <= arrival.count;
-            catalog.notify(
-                if new_pack { "New pack arrived" } else { "New sounds" },
-                &format!("{} sounds", arrival.count),
-                "",
-                pack,
-            )?;
+            if !catalog.notify_pack(&arrival.pack_id, pack, total, new_pack)? {
+                continue;
+            }
+            notified = true;
             packs.push(json!({
                 "pack": pack,
                 "packId": arrival.pack_id,
@@ -643,7 +706,7 @@ pub async fn sync_catalog(state: &State) -> Result<Value> {
     if changed > 0 {
         refresh_facets(&state.library).await;
     }
-    Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs}))
+    Ok(json!({"added":added,"changed":changed,"cursor":cursor,"packs":packs,"notified":notified}))
 }
 
 #[derive(Default)]
@@ -691,6 +754,9 @@ pub fn catalog_failure_status(error: &anyhow::Error) -> &'static str {
 pub fn announce(app: &tauri::AppHandle, result: &Value) {
     if result["changed"].as_u64().unwrap_or(0) > 0 {
         let _ = app.emit("library-changed", ());
+    }
+    // The bell only lights up for something new to read.
+    if result["notified"] == true {
         let _ = app.emit("cloud-notification", ());
     }
     if result["packs"].as_array().is_some_and(|p| !p.is_empty()) {
@@ -698,19 +764,30 @@ pub fn announce(app: &tauri::AppHandle, result: &Value) {
     }
 }
 
-async fn refresh_facets(library: &samplevault_library::Library) -> bool {
-    let library = library.clone();
-    match tauri::async_runtime::spawn_blocking(move || library.classify_pending()).await {
-        Ok(Ok(count)) => count > 0,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "Catalog classification deferred");
-            false
-        }
-        Err(error) => {
-            tracing::warn!(%error, "Catalog classification task failed");
-            false
-        }
+/// After a catalog sync: sort the new sounds into categories first (Kick,
+/// Snare, ...), then tell the app. A first sync brings every sound at once;
+/// searches skip classifying that many inline, so without this the category
+/// filters stayed empty until the next reconnect (a fresh Windows install).
+pub async fn after_sync(app: &tauri::AppHandle, library: &r9_cloud_library::Library, result: &Value) {
+    if result["changed"].as_u64().unwrap_or(0) > 0 && refresh_facets(library).await {
+        let _ = app.emit("library-changed", ());
     }
+    announce(app, result);
+}
+
+async fn refresh_facets(library: &r9_cloud_library::Library) -> bool {
+    // The library can be busy (covers, waveforms, another sync): retry a few
+    // times instead of leaving the sound types empty until the next change.
+    for attempt in 0..3u64 {
+        let task = library.clone();
+        match tauri::async_runtime::spawn_blocking(move || task.classify_pending()).await {
+            Ok(Ok(count)) => return count > 0,
+            Ok(Err(error)) => tracing::warn!(%error, attempt, "Catalog classification deferred"),
+            Err(error) => tracing::warn!(%error, attempt, "Catalog classification task failed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3 * (attempt + 1))).await;
+    }
+    false
 }
 
 pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
@@ -722,7 +799,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 let _ = app.emit("library-changed", ());
             }
             let initial = sync_catalog(&state).await?;
-            announce(&app, &initial);
+            after_sync(&app, &state.library, &initial).await;
             let settings = state.library.settings()?;
             let url = remote::api_url(&settings, "/v1/events")?;
             let client = reqwest::Client::builder()
@@ -744,7 +821,7 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 }
                 if decoder.push(&chunk)? > 0 {
                     let result = sync_catalog(&state).await?;
-                    announce(&app, &result);
+                    after_sync(&app, &state.library, &result).await;
                 }
             }
             Ok(())
@@ -758,6 +835,10 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
         let _ = app.emit("catalog-status", json!({ "status": status }));
         if let Err(error) = result {
             tracing::debug!(%error,"Live catalog reconnecting");
+            // Pages saved before the failure still get their sound types now.
+            if refresh_facets(&state.library).await {
+                let _ = app.emit("library-changed", ());
+            }
         }
         if connected_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(30)) {
             failures = 0;
@@ -772,7 +853,7 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_cleanup_only_removes_generated_previews_and_keeps_vault(){
-        let temp=tempfile::tempdir().unwrap();let library=samplevault_library::Library::open(samplevault_library::LibraryConfig{data_dir:temp.path().join("data"),music_dir:temp.path().join("music"),min_free_bytes:0}).unwrap();
+        let temp=tempfile::tempdir().unwrap();let library=r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig{data_dir:temp.path().join("data"),music_dir:temp.path().join("music"),min_free_bytes:0}).unwrap();
         let generated=library.cache_dir().join(format!("preview_{}.wav","a".repeat(64)));std::fs::write(&generated,b"cached").unwrap();
         let unrelated=library.cache_dir().join("keep.wav");std::fs::write(&unrelated,b"keep").unwrap();
         let original=library.config.music_dir.join("Original.WAV");std::fs::write(&original,b"original").unwrap();
@@ -856,7 +937,7 @@ mod transfer_tests {
     }
 
     fn state(temp: &tempfile::TempDir, port: u16) -> State {
-        let library = samplevault_library::Library::open(samplevault_library::LibraryConfig {
+        let library = r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
             data_dir: temp.path().join("data"),
             music_dir: temp.path().join("music"),
             min_free_bytes: 0,
@@ -878,7 +959,7 @@ mod transfer_tests {
     #[tokio::test]
     #[ignore = "requires an active Dev owner session and user-selected live test samples"]
     async fn live_selected_originals_verify_paths_and_report_timings() {
-        let config = std::env::var_os("SAMPLEVAULT_DAW_TEST_SAMPLES").expect("Provide test sample metadata");
+        let config = r9_cloud_library::env::var_os("DAW_TEST_SAMPLES").expect("Provide test sample metadata");
         let samples: Vec<(String, Sample)> = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
         assert!(!samples.is_empty() && samples.len() <= 12);
         let scratch = tempfile::tempdir().unwrap();
@@ -953,7 +1034,7 @@ mod transfer_tests {
             }
         });
         let state = state(&t, port);
-        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let dir = r9_cloud_library::cloud::incoming(&state.library).unwrap();
         let part = dir.join("selected.part");
         let url = url::Url::parse(&format!(
             "http://127.0.0.1:{port}/v1/media/selected/original"
@@ -998,7 +1079,7 @@ mod transfer_tests {
     async fn checksum_failure_discards_corrupt_partial() {
         let t = tempfile::tempdir().unwrap();
         let state = state(&t, 8787);
-        let dir = samplevault_library::cloud::incoming(&state.library).unwrap();
+        let dir = r9_cloud_library::cloud::incoming(&state.library).unwrap();
         let part = dir.join("bad.part");
         std::fs::write(&part, b"bad").unwrap();
         assert!(transfer(
@@ -1076,13 +1157,13 @@ mod transfer_tests {
         let bytes = std::fs::read(source).unwrap();
         let (port, server) = preview_fixture(bytes).await;
         let state = state(&t, port);
-        let catalog = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap();
+        let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap();
         catalog.add_root("root_main", "Cloud", true, false).unwrap();
         let root = catalog.roots().unwrap().remove(0);
         catalog
             .upsert(
                 &root,
-                &samplevault_library::cloud::DriveFile {
+                &r9_cloud_library::cloud::DriveFile {
                     id: "file_audio".into(),
                     name: "kick_136.wav".into(),
                     parents: vec![root.id.clone()],
@@ -1096,7 +1177,7 @@ mod transfer_tests {
             .unwrap();
         let id = state
             .library
-            .search(&samplevault_library::SearchQuery::default())
+            .search(&r9_cloud_library::SearchQuery::default())
             .unwrap()
             .samples[0]
             .id
@@ -1122,7 +1203,7 @@ mod transfer_tests {
         assert!(
             !state
                 .library
-                .search(&samplevault_library::SearchQuery::default())
+                .search(&r9_cloud_library::SearchQuery::default())
                 .unwrap()
                 .samples[0]
                 .ready
@@ -1188,31 +1269,54 @@ mod transfer_tests {
     }
 
     #[tokio::test]
-    async fn new_sounds_are_told_pack_by_pack() {
+    async fn each_new_pack_is_told_once() {
         let sample = |id: char, pack: &str| json!({"action":"upsert","sample":{"id":id.to_string().repeat(64),"name":"S","filename":"s.wav","packName":pack,"packId":format!("id-{pack}"),"coverAssetId":"c".repeat(64)}});
         let first = json!({"cursor":"00000000000000000001","hasMore":false,"events":[sample('a',"Old Pack")]}).to_string();
         let second = json!({"cursor":"00000000000000000004","hasMore":false,"events":[sample('b',"Fresh Pack"),sample('c',"Fresh Pack"),sample('d',"Old Pack")]}).to_string();
+        // The rest of the same upload arrives in a later batch.
+        let third = json!({"cursor":"00000000000000000006","hasMore":false,"events":[sample('e',"Fresh Pack"),sample('f',"Fresh Pack")]}).to_string();
         let t = tempfile::tempdir().unwrap();
-        let (port, server) = catalog_pages(vec![first, second]).await;
+        let (port, server) = catalog_pages(vec![first, second, third]).await;
         let state = state(&t, port);
         let connected = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
         assert_eq!(connected["packs"], json!([])); // the first sync is the library connecting, not news
         let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
-        server.await.unwrap();
+        // Only the new pack is news; a sound added to a pack the user has is not.
         assert_eq!(
             result["packs"],
-            json!([
-                {"pack":"Fresh Pack","packId":"id-Fresh Pack","count":2,"newPack":true,"coverAssetId":"c".repeat(64)},
-                {"pack":"Old Pack","packId":"id-Old Pack","count":1,"newPack":false,"coverAssetId":"c".repeat(64)},
-            ])
+            json!([{"pack":"Fresh Pack","packId":"id-Fresh Pack","count":2,"newPack":true,"coverAssetId":"c".repeat(64)}])
         );
-        let told = samplevault_library::cloud::Catalog::new(state.library.clone()).unwrap().notifications(false).unwrap();
-        let told: Vec<(String, String, String)> = told.as_array().unwrap().iter()
-            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into()))
+        assert_eq!(result["notified"], true);
+        let catalog = r9_cloud_library::cloud::Catalog::new(state.library.clone()).unwrap();
+        catalog.notifications(true).unwrap(); // the user opens the bell
+        let later = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state)).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(later["packs"], json!([]), "the same pack is not announced again");
+        assert_eq!(later["notified"], false, "the bell stays quiet");
+        let told = catalog.notifications(false).unwrap();
+        let told: Vec<(String, String, String, bool)> = told.as_array().unwrap().iter()
+            .map(|n| (n["title"].as_str().unwrap().into(), n["pack"].as_str().unwrap().into(), n["body"].as_str().unwrap().into(), n["read"] == true))
             .collect();
-        assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "2 sounds".into())), "{told:?}");
-        assert!(told.contains(&("New sounds".into(), "Old Pack".into(), "1 sounds".into())), "{told:?}");
-        assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into())), "{told:?}");
+        assert_eq!(told.iter().filter(|n| n.1 == "Fresh Pack").count(), 1, "{told:?}");
+        assert!(told.contains(&("New pack arrived".into(), "Fresh Pack".into(), "4 sounds".into(), true)), "{told:?}");
+        assert!(!told.iter().any(|n| n.1 == "Old Pack"), "{told:?}");
+        assert!(told.contains(&("Library connected".into(), "".into(), "1 sounds added to your library".into(), true)), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn catalog_sync_persists_pack_genre_for_desktop_filters() {
+        let id = "a".repeat(64);
+        let page = json!({"cursor":"00000000000000000001","hasMore":false,"events":[
+            {"action":"upsert","sample":{"id":id,"name":"Hip Hop Kick","genre":"Melodic Bass","packGenre":"Melodic Bass","packId":"test","packName":"Test Pack"}}
+        ]}).to_string();
+        let t = tempfile::tempdir().unwrap();
+        let (port, server) = catalog_pages(vec![page]).await;
+        let state = state(&t, port);
+        sync_catalog(&state).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(state.library.record(&id).unwrap().sample.pack_genre, "Melodic Bass");
+        let filter = r9_cloud_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
+        assert_eq!(state.library.search(&filter).unwrap().total, 1);
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ use crate::{auth::User, error::{ApiError, ApiResult}, AppState};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use axum::{extract::{Path, State}, Json};
-use samplevault_library::{audio::Audio, stream_decode::PacketDecoder};
+use r9_cloud_library::{audio::Audio, stream_decode::PacketDecoder};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -154,6 +154,34 @@ pub(crate) fn measure(mut decoder: PacketDecoder) -> Result<Waveform> {
         frames: peaks.frames, rate, channels, lanes })
 }
 
+/// Decode a local audio file, measure its V4 waveform, and store it in the shared
+/// content-addressed cache under `content_key`. Returns the clip's duration in
+/// seconds. Used by the Project Library extract worker for project samples; the
+/// private `Waveform` fields stay inside this module.
+pub(crate) async fn measure_and_store_file(
+    s: &AppState,
+    content_key: &str,
+    path: &std::path::Path,
+    extension: &str,
+) -> Result<f64> {
+    let file = std::fs::File::open(path)?;
+    let waveform = measure(PacketDecoder::new(Box::new(file), extension)?)?;
+    let duration = waveform.duration();
+    let mut tx = s.db.begin().await?;
+    sqlx::query("INSERT INTO waveform_peak_cache(content_key,peaks,duration,coverage,rate,channels)
+        VALUES($1,$2,$3,$3,$4,$5) ON CONFLICT(content_key) DO NOTHING")
+        .bind(content_key).bind(STANDARD.encode(waveform.legacy())).bind(waveform.duration())
+        .bind(i64::from(waveform.rate)).bind(i64::from(waveform.channels)).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO waveform_details(content_key,frames,bins,lanes,overview,detail)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_key) DO NOTHING")
+        .bind(content_key).bind(waveform.frames as i64)
+        .bind((waveform.detail.len() / (2 * waveform.lanes.max(1))) as i64)
+        .bind(waveform.lanes as i64).bind(STANDARD.encode(&waveform.overview))
+        .bind(STANDARD.encode(&waveform.detail)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(duration)
+}
+
 #[derive(Deserialize)]
 pub struct Demand {
     ids: Vec<String>,
@@ -163,7 +191,7 @@ pub struct Demand {
 
 pub async fn prioritize(State(s): State<AppState>, User(user): User, Json(input): Json<Demand>) -> ApiResult<Json<Value>> {
     if !crate::production::enabled(&s) { return Err(ApiError::not_found()); }
-    if input.ids.len() > 16 || input.selected && input.ids.len() != 1 || input.ids.iter().any(|id| !samplevault_library::cloud::valid_sha(id)) {
+    if input.ids.len() > 16 || input.selected && input.ids.len() != 1 || input.ids.iter().any(|id| !r9_cloud_library::cloud::valid_sha(id)) {
         return Err(ApiError::bad("Invalid waveform batch"));
     }
     crate::catalog_extras::active(&s, &user.sub).await?;
@@ -209,7 +237,7 @@ pub async fn status(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac
 }
 
 pub async fn detail(State(s): State<AppState>, User(user): User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    if !crate::production::enabled(&s) || !samplevault_library::cloud::valid_sha(&id) { return Err(ApiError::not_found()); }
+    if !crate::production::enabled(&s) || !r9_cloud_library::cloud::valid_sha(&id) { return Err(ApiError::not_found()); }
     crate::catalog_extras::active(&s, &user.sub).await?;
     let row = sqlx::query("SELECT d.detail,d.frames,d.bins,d.lanes,w.rate,d.content_key,COALESCE(j.state,'queued') AS job_state
         FROM samples s JOIN packs p ON p.id=s.pack_id JOIN asset_registry a ON a.id=s.id
@@ -269,7 +297,7 @@ async fn persist(s: &AppState, id: &str, version: &str, key: &str, waveform: &Wa
 
 pub(crate) async fn busy_playback(s: &AppState) -> bool {
     let Ok(cap) = crate::connections::seal(&s.config, &format!("media-metrics:{}", chrono::Utc::now().timestamp() + 10)) else { return false; };
-    let Ok(response) = s.http.get("http://media:8788/internal/metrics").header("x-samplevault-internal", cap)
+    let Ok(response) = s.http.get("http://media:8788/internal/metrics").header("x-r9-internal", cap)
         .timeout(Duration::from_millis(350)).send().await else { return false; };
     response.json::<Value>().await.is_ok_and(|v| v["queuedRanges"].as_u64().unwrap_or(0) > 0 || v["activeRanges"].as_u64().unwrap_or(0) >= 4)
 }
@@ -292,7 +320,7 @@ async fn work_one(s: &AppState) -> Result<Option<u64>> {
     let mut fetched = 0;
     let outcome = async {
         let digest:String=row.get("sha256");
-        let key=if samplevault_library::cloud::valid_sha(&digest) {
+        let key=if r9_cloud_library::cloud::valid_sha(&digest) {
             format!("pcm-minmax-v3:{bytes}:{digest}")
         } else {
             format!("source-pcm-minmax-v3:{id}:{version}")
@@ -348,6 +376,7 @@ pub async fn run(s: AppState) -> Result<()> {
         .open(s.config.cloud_data_dir.join("waveform-worker.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)?;
     sqlx::query("UPDATE source_jobs SET state='queued' WHERE kind='waveform-v3' AND state='running'").execute(&s.db).await?;
+    crate::reanalysis::report("sounds", crate::reanalysis::audio(&s).await);
     tokio::try_join!(backfill_loop(&s), work_loop(&s), work_loop(&s), work_loop(&s))?;
     Ok(())
 }
@@ -355,7 +384,10 @@ pub async fn run(s: AppState) -> Result<()> {
 async fn backfill_loop(s: &AppState) -> Result<()> {
     loop {
         if crate::connections::connected(&s.config) && !crate::connections::rejected(&s.config)? {
-            backfill(s).await?;
+            // A busy database must not end the worker: try again next round.
+            if let Err(error) = backfill(s).await {
+                tracing::warn!(%error, "Waveform backfill deferred");
+            }
         }
         tokio::time::sleep(Duration::from_secs(20)).await;
     }
@@ -368,13 +400,21 @@ async fn work_loop(s: &AppState) -> Result<()> {
             continue;
         }
         let start = std::time::Instant::now();
-        match work_one(s).await? {
+        let worked = match work_one(s).await {
+            Ok(worked) => worked,
+            Err(error) => {
+                tracing::warn!(%error, "Waveform worker paused");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+        };
+        match worked {
             Some(bytes) => {
                 let wait = Duration::from_secs_f64(bytes as f64 / 1_048_576.).saturating_sub(start.elapsed());
                 let deadline = tokio::time::Instant::now() + wait;
                 while tokio::time::Instant::now() < deadline {
                     let urgent: Option<i64> = sqlx::query_scalar("SELECT CAST(1 AS BIGINT) FROM source_jobs WHERE kind='waveform-v3' AND state='queued' AND next_attempt < -1000000000000 LIMIT 1")
-                        .fetch_optional(&s.db).await?;
+                        .fetch_optional(&s.db).await.unwrap_or(None);
                     if urgent.is_some() { break; }
                     tokio::time::sleep(deadline.saturating_duration_since(tokio::time::Instant::now()).min(Duration::from_millis(250))).await;
                 }
@@ -387,6 +427,18 @@ async fn work_loop(s: &AppState) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9_WAVS=a.wav:b.wav cargo test -p r9-cloud-server --lib waveforms::tests::real_wavs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_wavs_measure() {
+        for path in std::env::var("R9_WAVS").expect("R9_WAVS").split(':') {
+            let result = PacketDecoder::new(Box::new(std::fs::File::open(path).unwrap()), "wav").and_then(measure);
+            eprintln!("{path}: {:?}", result.as_ref().map(|w| (w.frames, w.rate, w.channels)).map_err(|e| format!("{e:#}")));
+            result.unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "requires ffmpeg on the test host"]
     fn waveform_matches_ffmpeg_reference_pcm() {
@@ -400,7 +452,7 @@ mod tests {
         }
         samples[26_121] = 0.93;
         samples[46_200] = -0.65;
-        samplevault_library::audio::write_wav(&path, &Audio { samples, channels: 2, sample_rate: 48_000 }).unwrap();
+        r9_cloud_library::audio::write_wav(&path, &Audio { samples, channels: 2, sample_rate: 48_000 }).unwrap();
         let output = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"])
             .arg(&path).args(["-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]).output().unwrap();
         assert!(output.status.success(), "FFmpeg fixture decode failed");

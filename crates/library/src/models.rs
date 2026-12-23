@@ -71,6 +71,12 @@ pub struct SearchQuery {
     pub hide_demo: bool,
     pub instrument: Option<String>,
     pub genre: Option<String>,
+    /// A genre typed into the search box ("house", "dnb"): matches sounds of that
+    /// genre, and sounds whose name, pack or tags carry the typed words, so a
+    /// sound with a missing or wrong genre is still found.
+    pub text_genre: Option<String>,
+    /// The words typed for `text_genre`, as written ("dnb").
+    pub text_genre_phrase: Option<String>,
     pub kind: Option<String>,
     pub key: Option<String>,
     pub bpm_min: Option<f64>,
@@ -85,6 +91,8 @@ pub struct SearchQuery {
     pub bpm_max: Option<f64>,
     pub favorites: bool,
     pub collection_id: Option<String>,
+    /// Only these sounds (a featured collection from the server), at most 200.
+    pub ids: Vec<String>,
     pub category_id: Option<String>,
     pub sort: Option<String>,
     pub limit: Option<u32>,
@@ -268,7 +276,8 @@ impl Default for Settings {
             autoplay: false,
             keyboard_shortcuts: true,
             show_demo_sounds: true,
-            api_url: option_env!("SAMPLEVAULT_API_URL")
+            api_url: option_env!("R9_API_URL")
+                .or(option_env!("SAMPLEVAULT_API_URL"))
                 .unwrap_or("http://127.0.0.1:8787")
                 .into(),
             supabase_url: String::new(),
@@ -277,7 +286,7 @@ impl Default for Settings {
             drive_client_id: String::new(),
             drive_client_secret: String::new(),
             cache_limit_gb: 4,
-            min_free_gb: 10,
+            min_free_gb: 2,
             auto_prepare: true,
             analysis_paused: false,
         }

@@ -1,7 +1,7 @@
 //! Stable, evidence-based facets; manual metadata remains authoritative.
 use crate::{AppState,error::ApiResult};
 use axum::{extract::State,Json};use serde_json::{json,Value};use sqlx::Row;use sha2::{Digest,Sha256};
-fn category_id(kind:&str,label:&str)->String{hex::encode(Sha256::digest(format!("taxonomy-v1:{kind}:{}",samplevault_library::taxonomy::words(label)).as_bytes()))}
+fn category_id(kind:&str,label:&str)->String{hex::encode(Sha256::digest(format!("taxonomy-v1:{kind}:{}",r9_cloud_library::taxonomy::words(label)).as_bytes()))}
 pub async fn status(State(s):State<AppState>,_: crate::rbac::Staff<crate::rbac::perm::Read>)->ApiResult<Json<Value>>{
  let n:i64=sqlx::query_scalar("SELECT COUNT(*) FROM asset_metadata_base WHERE payload NOT LIKE '%\"taxonomyVersion\":1%'").fetch_one(&s.db).await?;Ok(Json(json!({"pending":n,"version":1})))
 }
@@ -12,7 +12,7 @@ pub async fn reconcile(State(s):State<AppState>,crate::rbac::Staff(actor, ..): c
 }
 pub async fn enrich(s:&AppState,id:&str,mut value:Value)->anyhow::Result<()> {
  let source=format!("{}/{}/{}",value["pack"].as_str().unwrap_or(""),value["folderPath"].as_str().unwrap_or(""),value["filename"].as_str().unwrap_or(""));
- let c=samplevault_library::taxonomy::classify(&source);let words=samplevault_library::taxonomy::words(&source);
+ let c=r9_cloud_library::taxonomy::classify(&source);let words=r9_cloud_library::taxonomy::words(&source);
  let mut labels=vec![];
  if let Some(g)=&c.genre.value{labels.push(("Genre",g.clone()));value["genre"]=json!(g);}
  if let Some(i)=&c.instrument.value{labels.push(("Instrument",i.clone()));value["instrument"]=json!(i);}
@@ -40,7 +40,7 @@ pub async fn work(s:&AppState)->anyhow::Result<usize>{
 pub async fn cleanup(s:&AppState)->anyhow::Result<usize>{
  let rows=sqlx::query("SELECT id,parent_id,name FROM categories ORDER BY created_at,id").fetch_all(&s.db).await?;
  let mut names:std::collections::HashMap<(Option<String>,String),String>=std::collections::HashMap::new();let mut aliases=std::collections::HashMap::new();
- for r in &rows{let id:String=r.get("id");let key=(r.get::<Option<String>,_>("parent_id"),samplevault_library::taxonomy::words(&r.get::<String,_>("name")));if let Some(first)=names.get(&key){aliases.insert(id,first.clone());}else{names.insert(key,id);}}
+ for r in &rows{let id:String=r.get("id");let key=(r.get::<Option<String>,_>("parent_id"),r9_cloud_library::taxonomy::words(&r.get::<String,_>("name")));if let Some(first)=names.get(&key){aliases.insert(id,first.clone());}else{names.insert(key,id);}}
  let mut touched=std::collections::HashSet::new();
  let mut referenced=std::collections::HashSet::new();
  for table in ["asset_metadata_base","asset_metadata_effective"]{for row in sqlx::query(&format!("SELECT asset_id,payload FROM {table}")).fetch_all(&s.db).await?{let mut v:Value=serde_json::from_str(&row.get::<String,_>("payload"))?;if let Some(ids)=v["categoryIds"].as_array_mut(){for id in ids.iter_mut(){if let Some(old)=id.as_str(){if let Some(new)=aliases.get(old){*id=json!(new);}}}ids.sort_by_key(|v|v.to_string());ids.dedup();for id in ids.iter().filter_map(Value::as_str){referenced.insert(id.to_owned());}if v.to_string()!=row.get::<String,_>("payload") {let asset:String=row.get("asset_id");touched.insert(asset.clone());sqlx::query(&format!("UPDATE {table} SET payload=$1 WHERE asset_id=$2 AND payload=$3")).bind(v.to_string()).bind(asset).bind(row.get::<String,_>("payload")).execute(&s.db).await?;}}}}

@@ -4,7 +4,7 @@ import { CORE_URL, SESSION_SECRET, WEB_PORT, WEB_URL } from "./e2e/env";
 /**
  * End-to-end against a real Core API (SQLite, test signing key) and the production
  * build of the Admin Web. Run `npm run build` first; the Core binary comes from
- * `cargo build -p samplevault-server` (override with CORE_BINARY).
+ * `cargo build -p r9-cloud-server` (override with CORE_BINARY).
  */
 export default defineConfig({
   testDir: "./e2e",

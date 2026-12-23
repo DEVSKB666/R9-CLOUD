@@ -1,5 +1,5 @@
 //! Print smart facets for a copy of a real library: `facets_report <data_dir>`.
-use samplevault_library::*;
+use r9_cloud_library::*;
 
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("data dir"));
@@ -63,7 +63,7 @@ pub fn pack_genre_report(lib: &Library) {
     let db = lib.connect().unwrap();
     let mut q = db.prepare("SELECT DISTINCT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')), json_extract(payload,'$.pack') FROM samples").unwrap();
     let names: std::collections::HashMap<String, String> = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().flatten().collect();
-    let mut rows: Vec<_> = names.iter().map(|(id, name)| (name.clone(), samplevault_library::library::pack_label(id, name, &profiles, &names))).collect();
+    let mut rows: Vec<_> = names.iter().map(|(id, name)| (name.clone(), r9_cloud_library::library::pack_label(id, name, &profiles, &names))).collect();
     rows.sort();
     for (name, label) in rows {
         println!("pack {name:.60} -> {label}");

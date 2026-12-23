@@ -613,7 +613,7 @@ pub struct Reanalyze {
 /// `POST /v1/admin/library/reanalyze`: requeue preview, waveform and derive work for sounds.
 pub async fn library_reanalyze(State(s): State<AppState>, Staff(actor, ..): Staff<perm::JobsManage>, Json(input): Json<Reanalyze>) -> ApiResult<Json<Value>> {
     reason(&input.reason)?;
-    if input.sample_ids.is_empty() || input.sample_ids.len() > 500 || input.sample_ids.iter().any(|id| !(uuid_ok(id) || samplevault_library::cloud::valid_sha(id))) {
+    if input.sample_ids.is_empty() || input.sample_ids.len() > 500 || input.sample_ids.iter().any(|id| !(uuid_ok(id) || r9_cloud_library::cloud::valid_sha(id))) {
         return Err(ApiError::bad("Choose 1–500 sounds"));
     }
     let mut tx = s.db.begin().await?;
@@ -792,12 +792,15 @@ fn defaults(key: &str) -> Option<Value> {
         "storage" => json!({"quotaBytes": 0}),
         "notifications" => json!({"failedJobs": true, "serviceDown": true, "backupFailures": true, "storageWarningPercent": 85, "discord": false}),
         "flags" => json!({"plugins": false, "backups": true, "analytics": true, "releases": true, "billing": false}),
-        "updates" => json!({"defaultChannel": "stable"}),
+        "updates" => json!({"defaultChannel": "stable", "minimumVersion": ""}),
         "packs.featured" => json!({"ids": []}),
+        // Which jobs the AI may do, and how many AI calls a day at most. The model
+        // is chosen from the router's live list in its own endpoint.
+        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "collections": true, "digest": true, "dailyLimit": 500}),
         _ => return None,
     })
 }
-const SETTING_KEYS: &[&str] = &["general", "branding", "maintenance", "storage", "notifications", "flags", "updates", "packs.featured"];
+const SETTING_KEYS: &[&str] = &["general", "branding", "maintenance", "storage", "notifications", "flags", "updates", "packs.featured", "ai"];
 
 fn validate(key: &str, value: &Value) -> ApiResult<()> {
     let obj = value.as_object().ok_or_else(|| ApiError::bad("Settings must be an object"))?;
@@ -837,6 +840,9 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
             if obj.get("defaultChannel").and_then(Value::as_str).is_some_and(|c| c != "stable" && c != "beta") {
                 return bad("Channel must be stable or beta");
             }
+            if obj.get("minimumVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty() && crate::app_updates::version_of(v).is_none()) {
+                return bad("Minimum version must look like 0.2.0");
+            }
         }
         "flags" => {
             // A flag can only switch on a module whose backend exists in this server.
@@ -844,9 +850,17 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
                 return bad("Billing is controlled by ENABLE_BILLING on the server");
             }
         }
+        "ai" => {
+            if obj.contains_key("model") {
+                return bad("Choose the model in the AI section");
+            }
+            if obj.get("dailyLimit").and_then(Value::as_i64).is_some_and(|n| !(0..=20_000).contains(&n)) {
+                return bad("Daily AI limit must be 0–20000");
+            }
+        }
         "packs.featured" => {
             let ids = obj.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
-            if ids.len() > 24 || ids.iter().any(|v| v.as_str().is_none_or(|id| !uuid_ok(id) && !samplevault_library::cloud::valid_sha(id))) {
+            if ids.len() > 24 || ids.iter().any(|v| v.as_str().is_none_or(|id| !uuid_ok(id) && !r9_cloud_library::cloud::valid_sha(id))) {
                 return bad("Feature up to 24 packs");
             }
         }
@@ -889,7 +903,14 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({
         "maintenance": setting(&s, "maintenance").await,
         "supportEmail": general["supportEmail"],
+        "productName": setting(&s, "branding").await["productName"],
+        "featuredPackIds": setting(&s, "packs.featured").await["ids"],
+        "aiSearch": crate::ai_jobs::search_available(&s).await,
+        // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
+        "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,
+        "updates": crate::app_updates::status(&s).await,
+        "flags": setting(&s, "flags").await,
     }))))
 }
 
@@ -925,6 +946,7 @@ pub async fn settings(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiRes
     for key in SETTING_KEYS {
         groups.insert((*key).into(), setting(&s, key).await);
     }
+    let discord = discord_webhook(&s).await.map(|(_, source)| source);
     let c = &s.config;
     Ok(Json(json!({
         "settings": groups,
@@ -934,6 +956,7 @@ pub async fn settings(State(s): State<AppState>, _: Staff<perm::Read>) -> ApiRes
             "realtime": {"transport": "sse", "replayDays": admin_events::RETENTION_MS / DAY_MS, "heartbeatSeconds": 15},
             "billing": {"enabled": c.billing_enabled, "mode": "test"},
             "storage": {"originals": c.storage_ready(), "previews": c.previews_ready()},
+            "discord": {"configured": discord.is_some(), "source": discord},
         },
     })))
 }
@@ -975,14 +998,82 @@ pub async fn set_setting(
 
 // ------------------------------------------------------------ notifications
 
-/// Discord webhook URL (`ADMIN_DISCORD_WEBHOOK_URL`), only an official webhook endpoint.
-fn discord_url() -> Option<String> {
+/// Only an official Discord webhook endpoint is ever called.
+fn valid_discord_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else { return false };
+    url.scheme() == "https"
+        && matches!(url.host_str(), Some("discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com"))
+        && url.path().starts_with("/api/webhooks/")
+        && url.path().split('/').filter(|p| !p.is_empty()).count() >= 4
+}
+
+fn discord_path(s: &AppState) -> std::path::PathBuf {
+    s.config.cloud_data_dir.join("discord-webhook.sealed")
+}
+
+/// Where the webhook comes from: saved (sealed) from Admin Web, else the server env.
+pub(crate) async fn discord_webhook(s: &AppState) -> Option<(String, &'static str)> {
+    if let Ok(sealed) = tokio::fs::read_to_string(discord_path(s)).await {
+        if let Ok(value) = crate::connections::unseal(&s.config, &sealed) {
+            if valid_discord_url(&value) {
+                return Some((value, "admin"));
+            }
+        }
+    }
     let value = std::env::var("ADMIN_DISCORD_WEBHOOK_URL").ok()?;
-    let url = url::Url::parse(&value).ok()?;
-    let ok = url.scheme() == "https"
-        && matches!(url.host_str(), Some("discord.com" | "discordapp.com"))
-        && url.path().starts_with("/api/webhooks/");
-    ok.then_some(value)
+    valid_discord_url(&value).then_some((value, "env"))
+}
+
+pub(crate) async fn send_discord(s: &AppState, url: String, content: String) -> Result<(), ApiError> {
+    let response = s
+        .http
+        .post(url)
+        .timeout(Duration::from_secs(8))
+        .json(&json!({"content": content.chars().take(1900).collect::<String>(), "allowed_mentions": {"parse": []}}))
+        .send()
+        .await
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "DISCORD_UNREACHABLE", "Could not reach Discord".into()))?;
+    if !response.status().is_success() {
+        return Err(ApiError(StatusCode::BAD_GATEWAY, "DISCORD_REJECTED", format!("Discord refused the message ({})", response.status().as_u16())));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscordInput {
+    /// Empty removes the saved webhook (the env one, if any, applies again).
+    url: String,
+}
+
+/// `PUT /v1/admin/notifications/discord`: save or remove the webhook. It is
+/// checked with a real message, sealed on the server and never sent back.
+pub async fn set_discord(State(s): State<AppState>, Staff(actor, ..): Staff<perm::SettingsWrite>, Json(input): Json<DiscordInput>) -> ApiResult<Json<Value>> {
+    let value = input.url.trim();
+    let path = discord_path(&s);
+    if value.is_empty() {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::from(e).into()),
+        }
+    } else {
+        if !valid_discord_url(value) {
+            return Err(ApiError::bad("Paste a Discord webhook URL (https://discord.com/api/webhooks/...)"));
+        }
+        send_discord(&s, value.to_owned(), "R9 CLOUD Admin: Discord notifications are connected.".into()).await?;
+        crate::cover_search::write_sealed(&s, &path, value).await?;
+    }
+    let source = discord_webhook(&s).await.map(|(_, source)| source);
+    crate::admin::audit_now(&s, &actor.sub, "notifications.discord", "discord", json!({"configured": !value.is_empty()}), "Discord webhook changed").await?;
+    Ok(Json(json!({"configured": source.is_some(), "source": source})))
+}
+
+/// `POST /v1/admin/notifications/discord/test`: send one test message.
+pub async fn test_discord(State(s): State<AppState>, _: Staff<perm::SettingsWrite>) -> ApiResult<Json<Value>> {
+    let (url, _) = discord_webhook(&s).await.ok_or_else(|| ApiError::conflict("No Discord webhook is set"))?;
+    send_discord(&s, url, "R9 CLOUD Admin: test notification.".into()).await?;
+    Ok(Json(json!({"sent": true})))
 }
 
 /// Raise a notification once per `dedupe_key` per 30 minutes. Returns whether it was new.
@@ -1002,11 +1093,11 @@ pub async fn raise(s: &AppState, kind: &str, severity: &str, title: &str, body: 
     admin_events::emit(&mut tx, "notification.created", "notification", &id, perm, json!({"kind": kind, "severity": severity, "title": title})).await?;
     tx.commit().await?;
     if setting(s, "notifications").await["discord"].as_bool() == Some(true) {
-        if let Some(url) = discord_url() {
-            let http = s.http.clone();
-            let content: String = format!("**{}** [{}]\n{}", title, severity, body).chars().take(1900).collect();
+        if let Some((url, _)) = discord_webhook(s).await {
+            let state = s.clone();
+            let content = format!("**{}** [{}]\n{}", title, severity, body);
             tokio::spawn(async move {
-                let _ = http.post(url).timeout(Duration::from_secs(5)).json(&json!({"content": content, "allowed_mentions": {"parse": []}})).send().await;
+                let _ = send_discord(&state, url, content).await;
             });
         }
     }
@@ -1155,7 +1246,7 @@ pub async fn restore_request(State(s): State<AppState>, Staff(actor, ..): Staff<
 // ------------------------------------------------------------ releases (GitHub)
 
 fn releases_repo() -> String {
-    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD-releases".into())
+    std::env::var("RELEASES_REPO").ok().filter(|r| r.split('/').count() == 2 && r.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).unwrap_or_else(|| "DEVSKB666/R9-CLOUD".into())
 }
 
 fn github() -> reqwest::Client {
@@ -1179,7 +1270,11 @@ fn asset_platform(name: &str) -> (&'static str, &'static str) {
     (os, arch)
 }
 
-async fn fetch_releases(force: bool) -> ApiResult<Value> {
+fn is_app_release(tag: &str) -> bool {
+    tag.strip_prefix('v').and_then(|rest| rest.chars().next()).is_some_and(|c| c.is_ascii_digit())
+}
+
+pub(crate) async fn fetch_releases(force: bool) -> ApiResult<Value> {
     if !force {
         if let Some((at, value)) = RELEASE_CACHE.lock().unwrap().as_ref() {
             if at.elapsed() < Duration::from_secs(300) {
@@ -1188,7 +1283,7 @@ async fn fetch_releases(force: bool) -> ApiResult<Value> {
         }
     }
     let repo = releases_repo();
-    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=30")).header("accept", "application/vnd.github+json");
+    let mut request = github().get(format!("https://api.github.com/repos/{repo}/releases?per_page=100")).header("accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("RELEASES_ADMIN_TOKEN") {
         request = request.bearer_auth(token);
     }
@@ -1197,7 +1292,9 @@ async fn fetch_releases(force: bool) -> ApiResult<Value> {
         return Err(ApiError(StatusCode::BAD_GATEWAY, "UPSTREAM", format!("GitHub returned {}", response.status())));
     }
     let raw: Vec<Value> = response.json().await.map_err(|_| ApiError::config("GitHub releases"))?;
-    let releases: Vec<Value> = raw.iter().map(|r| {
+    // The releases repo also holds AI model downloads (stems-v1, chords-v1):
+    // only app versions (v0.2.0, v0.1.1-beta.3) belong in the version list.
+    let releases: Vec<Value> = raw.iter().filter(|r| is_app_release(r["tag_name"].as_str().unwrap_or_default())).map(|r| {
         let assets: Vec<Value> = r["assets"].as_array().into_iter().flatten().map(|a| {
             let name = a["name"].as_str().unwrap_or_default();
             let (os, arch) = asset_platform(name);
@@ -1230,7 +1327,11 @@ pub struct ReleaseQuery {
 /// `GET /v1/admin/releases`: releases and the live update manifest, from GitHub (cached 5 min).
 pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q): Query<ReleaseQuery>) -> ApiResult<Json<Value>> {
     let mut releases = fetch_releases(q.refresh == Some(true)).await?;
-    releases["defaultChannel"] = setting(&s, "updates").await["defaultChannel"].clone();
+    let updates = setting(&s, "updates").await;
+    releases["defaultChannel"] = updates["defaultChannel"].clone();
+    releases["minimumVersion"] = updates["minimumVersion"].clone();
+    releases["delivery"] = crate::app_updates::delivery(&releases);
+    releases["installs"] = crate::app_updates::installs(&s).await?;
     Ok(Json(releases))
 }
 
@@ -1239,6 +1340,9 @@ pub async fn releases(State(s): State<AppState>, _: Staff<perm::Read>, Query(q):
 pub struct ReleaseChange {
     action: String,
     reason: String,
+    /// The release notes, for `action: "notes"`.
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 /// `POST /v1/admin/releases/{id}`: publish a draft, or move a release between
@@ -1251,6 +1355,13 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
         "unpublish" => json!({"draft": true}),
         "beta" => json!({"prerelease": true}),
         "stable" => json!({"prerelease": false, "make_latest": "true"}),
+        "notes" => {
+            let notes = input.notes.as_deref().unwrap_or_default().trim();
+            if notes.chars().count() > 20_000 {
+                return Err(ApiError::bad("Release notes are too long"));
+            }
+            json!({"body": notes})
+        }
         _ => return Err(ApiError::bad("Unknown release action")),
     };
     let response = github()
@@ -1266,6 +1377,7 @@ pub async fn release_action(State(s): State<AppState>, Staff(actor, ..): Staff<p
     }
     crate::admin::audit_now(&s, &actor.sub, &format!("release.{}", input.action), &id.to_string(), patch, &input.reason).await?;
     *RELEASE_CACHE.lock().unwrap() = None;
+    crate::app_updates::forget();
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1456,6 +1568,14 @@ pub async fn rule_backups(s: &AppState, since: &mut i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_app_versions_are_listed_as_releases() {
+        assert!(is_app_release("v0.2.0"));
+        assert!(is_app_release("v0.1.1-beta.7"));
+        assert!(!is_app_release("stems-v1"));
+        assert!(!is_app_release("chords-v1"));
+        assert!(!is_app_release("v"));
+    }
     #[test]
     fn platforms_and_release_assets_are_classified() {
         assert_eq!(platform_of("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit"), "macos");

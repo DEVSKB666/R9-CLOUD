@@ -5,7 +5,7 @@
 | Component | Where | Role |
 |---|---|---|
 | Desktop app (Tauri 2 + React) | macOS / Windows | Browse, instant preview from memory, drag to DAW |
-| API (`samplevault-server`) | VPS, behind Cloudflare Tunnel → `samplevault-api.r9clubradio.com` | Auth (VPS Google sign-in), catalog, admin |
+| API (`r9-cloud-server`) | VPS, behind Cloudflare Tunnel → `samplevault-api.r9clubradio.com` | Auth (VPS Google sign-in), catalog, admin |
 | Media (`--media`) | VPS → `cloud.r9clubradio.com` | Playback grants, original streaming fallback |
 | Derive worker (`--derive-worker`) | VPS (own container, CPU/RAM-limited) | One-time lossless preview + waveform v4 per sound |
 | Import worker (`--import-worker`) | VPS | Watches Google Drive, publishes new packs |

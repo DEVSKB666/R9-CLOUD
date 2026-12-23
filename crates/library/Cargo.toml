@@ -1,5 +1,5 @@
 [package]
-name = "samplevault-library"
+name = "r9-cloud-library"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

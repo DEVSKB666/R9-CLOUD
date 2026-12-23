@@ -1,11 +1,11 @@
 //! Preview latency benchmark: the app's old path vs the progressive path, on real CDN
-//! objects. Usage: `cargo run --release -p samplevault-library --example preview_bench -- urls.txt`
+//! objects. Usage: `cargo run --release -p r9-cloud-library --example preview_bench -- urls.txt`
 //!
 //! OLD = fresh HTTP/1.1 connection, download the whole file, write it, decode it all
 //!       (what `preview_cache::download` + `decode` did before).
 //! NEW = warm pooled HTTP/2 connection, stream chunks into the progressive decoder,
 //!       time until the first 0.25 s of audio is ready to play.
-use samplevault_library::{audio, progressive};
+use r9_cloud_library::{audio, progressive};
 use std::time::{Duration, Instant};
 
 fn client(http1: bool) -> reqwest::Client {

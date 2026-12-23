@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsLink } from "@/features/settings/parts";
 import { useQuery } from "@tanstack/react-query";
 import { MoreHorizontal, Plus, RefreshCw, Search } from "lucide-react";
 import { Suspense, useState } from "react";
@@ -18,6 +19,7 @@ import { useAction } from "@/lib/mutate";
 import { can } from "@/lib/perms";
 import { keys } from "@/lib/realtime/handlers";
 import { useMe } from "@/providers/app-providers";
+import type { SettingsResponse } from "@/features/types";
 import { CoverEditor } from "@/features/covers/cover-editor";
 import { coverThumbnail } from "@/features/covers/cover-library";
 import { GenresTab, splitGenres } from "@/features/genres/genres-tab";
@@ -173,6 +175,12 @@ function PacksTab() {
   const q = useQuery({ queryKey: [...keys.packs, "management"], queryFn: () => api<{ packs: Pack[] }>("v1/admin/pack-management") });
   const act = useAction((v: { id: string; action: string }) => api(`v1/admin/pack-management/${v.id}`, { method: "POST", body: { action: v.action } }), { success: "อัปเดตแพ็กแล้ว", invalidate: [keys.packs, keys.library] });
   const write = can(me, "catalog.write");
+  const settings = useQuery({ queryKey: keys.settings, queryFn: () => api<SettingsResponse>("v1/admin/settings") });
+  const featured = settings.data?.settings["packs.featured"].ids ?? [];
+  const feature = useAction(
+    (ids: string[]) => api("v1/admin/settings/packs.featured", { method: "PUT", body: { value: { ids }, reason: "Featured packs changed in Admin Web" } }),
+    { success: "อัปเดตแพ็กแนะนำแล้ว", invalidate: [keys.settings, keys.packs] },
+  );
   const rows = (q.data?.packs ?? []).filter((p) => (!state || p.state === state) && (!text || p.title.toLowerCase().includes(text) || p.genre.toLowerCase().includes(text)));
   const counts = (s: string) => q.data?.packs.filter((p) => p.state === s).length;
 
@@ -184,6 +192,7 @@ function PacksTab() {
         <span className="flex min-w-0 items-center gap-3">
           <Cover id={row.original.coverAssetId} title={row.original.title} size={32} />
           <span className="truncate">{row.original.title}</span>
+          {featured.includes(row.original.id) ? <Badge tone="primary">แนะนำ</Badge> : null}
         </span>
       ),
     },
@@ -216,6 +225,13 @@ function PacksTab() {
                 ) : p.sounds + p.presets > 0 ? (
                   <MenuItem onSelect={() => run("publish", "เผยแพร่แพ็ก", "ผู้ใช้จะเห็นแพ็กนี้ในแอปทันที")}>เผยแพร่</MenuItem>
                 ) : <MenuItem disabled>เพิ่มเสียงหรือ preset ก่อนเผยแพร่</MenuItem>}
+                {featured.includes(p.id) ? (
+                  <MenuItem onSelect={() => feature.mutate(featured.filter((id) => id !== p.id))}>เลิกแนะนำในแอป</MenuItem>
+                ) : p.state === "published" ? (
+                  <MenuItem disabled={featured.length >= 24} onSelect={() => feature.mutate([...featured, p.id])}>
+                    {featured.length >= 24 ? "แนะนำได้สูงสุด 24 แพ็ก" : "แนะนำในแอป (ขึ้นก่อน)"}
+                  </MenuItem>
+                ) : null}
                 {can(me, "sources.manage") ? <MenuItem onSelect={() => run("rescan", "สแกนแพ็กใหม่", "อ่านไฟล์ของแพ็กนี้จาก Drive อีกครั้ง")}>สแกนใหม่</MenuItem> : null}
                 <MenuSeparator />
                 <MenuItem destructive onSelect={() => run("delete", "ลบแพ็ก", "ลบแพ็กและเสียงทั้งหมดออกจากฐานข้อมูล ไฟล์ใน Google Drive ไม่ถูกแตะ ถ้าต้องการกลับมาต้องสแกน Drive ใหม่", true)}>
@@ -280,11 +296,9 @@ const COVER_STATE: Record<string, string> = { missing: "ไม่มีปก", 
 
 function CoversTab() {
   const me = useMe();
-  const [key, setKey] = useState("");
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const q = useQuery({ queryKey: [...keys.packs, "covers"], queryFn: () => api<CoverStatus>("v1/admin/cover-search") });
   const job = useAction((body: { action: string; packId?: string }) => api("v1/admin/cover-search/jobs", { method: "POST", body }), { success: "ส่งงานแล้ว", invalidate: [keys.packs] });
-  const saveKey = useAction((apiKey: string) => api("v1/admin/cover-search", { method: "POST", body: { apiKey } }), { success: "บันทึก API key แล้ว", invalidate: [keys.packs] });
   const d = q.data;
   const pending = d?.packs.filter((p) => ["missing", "local", "failed", "review"].includes(p.state)) ?? [];
   const write = can(me, "catalog.write");
@@ -319,21 +333,10 @@ function CoversTab() {
             </li>
           ))}
         </ul>
-        {can(me, "settings.write") ? (
-          <form
-            className="flex flex-wrap items-end gap-2 border-t border-border p-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveKey.mutate(key.trim(), { onSuccess: () => setKey("") });
-            }}
-          >
-            <Field label={d.configured ? "เปลี่ยน Serper API key" : "Serper API key"} htmlFor="serper" hint="เก็บเข้ารหัสบนเซิร์ฟเวอร์ แสดงกลับไม่ได้">
-              <Input id="serper" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} className="w-80" />
-            </Field>
-            <Button type="submit" disabled={key.trim().length < 16} loading={saveKey.isPending}>
-              บันทึก key
-            </Button>
-          </form>
+        {!d.configured ? (
+          <p className="border-t border-border p-4 text-[13px] text-muted">
+            ค้นหาปกจากเว็บต้องใช้ Serper API key <SettingsLink section="connections">ตั้งค่าใน Settings → การเชื่อมต่อ</SettingsLink>
+          </p>
         ) : null}
       </Panel>
       <Panel>

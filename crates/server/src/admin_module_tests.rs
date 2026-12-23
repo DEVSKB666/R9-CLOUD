@@ -301,7 +301,7 @@ async fn overview_and_storage_report_real_counts() {
 fn committed_postgres_schema_matches_the_generator() {
     let committed = include_str!("../../../deploy/admin-postgres.sql");
     let generated = crate::admin_postgres_sql();
-    assert_eq!(committed, generated, "Regenerate with: cargo run -p samplevault-server -- --admin-postgres-sql > deploy/admin-postgres.sql");
+    assert_eq!(committed, generated, "Regenerate with: cargo run -p r9-cloud-server -- --admin-postgres-sql > deploy/admin-postgres.sql");
     // Additive only: nothing that drops or rewrites existing data. (DROP TRIGGER IF EXISTS
     // only replaces the audit triggers this schema itself owns.)
     let upper = generated.to_uppercase();
@@ -399,6 +399,24 @@ async fn draft_pack_can_be_created_edited_and_deleted_without_becoming_public() 
     assert!(!remaining["packs"].as_array().unwrap().iter().any(|pack| pack["id"] == id));
 }
 
+#[test]
+fn one_upload_lands_in_one_pack_while_it_arrives() {
+    use std::collections::HashMap;
+    let title = "MusiCore - LOST Vol.2 Progressive House Sample Pack";
+    let named = crate::pack_registry::identity(title).0;
+    let own = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"drive:folder-lost-2"));
+    let arriving = |existing: &HashMap<String, String>| crate::pack_registry::arriving_pack(title, "drive:folder-lost-2", false, existing);
+    // Before organization runs, the first sounds use the folder's own pack.
+    assert_eq!(arriving(&HashMap::new()), own);
+    assert_eq!(arriving(&HashMap::from([(own.clone(), title.to_owned())])), own);
+    // Once organization made the named pack, every later batch joins it, though
+    // the folder's own pack still exists: this is what split the upload in two.
+    let both = HashMap::from([(own.clone(), title.to_owned()), (named.clone(), title.to_owned())]);
+    assert_eq!(arriving(&both), named);
+    // Archives keep their own identity.
+    assert_eq!(crate::pack_registry::arriving_pack(title, "drive:folder-lost-2", true, &HashMap::new()), own);
+}
+
 #[tokio::test]
 async fn desktop_status_publishes_only_opted_in_announcements_and_maintenance_can_be_reversed() {
     let (_dir, s) = setup().await;
@@ -423,4 +441,376 @@ async fn desktop_status_publishes_only_opted_in_announcements_and_maintenance_ca
     assert_eq!((status, preview["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("MAINTENANCE")));
     assert_eq!(call(&s, "PUT", setting, OWNER, json!({"value":{"enabled":false},"reason":"Test reopening the cloud"})).await.0, StatusCode::OK);
     assert!(crate::admin_modules::require_cloud_available(&s).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_pack_never_appears_twice_after_a_merge_or_reimport() {
+    let (_dir, s) = setup().await;
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES
+        ('full','Sonic Collective - Dream Pop','published',1),
+        ('twin','Sonic Collective - Dream Pop ','published',2),
+        ('alias','Old Name Of Full','published',3),
+        ('fresh','Brand New Empty Pack','published',4)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('s1','full','Pad','pad.wav',10,'published','aa',0)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO canonical_pack_aliases(alias_id,target_id) VALUES('alias','full')")
+        .execute(&s.db).await.unwrap();
+    let ids = |body: Value| -> Vec<String> {
+        let mut ids: Vec<String> = body["packs"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_owned())
+            .filter(|id| ["full", "twin", "alias", "fresh"].contains(&id.as_str())).collect();
+        ids.sort();
+        ids
+    };
+    let (status, catalog) = call(&s, "GET", "/v1/admin/pack-management", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(ids(catalog), ["fresh", "full"]);
+    let (status, genres) = call(&s, "GET", "/v1/admin/pack-genres", DAVE, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{genres}");
+    assert_eq!(ids(genres), ["fresh", "full"]);
+}
+
+/// A stand-in for 9router: OpenAI-style /models and /chat/completions behind a bearer key.
+async fn mock_ai_router() -> String {
+    use axum::{http::HeaderMap, routing::{get, post}};
+    const KEY: &str = "Bearer test-router-key-123";
+    let router = axum::Router::new()
+        .route("/v1/models", get(|headers: HeaderMap| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(KEY) {
+                return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+            }
+            (StatusCode::OK, axum::Json(json!({"data": [{"id": "gpt-small"}, {"id": "cc/claude-sonnet"}]})))
+        }))
+        .route("/v1/chat/completions", post(|headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(KEY) {
+                return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+            }
+            let asked = body["messages"].to_string();
+            let content = if asked.contains("weekly collection of sounds") {
+                "{\"title\":\"House กลองแน่น\",\"description\":\"ชุดกลองแนว House สำหรับเริ่มเพลง\",\"items\":[0,1,2,3,4,5,6,7,8],\"confidence\":0.85}"
+            } else if asked.contains("into natural, friendly Thai") {
+                "{\"th\":\"ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น\"}"
+            } else if asked.contains("store descriptions") {
+                "{\"description\":\"Bouncy disco house loops with funky synths and chopped vocals.\",\"tags\":[\"disco\",\"funky\"],\"confidence\":0.9}"
+            } else if asked.contains("which artist") {
+                "{\"artist\":\"Lenno\",\"confidence\":0.95,\"tagline\":\"Sunny disco house\",\"style\":\"Bright filtered loops.\"}"
+            } else if asked.contains("sort music samples") {
+                "{\"items\":[{\"i\":0,\"type\":\"kick\",\"confidence\":0.9}]}"
+            } else if asked.contains("sample-library filters") {
+                "{\"genres\":[\"house\"],\"types\":[\"kick\"],\"bpmMin\":120,\"bpmMax\":126,\"key\":\"A minor\",\"text\":\"punchy\",\"apiKey\":\"leak\"}"
+            } else if asked.contains("Lenno") {
+                "```json\n{\"genres\":[\"House\",\"Not A Genre\"],\"confidence\":0.85,\"reason\":\"Lenno releases house music\"}\n```"
+            } else if asked.contains("Reply with the single word") {
+                "ok"
+            } else {
+                "{\"genres\":[],\"confidence\":0,\"reason\":\"unknown\"}"
+            };
+            (StatusCode::OK, axum::Json(json!({"choices": [{"message": {"role": "assistant", "content": content}}]})))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+#[tokio::test]
+async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
+    let url = mock_ai_router().await;
+    std::env::set_var("AI_ROUTER_URL", &url);
+    let (_dir, s) = setup().await;
+    const PACK: &str = "lenno";
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES('lenno','Splice Sounds Lenno Sample Pack Vol 1','published',1),('mystery','Unknown Things','published',2)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('ln1','lenno','LENNO 118 synth loop funky','a.wav',10,'published','ln1',0)")
+        .execute(&s.db).await.unwrap();
+
+    // Only settings.write may set the key; a wrong key is refused and not kept.
+    let good = json!({"apiKey": "test-router-key-123"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/key", DAVE, good.clone()).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = call(&s, "PUT", "/v1/admin/ai/key", OWNER, json!({"apiKey": "wrong-key-000000"})).await;
+    assert_eq!((status, body["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("AI_ROUTER_REJECTED")), "{body}");
+    assert_eq!(call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await.1["configured"], false);
+
+    let (status, body) = call(&s, "PUT", "/v1/admin/ai/key", OWNER, good).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sealed = std::fs::read_to_string(s.config.cloud_data_dir.join("ai-router-key.sealed")).unwrap();
+    assert!(!sealed.contains("test-router-key-123"), "the key is sealed on disk");
+    let (_, info) = call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await;
+    assert_eq!((info["configured"].as_bool(), info["model"].as_str()), (Some(true), Some("")));
+    assert!(!info.to_string().contains("test-router-key"), "the key is never returned");
+
+    // The model is chosen from the router's list; until then the AI does not run.
+    let (_, listed) = call(&s, "GET", "/v1/admin/ai/models", OWNER, Value::Null).await;
+    assert_eq!(listed["models"], json!(["cc/claude-sonnet", "gpt-small"]));
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/model", OWNER, json!({"model": "made-up"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "PUT", "/v1/admin/ai/model", OWNER, json!({"model": "cc/claude-sonnet"})).await.0, StatusCode::OK);
+    let (status, tested) = call(&s, "POST", "/v1/admin/ai/test", OWNER, Value::Null).await;
+    assert_eq!((status, tested["ok"].as_bool()), (StatusCode::OK, Some(true)), "{tested}");
+
+    // Settings → AI: a switched-off task or a used-up daily limit stops the AI,
+    // and saving the switches keeps the chosen model.
+    let off = json!({"value": {"genre": false}, "reason": "Pause AI genre lookups"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    let (_, paused) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(paused["state"], "none", "{paused}");
+    let no_model = json!({"value": {"model": "gpt-small"}, "reason": "Sneaking a model change"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, no_model).await.0, StatusCode::BAD_REQUEST);
+    let capped = json!({"value": {"genre": true, "dailyLimit": 0}, "reason": "No AI calls today please"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, capped).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await.1["state"], "none");
+    let back = json!({"value": {"dailyLimit": 500}, "reason": "Back to normal AI use"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, back).await.0, StatusCode::OK);
+    let (_, info) = call(&s, "GET", "/v1/admin/ai", DAVE, Value::Null).await;
+    assert_eq!((info["model"].as_str(), info["dailyLimit"].as_i64()), (Some("cc/claude-sonnet"), Some(500)), "{info}");
+
+    // A title without genre words: the AI names it, only from the vocabulary.
+    let (status, found) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((found["source"].as_str(), &found["genres"]), (Some("ai"), &json!(["House"])));
+    assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("House"));
+    let (_, none) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": "mystery"})).await;
+    assert_eq!((none["state"].as_str(), none["reason"].as_str()), (Some("none"), Some("not-found")), "an unsure AI leaves it to the owner");
+
+    let (_, list) = call(&s, "GET", "/v1/admin/pack-genres", DAVE, Value::Null).await;
+    assert_eq!(list["aiLookup"], true);
+    let lenno = list["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap();
+    assert_eq!((lenno["source"].as_str(), lenno["reason"].as_str()), (Some("ai"), Some("Lenno releases house music")));
+
+    // The owner's choice always wins over a later AI lookup.
+    assert_eq!(call(&s, "PUT", "/v1/admin/packs/lenno/genre", CAROL, json!({"genres": ["Deep House"]})).await.0, StatusCode::OK);
+    let (_, kept) = call(&s, "POST", "/v1/admin/pack-genres/lookup", CAROL, json!({"packId": PACK})).await;
+    assert_eq!(kept["state"], "admin");
+    assert_eq!(crate::pack_genre::pack_genre(&s, PACK).await.unwrap().as_deref(), Some("Deep House"));
+    assert_eq!(audit_actions(&s, "ai.router").await, ["ai.router.key", "ai.router.model"]);
+
+    // The other AI jobs: a description with tags, a draft artist page, a sound type.
+    let (key, model) = crate::ai_router::task_ready(&s, "descriptions").await.unwrap().unwrap();
+    assert!(crate::ai_jobs::describe_next(&s, &key, &model).await.unwrap());
+    let description: String = sqlx::query_scalar("SELECT description FROM packs WHERE id='lenno'").fetch_one(&s.db).await.unwrap();
+    assert!(description.starts_with("Bouncy disco house"), "{description}");
+    assert!(crate::ai_jobs::artists_next(&s, &key, &model).await.unwrap());
+    let artist = sqlx::query("SELECT name,kind,published,pack_ids,hero_image FROM artists WHERE slug='lenno'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(
+        (artist.get::<String, _>("name"), artist.get::<String, _>("kind"), artist.get::<i64, _>("published"), artist.get::<String, _>("hero_image")),
+        ("Lenno".into(), "inspired".into(), 0, String::new()),
+        "a draft without artist imagery"
+    );
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == PACK).unwrap().clone();
+    assert_eq!((&listed["tags"], &listed["artist"]["name"]), (&json!(["disco", "funky"]), &json!("Lenno")));
+    assert_eq!(listed["ai"], json!({"description": true, "artist": true, "descriptionTh": false}));
+
+    // The description gets a Thai translation beside it, once, until the text changes.
+    assert!(crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap());
+    assert!(!crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap(), "translated once");
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == "lenno").unwrap().clone();
+    assert_eq!(listed["descriptionTh"], "ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น");
+    assert_eq!(listed["ai"]["descriptionTh"], true);
+    sqlx::query("UPDATE packs SET description='Edited by the team.' WHERE id='lenno'").execute(&s.db).await.unwrap();
+    let (_, packs) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    let listed = packs["packs"].as_array().unwrap().iter().find(|p| p["id"] == "lenno").unwrap().clone();
+    assert!(listed["descriptionTh"].is_null(), "an old translation never shows beside a new text");
+    assert!(crate::ai_jobs::translate_next(&s, &key, &model).await.unwrap(), "the new text is translated again");
+
+    let other = json!({"name": "LN Thump 01", "instrument": "Other", "genre": "House", "tags": []}).to_string();
+    sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES('ln1','sample','drive:r:ln1','lenno',5)").execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO asset_metadata_base(asset_id,payload) VALUES('ln1',$1)").bind(&other).execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO asset_metadata_effective(asset_id,payload) VALUES('ln1',$1)").bind(&other).execute(&s.db).await.unwrap();
+    assert!(crate::ai_jobs::sounds_next(&s, &key, &model).await.unwrap());
+    let instrument: String = sqlx::query_scalar("SELECT instrument FROM samples WHERE id='ln1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(instrument, "Drums");
+    assert!(!crate::ai_jobs::sounds_next(&s, &key, &model).await.unwrap(), "each sound is asked once");
+
+    // Settings → AI lists what it did; undo takes a result back.
+    let (_, activity) = call(&s, "GET", "/v1/admin/ai/activity", DAVE, Value::Null).await;
+    let fields: Vec<&str> = activity["items"].as_array().unwrap().iter().filter_map(|i| i["field"].as_str()).collect();
+    for field in ["aiDescribe", "aiThai", "aiArtist", "aiSound"] {
+        assert!(fields.contains(&field), "{activity}");
+    }
+    let undo = json!({"logicalKey": "drive:r:ln1", "field": "aiSound"});
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", DAVE, undo.clone()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo.clone()).await.0, StatusCode::OK);
+    let instrument: String = sqlx::query_scalar("SELECT instrument FROM samples WHERE id='ln1'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(instrument, "Other");
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo).await.0, StatusCode::NOT_FOUND);
+    let undo_artist = json!({"logicalKey": "pack:lenno", "field": "aiArtist"});
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/activity/undo", CAROL, undo_artist).await.0, StatusCode::OK);
+    assert!(sqlx::query("SELECT 1 FROM artists WHERE slug='lenno'").fetch_optional(&s.db).await.unwrap().is_none(), "an unused draft goes away");
+
+    // Search in the app: filters checked, nothing else passes.
+    let (status, found) = call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "punchy house kick 120-126 bpm Am"})).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((&found["filters"]["genres"], &found["filters"]["types"], &found["filters"]["key"]), (&json!(["House"]), &json!(["kick"]), &json!("A minor")));
+    assert!(!found.to_string().contains("leak") && !found.to_string().contains("test-router-key"));
+    let (_, again) = call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "Punchy  house kick 120-126 bpm Am"})).await;
+    assert_eq!(again["cached"], true);
+    let off = json!({"value": {"search": false}, "reason": "Pause AI search in the app"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "dark techno"})).await.0, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Weekly collection: the AI drafts, the team publishes, the app sees only published ones.
+    for i in 0..12 {
+        sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES($1,'lenno',$2,'k.wav',10,'published',$1,$3)")
+            .bind(format!("hk{i}")).bind(format!("House kick {i}")).bind(100 + i).execute(&s.db).await.unwrap();
+    }
+    assert_eq!(call(&s, "POST", "/v1/admin/collections/generate", DAVE, Value::Null).await.0, StatusCode::FORBIDDEN);
+    let (status, made) = call(&s, "POST", "/v1/admin/collections/generate", CAROL, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await.1["collections"], json!([]), "a draft is not shown");
+    let (_, listed) = call(&s, "GET", "/v1/admin/collections", DAVE, Value::Null).await;
+    let draft = &listed["collections"][0];
+    assert_eq!((draft["title"].as_str(), draft["status"].as_str(), draft["samples"].as_array().map(Vec::len)), (Some("House กลองแน่น"), Some("draft"), Some(9)), "{listed}");
+    let rename = json!({"title": "House Drums ประจำสัปดาห์", "description": ""});
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/update"), CAROL, rename).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/publish"), CAROL, json!({})).await.0, StatusCode::OK);
+    let (_, shown) = call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await;
+    assert_eq!((shown["collections"][0]["title"].as_str(), shown["collections"][0]["sampleIds"].as_array().map(Vec::len)), (Some("House Drums ประจำสัปดาห์"), Some(9)), "{shown}");
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/explode"), CAROL, json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&s, "POST", &format!("/v1/admin/collections/{id}/archive"), CAROL, json!({})).await.0, StatusCode::OK);
+    assert_eq!(call(&s, "GET", "/v1/collections/featured", CUSTOMER, Value::Null).await.1["collections"], json!([]));
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action LIKE 'collection.%'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(audited, 3);
+
+    // The daily summary needs Discord; it is collected from live counts.
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/digest", OWNER, Value::Null).await.0, StatusCode::CONFLICT);
+    let digest = crate::ai_studio::collect_digest(&s).await.unwrap();
+    assert!(digest.ai.iter().any(|(field, n)| field == "aiThai" && *n >= 1), "{digest:?}");
+    assert_eq!(digest.drafts, 0);
+}
+
+#[tokio::test]
+async fn featured_packs_lead_the_public_list_and_branding_reaches_admin() {
+    let (_dir, s) = setup().await;
+    sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES('00000000-0000-4000-8000-0000000000a1','Older','published',1),('00000000-0000-4000-8000-0000000000a2','Newer','published',2)")
+        .execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES('o1','00000000-0000-4000-8000-0000000000a1','A','a.wav',1,'published','o1',0),('n1','00000000-0000-4000-8000-0000000000a2','B','b.wav',1,'published','n1',0)")
+        .execute(&s.db).await.unwrap();
+    let order = |body: &Value| -> Vec<(String, bool)> {
+        body["packs"].as_array().unwrap().iter()
+            .filter(|p| ["00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"].contains(&p["id"].as_str().unwrap()))
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["featured"].as_bool().unwrap())).collect()
+    };
+    let (_, before) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    assert_eq!(order(&before), [("00000000-0000-4000-8000-0000000000a2".into(), false), ("00000000-0000-4000-8000-0000000000a1".into(), false)]);
+    let featured = json!({"value":{"ids":["00000000-0000-4000-8000-0000000000a1"]},"reason":"Launch pick"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/packs.featured", CAROL, featured).await.0, StatusCode::OK);
+    let (_, after) = call(&s, "GET", "/v1/packs", CUSTOMER, Value::Null).await;
+    assert_eq!(order(&after), [("00000000-0000-4000-8000-0000000000a1".into(), true), ("00000000-0000-4000-8000-0000000000a2".into(), false)]);
+
+    let branding = json!({"value":{"productName":"R9 Studio","accent":"#22AA88"},"reason":"Rebranding the console"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/branding", ALICE, branding).await.0, StatusCode::OK);
+    let (_, me) = call(&s, "GET", "/v1/admin/me", DAVE, Value::Null).await;
+    assert_eq!(me["branding"]["accent"], "#22AA88");
+}
+
+#[tokio::test]
+async fn a_discord_webhook_is_only_a_discord_url_and_never_shown_back() {
+    let (_dir, s) = setup().await;
+    let (status, _) = call(&s, "PUT", "/v1/admin/notifications/discord", DAVE, json!({"url":"https://discord.com/api/webhooks/1/abc"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&s, "PUT", "/v1/admin/notifications/discord", ALICE, json!({"url":"https://evil.example/api/webhooks/1/abc"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&s, "POST", "/v1/admin/notifications/discord/test", ALICE, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, settings) = call(&s, "GET", "/v1/admin/settings", DAVE, Value::Null).await;
+    assert_eq!(settings["server"]["discord"]["configured"], false);
+    assert!(!settings.to_string().contains("webhooks/"));
+}
+
+/// Projects are full source files: no token is 401 and an unapproved account is
+/// 403 on every route, the archive included.
+#[tokio::test]
+async fn desktop_project_routes_require_an_approved_account() {
+    let (_dir, s) = setup().await;
+    let id = "29dfc851-80b8-4b5a-8d8b-000000000001";
+    sqlx::query("INSERT INTO projects(id,owner_user_id,title,slug,category,source_object_key,source_sha256,byte_size,status,created_at,updated_at) VALUES($1,$2,'Song','song','','','',1,'ready',0,0)")
+        .bind(id).bind(OWNER).execute(&s.db).await.unwrap();
+    let paths = [
+        "/v1/projects".to_string(),
+        format!("/v1/projects/{id}"),
+        format!("/v1/projects/{id}/assets"),
+        format!("/v1/projects/{id}/plugins"),
+        format!("/v1/projects/{id}/archive"),
+    ];
+    for path in &paths {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = router(s.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "anonymous {path}");
+    }
+    for path in &paths[..4] {
+        assert_eq!(call(&s, "GET", path, CUSTOMER, Value::Null).await.0, StatusCode::OK, "approved {path}");
+    }
+    sqlx::query("UPDATE users SET status='pending' WHERE id=$1").bind(CUSTOMER).execute(&s.db).await.unwrap();
+    for path in &paths {
+        assert_eq!(call(&s, "GET", path, CUSTOMER, Value::Null).await.0, StatusCode::FORBIDDEN, "pending {path}");
+    }
+}
+
+/// A better parser or decoder re-runs what the old one stored, exactly once.
+#[tokio::test]
+async fn improved_analysers_requeue_older_results_once() {
+    let (_dir, s) = setup().await;
+    for (id, status, key) in [("ready", "ready", "drive:a"), ("failed", "failed", "drive:b"), ("uploading", "uploading", ""), ("running", "processing", "drive:c")] {
+        sqlx::query("INSERT INTO projects(id,owner_user_id,title,slug,category,source_object_key,source_sha256,byte_size,status,created_at,updated_at) VALUES($1,$2,$1,$1,'',$3,'',1,$4,0,0)")
+            .bind(id).bind(OWNER).bind(key).bind(status).execute(&s.db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO source_jobs(id,kind,payload,state,attempts,error) VALUES \
+        ('project-extract:ready','project-extract','{}','complete',0,''),\
+        ('waveform-v3:a:1','waveform-v3','a','failed',8,'Waveform source could not be read'),\
+        ('preview:a','preview','{\"id\":\"a\"}','failed',8,'Unsupported or damaged audio file'),\
+        ('derive-v1:a:1','derive-v1','a','failed',7,'Preview could not be prepared: Preview derivation failed: Unsupported audio file: malformed stream'),\
+        ('derive-v1:b:1','derive-v1','b','failed',7,'Preview could not be prepared: Preview derivation failed: FLAC preview is not bit-identical to the original'),\
+        ('waveform-v3:c:1','waveform-v3','c','complete',0,'')").execute(&s.db).await.unwrap();
+
+    // Several workers start at once: together they queue each thing one time.
+    let (one, two) = tokio::join!(crate::reanalysis::projects(&s), crate::reanalysis::projects(&s));
+    assert_eq!(one.unwrap_or(0) + two.unwrap_or(0), 2);
+    assert_eq!(crate::reanalysis::audio(&s).await.unwrap(), 3);
+
+    let state = |id: &'static str| {
+        let db = s.db.clone();
+        async move { sqlx::query_scalar::<_, String>("SELECT state FROM source_jobs WHERE id=$1").bind(id).fetch_one(&db).await.unwrap() }
+    };
+    for id in ["project-extract:ready", "project-extract:failed", "waveform-v3:a:1", "preview:a", "derive-v1:a:1"] {
+        assert_eq!(state(id).await, "queued", "{id}");
+    }
+    assert_eq!(state("derive-v1:b:1").await, "failed", "a different fault");
+    assert_eq!(state("waveform-v3:c:1").await, "complete");
+    let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM projects ORDER BY id").fetch_all(&s.db).await.unwrap();
+    assert_eq!(statuses, ["processing", "processing", "processing", "uploading"]);
+    let payload: String = sqlx::query_scalar("SELECT payload FROM source_jobs WHERE id='project-extract:failed'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["projectId"], "failed");
+
+    // The same version again changes nothing, even for new failures.
+    sqlx::query("UPDATE source_jobs SET state='failed',error='Waveform source could not be read' WHERE id='waveform-v3:a:1'").execute(&s.db).await.unwrap();
+    sqlx::query("UPDATE projects SET status='ready'").execute(&s.db).await.unwrap();
+    assert_eq!(crate::reanalysis::projects(&s).await.unwrap(), 0);
+    assert_eq!(crate::reanalysis::audio(&s).await.unwrap(), 0);
+    assert_eq!(state("waveform-v3:a:1").await, "failed");
+}
+
+/// Production only has the preview bucket: Project Library media must use it,
+/// and the main bucket must win where it exists.
+#[tokio::test]
+async fn project_media_falls_back_to_the_preview_bucket() {
+    let (_dir, s) = setup().await;
+    let mut config = (*s.config).clone();
+    for v in [&mut config.r2_account_id, &mut config.r2_bucket, &mut config.r2_access_key, &mut config.r2_secret_key] {
+        v.clear();
+    }
+    config.preview_r2_account_id.clear();
+    assert!(!crate::storage::project_storage_ready(&config));
+    assert!(crate::storage::presign_project(&config, "GET", "projects/a/b.wav", 60).is_err());
+    (config.preview_r2_account_id, config.preview_r2_bucket) = ("pacct".into(), "previews".into());
+    (config.preview_r2_access_key, config.preview_r2_secret_key) = ("k".into(), "s".into());
+    config.preview_public_url = "https://preview.example".into();
+    assert!(crate::storage::project_storage_ready(&config));
+    let url = crate::storage::presign_project(&config, "PUT", "projects/a/b.wav", 60).unwrap();
+    assert!(url.starts_with("https://pacct.r2.cloudflarestorage.com/previews/projects/a/b.wav?"), "{url}");
+    (config.r2_account_id, config.r2_bucket) = ("main".into(), "originals".into());
+    (config.r2_access_key, config.r2_secret_key) = ("k".into(), "s".into());
+    let url = crate::storage::presign_project(&config, "GET", "projects/a/b.wav", 60).unwrap();
+    assert!(url.starts_with("https://main.r2.cloudflarestorage.com/originals/"), "{url}");
 }

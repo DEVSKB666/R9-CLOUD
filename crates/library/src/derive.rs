@@ -318,8 +318,11 @@ fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
 /// whose metadata chunks are malformed (e.g. an INFO entry whose length runs past
 /// its LIST), which the strict decoder rejects but players and DAWs accept. The
 /// audio bytes are copied unchanged; a `data` length past the end of the file is
-/// cut to what is actually there. `None` when it is not a WAVE file with both chunks.
-fn wav_core(bytes: &[u8]) -> Option<Vec<u8>> {
+/// cut to what is actually there, and a PCM `fmt ` of a non-standard size is cut to
+/// its basic 16 bytes. Ogg Vorbis stored in a WAV (FL Studio's export) comes back as
+/// the plain Ogg stream. Returned with its file extension; `None` when it is not a
+/// WAVE file with both chunks.
+fn wav_core(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return None;
     }
@@ -337,7 +340,14 @@ fn wav_core(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         offset = body.saturating_add(len).saturating_add(len & 1);
     }
-    let (fmt, data) = (fmt?, data?);
+    let (mut fmt, data) = (fmt?, data?);
+    let code = u16::from_le_bytes([fmt[0], fmt[1]]);
+    if crate::stream_decode::is_ogg_wave(code) {
+        return data.starts_with(b"OggS").then(|| (data.to_vec(), "ogg"));
+    }
+    if matches!(code, 1 | 3) && !matches!(fmt.len(), 16 | 18 | 40) {
+        fmt = &fmt[..16];
+    }
     let mut out = Vec::with_capacity(28 + fmt.len() + data.len());
     let riff_len = 4 + 8 + fmt.len() + (fmt.len() & 1) + 8 + data.len() + (data.len() & 1);
     out.extend_from_slice(b"RIFF");
@@ -354,21 +364,22 @@ fn wav_core(bytes: &[u8]) -> Option<Vec<u8>> {
     if data.len() & 1 == 1 {
         out.push(0);
     }
-    Some(out)
+    Some((out, "wav"))
 }
 
 /// Derive a lossless preview, waveform and loudness from an original.
 pub fn derive(original: Vec<u8>, extension: &str) -> Result<Derived> {
-    let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    let mut extension = extension.trim_start_matches('.').to_ascii_lowercase();
     let mut original: Arc<[u8]> = original.into();
     let mut decoded = match decode(original.clone(), &extension) {
         Ok(decoded) => decoded,
         Err(error) => {
             // Retry a WAVE file on its audio alone; keep the first error if that fails too.
-            let Some(core) = wav_core(&original) else { return Err(error) };
+            let Some((core, kind)) = wav_core(&original) else { return Err(error) };
             let core: Arc<[u8]> = core.into();
-            let decoded = decode(core.clone(), "wav").map_err(|_| error)?;
+            let decoded = decode(core.clone(), kind).map_err(|_| error)?;
             original = core;
+            extension = kind.to_owned();
             decoded
         }
     };
@@ -551,10 +562,68 @@ mod tests {
     fn wav_core_keeps_only_format_and_audio() {
         let (file, _) = wav(1, 8_000, 16, 101);
         let noisy = with_chunk(&with_chunk(&file, b"JUNK\x04\0\0\0abcd", true), b"ID3 \x02\0\0\0zz", false);
-        let core = wav_core(&noisy).unwrap();
+        let (core, _) = wav_core(&noisy).unwrap();
         assert_eq!(&core[..file.len()], &file[..], "same header and audio as a plain file");
         assert!(wav_core(b"RIFF\0\0\0\0WAVE").is_none());
         assert!(wav_core(b"fLaC").is_none());
+    }
+
+    /// The same file with its 16-byte `fmt ` padded to 20 bytes, as some sample
+    /// packs ship them.
+    fn padded_fmt(file: &[u8]) -> Vec<u8> {
+        let mut out = file[..36].to_vec();
+        out[16..20].copy_from_slice(&20u32.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&file[36..]);
+        let riff = out.len() as u32 - 8;
+        out[4..8].copy_from_slice(&riff.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn a_padded_format_chunk_decodes_everywhere() {
+        let (file, samples) = wav(2, 44_100, 24, 30_000);
+        let odd = padded_fmt(&file);
+        let derived = derive(odd.clone(), "wav").unwrap();
+        assert_eq!(derived.codec, PreviewCodec::Flac);
+        assert_eq!(derived.content_hash, hash_ints(&samples), "bit-identical audio");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (plain_path, odd_path) = (dir.path().join("plain.wav"), dir.path().join("odd.wav"));
+        std::fs::write(&plain_path, &file).unwrap();
+        std::fs::write(&odd_path, &odd).unwrap();
+        let (plain, decoded) = (crate::audio::decode(&plain_path).unwrap(), crate::audio::decode(&odd_path).unwrap());
+        assert_eq!((decoded.sample_rate, decoded.channels), (44_100, 2));
+        assert_eq!(decoded.samples, plain.samples);
+
+        let packets = crate::stream_decode::PacketDecoder::new(Box::new(std::fs::File::open(&odd_path).unwrap()), "wav").unwrap();
+        assert_eq!(packets.pcm_frames, Some(30_000));
+    }
+
+    #[test]
+    fn ogg_inside_a_wav_is_unwrapped() {
+        let mut file = b"RIFF\0\0\0\0WAVEfmt \x1a\0\0\0".to_vec();
+        file.extend_from_slice(&0x674f_u16.to_le_bytes());
+        file.extend_from_slice(&[0; 24]);
+        file.extend_from_slice(b"data\x08\0\0\0OggS1234");
+        assert_eq!(wav_core(&file).unwrap(), (b"OggS1234".to_vec(), "ogg"));
+        let at = file.len() - 8;
+        file[at..at + 4].copy_from_slice(b"nope");
+        assert!(wav_core(&file).is_none(), "the tag alone is not trusted");
+    }
+
+    /// R9_WAVS=a.wav:b.wav cargo test -p r9-cloud-library --lib derive::tests::real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_files_decode_everywhere() {
+        for path in std::env::var("R9_WAVS").expect("R9_WAVS").split(':') {
+            let derived = derive(std::fs::read(path).unwrap(), "wav").unwrap();
+            let audio = crate::audio::decode(std::path::Path::new(path)).unwrap();
+            let packets = crate::stream_decode::PacketDecoder::new(Box::new(std::fs::File::open(path).unwrap()), "wav").unwrap();
+            eprintln!("{path}: {:?} .{} {} Hz, derive {} frames, decode {} frames, stream {:.3}s, peak {:.2}",
+                derived.codec, derived.extension, audio.sample_rate, derived.frames, audio.frames(), packets.duration, derived.peak);
+            assert!(derived.frames > 0 && derived.peak > 0.01 && audio.frames() > 0);
+        }
     }
 
     #[test]

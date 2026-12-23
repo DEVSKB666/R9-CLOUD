@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "SELECT p.id,p.title,p.description,p.genre,p.status,m.value AS manual_cover,
             (SELECT MAX(cover_asset_id) FROM samples WHERE pack_id=p.id) AS cover,
             COALESCE(l.state,p.status) AS state,
@@ -19,8 +19,10 @@ pub async fn packs(State(s): State<AppState>, _: crate::rbac::Staff<crate::rbac:
             (SELECT COUNT(*) FROM presets a WHERE a.pack_id=p.id) AS presets
          FROM packs p LEFT JOIN pack_lifecycle l ON l.pack_id=p.id
          LEFT JOIN metadata_overrides m ON m.logical_key=('pack:'||p.id) AND m.field='coverAssetId'
+         WHERE NOT {leftover}
          ORDER BY p.title",
-    ).fetch_all(&s.db).await?;
+        leftover = crate::pack_registry::LEFTOVER_PACK,
+    )).fetch_all(&s.db).await?;
     let mut result = vec![];
     for r in rows {
         let id: String = r.get("id");
@@ -59,7 +61,7 @@ pub async fn action(
         .await?;
     let row = row.ok_or_else(ApiError::not_found)?;
     if input.action == "delete" {
-        // Remove the pack from SampleVault entirely. Google Drive files are never touched;
+        // Remove the pack from R9 CLOUD entirely. Google Drive files are never touched;
         // exclusion markers stay behind so the next Drive scan does not re-import the pack.
         let before = json!({"status":row.get::<String,_>("status"),"title":row.get::<String,_>("title")});
         let mut tx = s.db.begin().await?;
@@ -107,7 +109,7 @@ pub async fn action(
             &id,
             before,
             json!({"purged":true}),
-            "Owner removed the pack from SampleVault; Drive files untouched",
+            "Owner removed the pack from R9 CLOUD; Drive files untouched",
         )
         .await?;
         tx.commit().await?;
@@ -290,12 +292,12 @@ pub async fn browse(
             error = j.get("error");
         }
         if zip {
-            let file: samplevault_library::cloud::DriveFile =
+            let file: r9_cloud_library::cloud::DriveFile =
                 serde_json::from_value(f.clone()).map_err(anyhow::Error::from)?;
             let key = format!(
                 "zip:{}:{}",
                 id,
-                samplevault_library::cloud::content_version(&file)
+                r9_cloud_library::cloud::content_version(&file)
             );
             if let Some(j) = sqlx::query("SELECT state,error FROM source_jobs WHERE id=$1")
                 .bind(key)

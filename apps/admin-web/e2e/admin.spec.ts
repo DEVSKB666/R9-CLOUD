@@ -23,7 +23,7 @@ async function signIn(context: BrowserContext, user: { id: string; email: string
 }
 
 const EMOJI = /\p{Extended_Pictographic}/u;
-const ROUTES = ["/", "/library", "/packs", "/files", "/sources", "/plugins", "/jobs", "/monitoring", "/storage", "/backups", "/releases", "/analytics", "/audit", "/users", "/security", "/notifications", "/settings"];
+const ROUTES = ["/", "/library", "/packs", "/files", "/sources", "/plugins", "/jobs", "/server", "/monitoring", "/storage", "/backups", "/releases", "/analytics", "/audit", "/users", "/security", "/notifications", "/settings"];
 
 function collectErrors(page: Page) {
   const errors: string[] = [];
@@ -115,6 +115,9 @@ test("a viewer reads but cannot write, and sees no write controls", async ({ pag
   await page.goto("/settings");
   await expect(page.getByText("บทบาทของคุณดูได้อย่างเดียว")).toBeVisible();
   await expect(page.getByRole("button", { name: "บันทึก" })).toHaveCount(0);
+  await page.goto("/server");
+  await expect(page.getByText("ดูได้อย่างเดียว เฉพาะ Owner สั่งเปิด ปิด หรือรีสตาร์ตได้")).toBeVisible();
+  await expect(page.getByRole("button", { name: /รีสตาร์ต|^ปิด / })).toHaveCount(0);
   await page.goto("/users");
   await expect(page.getByText("ไม่มีสิทธิ์")).toBeVisible();
   // The Core itself refuses, whatever the UI shows.
@@ -145,7 +148,7 @@ test("an audited change reaches another open tab in realtime", async ({ browser 
   await expect(audit.locator("main h1")).toHaveText("Audit Logs");
 
   const settings = await context.newPage();
-  await settings.goto("/settings");
+  await settings.goto("/settings?section=app");
   const panel = settings.locator("section, div").filter({ has: settings.getByRole("heading", { name: "ปิดปรับปรุง" }) }).first();
   await settings.getByLabel("ข้อความถึงผู้ใช้").fill("ปิดปรับปรุงทดสอบ e2e");
   await panel.getByRole("button", { name: "บันทึก" }).first().click();

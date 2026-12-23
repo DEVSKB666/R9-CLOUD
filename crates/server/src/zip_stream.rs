@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use axum::body::{Body, Bytes};
-use samplevault_library::cloud::content_version;
+use r9_cloud_library::cloud::content_version;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -114,7 +114,7 @@ pub(crate) fn acquire(s: &AppState, id: &str, source: &StreamLocation, download:
             let sha256 = tokio::task::spawn_blocking(move || -> Result<String> {
                 let mut writer = writer;
                 if let Some(manifest) = manifest {
-                    let start = samplevault_library::archive::data_start(
+                    let start = r9_cloud_library::archive::data_start(
                         &mut remote,
                         &manifest,
                         file.size.parse()?,

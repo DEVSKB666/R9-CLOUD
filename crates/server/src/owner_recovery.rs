@@ -1,7 +1,7 @@
 //! Rebuild the server-side projection from an isolated copy of the Drive index.
 use crate::{catalog_ingest::Item, AppState};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     archive::{safe_member_path, ArchiveEntry},
     cloud::{content_version, DriveFile},
     Sample,
@@ -104,8 +104,8 @@ pub async fn rebuild(s: &AppState) -> Result<Value> {
         let mut sample: Sample =
             serde_json::from_str(&payload).context("Unreadable sample snapshot")?;
         ensure!(sample.id == id, "Sample ID disagrees with snapshot");
-        if !samplevault_library::cloud::valid_sha(&id)
-            || samplevault_library::audio::validate_audio_extension(std::path::Path::new(
+        if !r9_cloud_library::cloud::valid_sha(&id)
+            || r9_cloud_library::audio::validate_audio_extension(std::path::Path::new(
                 &sample.filename,
             ))
             .is_err()

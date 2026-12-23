@@ -1,4 +1,4 @@
-# Overlay for the isolated SampleVault project, alongside compose.yaml and full-stream.compose.yaml.
+# Overlay for the isolated R9 CLOUD project, alongside compose.yaml and full-stream.compose.yaml.
 services:
   postgres:
     image: ${SAMPLEVAULT_POSTGRES_IMAGE:?Use an official PostgreSQL image pinned by digest}

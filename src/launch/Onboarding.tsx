@@ -4,6 +4,7 @@ import { call, bytes, isUiPreview } from "../lib/api";
 import { applyPreferences, t } from "../lib/i18n";
 import { useEffects, type EffectsChoice } from "../motion/EffectsProvider";
 import type { Settings, Stats } from "../lib/types";
+import { LanguagePicker } from "../components/LanguagePicker";
 
 const ONBOARDED_KEY = "r9.onboarded.v1";
 
@@ -49,8 +50,10 @@ export function Onboarding({
     try {
       if (settings) {
         const next = { ...settings, cacheLimitGb: cacheGb, theme, language };
-        await call("save_settings", { settings: next });
         applyPreferences(next);
+        // Never keep the user on this screen: the choice is applied already,
+        // and saving finishes in the background if it is slow.
+        await Promise.race([call("save_settings", { settings: next }), new Promise((r) => setTimeout(r, 3000))]);
       }
       setChoice(effects);
     } catch {
@@ -68,7 +71,7 @@ export function Onboarding({
       body: "Previews stream instantly. When you drag a sound into your DAW, the original is saved here.",
       content: (
         <div className="onboard-field">
-          <code title={vault}>{vault || "~/Music/SampleVault"}</code>
+          <code title={vault}>{vault || "~/Music/R9 CLOUD"}</code>
           <button
             type="button"
             className="button secondary"
@@ -116,11 +119,7 @@ export function Onboarding({
               </button>
             ))}
           </div>
-          <div role="group" aria-label={t("Language")}>
-            {([["th", "ไทย"], ["en", "English"]] as const).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={language === id} onClick={() => setLanguage(id)}>{label}</button>
-            ))}
-          </div>
+          <LanguagePicker value={language} onChange={setLanguage} />
           <div role="group" aria-label={t("Visual effects")}>
             {([["auto", "Automatic"], ["full", "Full"], ["reduced", "Calm"], ["off", "Off"]] as const).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={effects === id} onClick={() => setEffects(id)}>{t(label)}</button>

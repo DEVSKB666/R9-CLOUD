@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandIcon, serviceBrand } from "@/components/brand-icon";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { Meter } from "@/components/charts";
@@ -54,7 +55,10 @@ export default function StoragePage() {
                   {d.providers.map((p) => (
                     <tr key={p.id} className="border-t border-border">
                       <td className="px-4 py-2.5">
-                        <p>{p.name}</p>
+                        <p className="flex items-center gap-2">
+                          {serviceBrand(p.name) || serviceBrand(p.id) ? <BrandIcon brand={(serviceBrand(p.name) ?? serviceBrand(p.id))!} /> : null}
+                          {p.name}
+                        </p>
                         {p.bucket ? <p className="text-[12px] text-subtle">bucket {p.bucket}</p> : null}
                       </td>
                       <td className="px-3 py-2.5 text-muted">{p.role}</td>

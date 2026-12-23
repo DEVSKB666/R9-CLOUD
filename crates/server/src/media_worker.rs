@@ -14,6 +14,7 @@ pub async fn retry(State(s):State<AppState>,crate::rbac::Staff(actor, ..): crate
 }
 pub async fn run(s:AppState)->anyhow::Result<()> {
  crate::catalog_audio::start(s.clone());
+ crate::project_extract::start(s.clone());
  let background=s.clone();tokio::spawn(async move {
   while background.sources.publication_pending(){tokio::time::sleep(std::time::Duration::from_secs(5)).await;}
   crate::covers::start(background.clone());crate::cover_search::start(background.clone());crate::taxonomy_admin::start(background);

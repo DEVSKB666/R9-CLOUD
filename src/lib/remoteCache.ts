@@ -12,14 +12,19 @@ type Entry = { at: number; data: unknown };
 const PREFIX = "r9.cache.v1:";
 const MAX_PERSIST_BYTES = 256 * 1024;
 const memory = new Map<string, Entry>();
+/** Answers kept in memory; older ones are read back from storage or the server. */
+const MEMORY_ENTRIES = 80;
+function remember(k: string, entry: Entry) {
+  memory.delete(k);
+  memory.set(k, entry);
+  while (memory.size > MEMORY_ENTRIES) memory.delete(memory.keys().next().value!);
+}
 /** Requests in flight; shared only while young, so one hung request (the HTTP
  *  client allows minutes) never blocks later refreshes of the same path. */
 const inflight = new Map<string, { at: number; promise: Promise<unknown> }>();
 const SHARE_MS = 8000;
 const listeners = new Map<string, Set<(data: unknown) => void>>();
-let scope = "anon";
-
-const key = (path: string) => `${scope}|${path}`;
+const SCOPE = "r9.cache.scope";
 
 function storage(): Storage | null {
   try {
@@ -29,11 +34,31 @@ function storage(): Storage | null {
   }
 }
 
+/**
+ * The account the cache belongs to. The last one is remembered, so the app
+ * shows that account's data at once on launch (and offline), before the
+ * account check with the server finishes.
+ */
+let scope = (() => {
+  try {
+    return storage()?.getItem(SCOPE) || "anon";
+  } catch {
+    return "anon";
+  }
+})();
+
+const key = (path: string) => `${scope}|${path}`;
+
 /** Cached data belongs to one account: switching or signing out drops it. */
 export function setCacheScope(next: string) {
   if (next === scope) return;
   scope = next;
   memory.clear();
+  try {
+    storage()?.setItem(SCOPE, next);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export function clearRemoteCache() {
@@ -57,7 +82,7 @@ export function readCached<T>(path: string): { data: T; at: number } | null {
     const raw = s.getItem(PREFIX + key(path));
     if (!raw) return null;
     const entry = JSON.parse(raw) as Entry;
-    memory.set(key(path), entry);
+    remember(key(path), entry);
     return entry as { data: T; at: number };
   } catch {
     return null;
@@ -66,7 +91,7 @@ export function readCached<T>(path: string): { data: T; at: number } | null {
 
 function write(path: string, data: unknown) {
   const entry = { at: Date.now(), data };
-  memory.set(key(path), entry);
+  remember(key(path), entry);
   const s = storage();
   if (s) {
     try {

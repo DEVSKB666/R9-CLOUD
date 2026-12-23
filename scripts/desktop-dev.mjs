@@ -19,19 +19,19 @@ try {
 // The SSH tunnel forwards 8787 to the owner-pilot API. Pilot sessions are signed
 // with the pilot key, so playback and covers must also go to the pilot media
 // (18788). Without the flag the app signs in, then gets 401 from production media.
-if (process.env.SAMPLEVAULT_OWNER_PILOT === undefined) {
+if (process.env.R9_OWNER_PILOT === undefined) {
   try {
     const auth = await fetch("http://127.0.0.1:8787/v1/auth/config", { signal: AbortSignal.timeout(4000) }).then(r => r.json());
     if (auth.provider === "vps-google") {
-      process.env.SAMPLEVAULT_OWNER_PILOT = "1";
-      console.log("Owner-pilot API detected on 8787: using SAMPLEVAULT_OWNER_PILOT=1 (pilot media on 18788).");
+      process.env.R9_OWNER_PILOT = "1";
+      console.log("Owner-pilot API detected on 8787: using R9_OWNER_PILOT=1 (pilot media on 18788).");
     }
   } catch {
     console.warn("Could not read /v1/auth/config on 8787. Start the SSH tunnel before npm run desktop.");
   }
 }
 try {
- const api=process.env.SAMPLEVAULT_OWNER_PILOT==="1" ? "http://127.0.0.1:18787" : "http://127.0.0.1:8787";
+ const api=process.env.R9_OWNER_PILOT==="1" ? "http://127.0.0.1:18787" : "http://127.0.0.1:8787";
  const health=await fetch(api+"/health",{signal:AbortSignal.timeout(1500)}).then(r=>r.json());
  if(!health.capabilities?.includes("archive-inspector")) console.warn("Backend is out of date: restart npm run server to enable ZIP inspection.");
 } catch { console.warn("Backend connection is not ready. Check the configured API connection or SSH tunnel."); }
@@ -44,11 +44,11 @@ const env = {
   ...process.env,
   CARGO_INCREMENTAL: "0",
   CARGO_BUILD_JOBS: "2",
-  SAMPLEVAULT_DEV_SESSION_URL: devSession.url,
-  SAMPLEVAULT_DEV_SESSION_SECRET: devSession.secret,
+  R9_DEV_SESSION_URL: devSession.url,
+  R9_DEV_SESSION_SECRET: devSession.secret,
 };
 delete env.TAURI_CONFIG;
-console.log(reuse ? "Using the running SampleVault Vite server." : "Starting SampleVault development servers.");
+console.log(reuse ? "Using the running R9 CLOUD Vite server." : "Starting R9 CLOUD development servers.");
 const child = spawn(path.join(root, "node_modules/.bin/tauri"),
   ["dev", "--config", JSON.stringify(override), ...process.argv.slice(2)],
   { cwd: root, env, stdio: "inherit" });

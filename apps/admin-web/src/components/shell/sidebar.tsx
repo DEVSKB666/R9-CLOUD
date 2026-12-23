@@ -54,7 +54,8 @@ export function NavList({ collapsed, onNavigate }: { collapsed?: boolean; onNavi
 }
 
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const siteName = useMe()?.siteName?.trim() || "R9-CLOUD";
+  const me = useMe();
+  const siteName = me?.branding?.productName?.trim() || me?.siteName?.trim() || "R9-CLOUD";
   return (
     <aside className={cn("sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-border bg-bg lg:flex", collapsed ? "w-16" : "w-60")}>
       <div className={cn("flex h-14 items-center gap-2.5 border-b border-border px-4", collapsed && "justify-center px-0")}>

@@ -4,6 +4,59 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
+/// Extract the members whose normalized path satisfies `want`, to `destination`,
+/// with the same zip-slip / symlink / per-entry size / compression-ratio
+/// protections as [`extract_audio`], plus a total-bytes and entry-count cap.
+/// Used for non-audio project members (the `.flp`, a cover image).
+pub fn extract_members<F: Fn(&str) -> bool>(zip_path: &Path, destination: &Path, max_total: u64, max_count: usize, want: F) -> Result<Vec<PathBuf>> {
+    fs::create_dir_all(destination)?;
+    let root = destination.canonicalize()?;
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?)?;
+    ensure!(archive.len() <= 10_000, "ZIP contains more than 10,000 entries");
+    let mut total = 0u64;
+    let mut indices = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let Some(name) = entry.enclosed_name() else { continue };
+        ensure!(entry.unix_mode().is_none_or(|mode| mode & 0o170000 != 0o120000), "ZIP symlinks are not allowed");
+        if entry.is_dir() || !want(&name.to_string_lossy().replace('\\', "/")) {
+            continue;
+        }
+        ensure!(entry.size() <= 256 * 1024 * 1024, "ZIP member exceeds 256 MB");
+        ensure!(entry.compressed_size() > 0 && entry.size() / entry.compressed_size().max(1) <= 200, "ZIP compression ratio exceeds the safety limit");
+        total = total.checked_add(entry.size()).ok_or_else(|| anyhow::anyhow!("ZIP size overflow"))?;
+        ensure!(total <= max_total, "ZIP members exceed the extraction storage limit");
+        indices.push(i);
+        if indices.len() >= max_count {
+            break;
+        }
+    }
+    let mut paths = Vec::new();
+    for i in indices {
+        let mut entry = archive.by_index(i)?;
+        let path = root.join(entry.enclosed_name().unwrap());
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        ensure!(parent.canonicalize()?.starts_with(&root), "ZIP destination escaped its folder");
+        let mut out = fs::OpenOptions::new().create_new(true).write(true).open(&path)?;
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 65536];
+        loop {
+            let n = entry.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            copied += n as u64;
+            ensure!(copied <= entry.size(), "ZIP entry exceeds its declared size");
+            out.write_all(&buffer[..n])?;
+        }
+        ensure!(copied == entry.size(), "ZIP member is incomplete");
+        out.sync_all()?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 // Archive entries never choose absolute destinations, traverse symlinks or execute code.
 pub fn extract_audio(zip_path: &Path, destination: &Path, max_total: u64) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(destination)?;

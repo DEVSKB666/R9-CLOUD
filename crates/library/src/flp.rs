@@ -52,6 +52,355 @@ pub fn sample_paths(bytes: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Whether a plugin makes sound (a channel generator) or processes it (a
+/// mixer insert effect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginKind {
+    Instrument,
+    Effect,
+}
+
+impl PluginKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PluginKind::Instrument => "instrument",
+            PluginKind::Effect => "effect",
+        }
+    }
+}
+
+/// A plugin a project uses.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FlpPlugin {
+    /// Product name, e.g. "Sylenth1", "FabFilter Pro-Q 3", "Sytrus".
+    pub name: String,
+    /// Maker as the plugin reports it ("Image-Line" for FL's own plugins).
+    pub vendor: String,
+    pub kind: PluginKind,
+    /// FL Studio's own plugin (ships with FL) rather than a third-party VST/AU.
+    pub native: bool,
+    /// How many times the project loads it.
+    pub instances: u32,
+}
+
+/// What a project analysis reads out of a `.flp`.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct FlpInfo {
+    /// Project tempo in BPM, when present and plausible.
+    pub bpm: Option<f64>,
+    /// Musical key estimated from the notes in the project's patterns, e.g.
+    /// "B major". FL does not store a key, so this is computed.
+    pub key: Option<String>,
+    /// FL Studio version that saved the project, e.g. "26.1.3.5336".
+    pub fl_version: String,
+    /// Saved by a licensed FL. Unlicensed saves scramble values, so tempo and
+    /// key are not read from them.
+    pub licensed: bool,
+    /// The whole event stream parsed cleanly to its end.
+    pub reliable: bool,
+    /// Plugins used, instruments first, each once.
+    pub plugins: Vec<FlpPlugin>,
+}
+
+const EVT_CHANNEL_TYPE: u8 = 21; // byte: 0 sampler, 2 native, 3 layer, 4 instrument, 5 automation.
+const EVT_LICENSED: u8 = 28; // byte: 1 when saved by a licensed FL.
+const EVT_CHANNEL_NEW: u8 = 64; // word: starts a channel (its rack index).
+const EVT_SLOT_INDEX: u8 = 98; // word: ends a mixer insert slot.
+const EVT_TEMPO: u8 = 156; // dword: tempo in milli-BPM.
+const EVT_FL_VERSION: u8 = 199; // ASCII text.
+const EVT_DEF_PLUGIN_NAME: u8 = 201; // UTF-16: plugin's internal name ("Fruity Wrapper" for VSTs).
+const EVT_PLUGIN_NAME: u8 = 203; // UTF-16: display name (for a sampler, the sample's name).
+const EVT_PLUGIN_DATA: u8 = 213; // plugin state; for VSTs a list of described fields.
+const EVT_NOTES: u8 = 224; // pattern notes, 24 bytes each.
+const EVT_INSERT_FLAGS: u8 = 236; // starts a mixer insert.
+
+/// Payload size of an event, from its id. FL sizes ids by range (byte, word,
+/// dword, then varint-prefixed), except event 172 that FL 25.2+ writes with a
+/// 3-byte payload; reading it as a dword loses every event after it.
+fn fixed_size(id: u8) -> Option<usize> {
+    match id {
+        172 => Some(3),
+        0..=0x3F => Some(1),
+        0x40..=0x7F => Some(2),
+        0x80..=0xBF => Some(4),
+        _ => None,
+    }
+}
+
+/// Call `f(id, payload)` for every event in order. Returns whether the stream
+/// ended exactly at the end of the file (a clean parse); a truncated or
+/// unreadable event stops the walk without reading out of range.
+fn walk(bytes: &[u8], mut f: impl FnMut(u8, &[u8])) -> bool {
+    // The event data follows the "FLdt" chunk header (4-byte tag + 4-byte length).
+    let mut at = find(bytes, b"FLdt").map(|p| p + 8).unwrap_or(22).min(bytes.len());
+    while at < bytes.len() {
+        let id = bytes[at];
+        at += 1;
+        let size = match fixed_size(id) {
+            Some(size) => size,
+            None => {
+                let mut size = 0usize;
+                let mut shift = 0;
+                loop {
+                    let Some(&byte) = bytes.get(at) else { return false };
+                    at += 1;
+                    size |= ((byte & 0x7f) as usize) << shift;
+                    shift += 7;
+                    if byte & 0x80 == 0 {
+                        break;
+                    }
+                    if shift > 28 {
+                        return false;
+                    }
+                }
+                size
+            }
+        };
+        let Some(data) = at.checked_add(size).and_then(|end| bytes.get(at..end)) else { return false };
+        f(id, data);
+        at += size;
+    }
+    true
+}
+
+fn utf16(data: &[u8]) -> String {
+    let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16_lossy(&units).trim_end_matches('\0').trim().to_string()
+}
+
+#[derive(Default)]
+struct Vst {
+    name: String,
+    vendor: String,
+    path: String,
+}
+
+/// The described fields of a VST's plugin state: a u32 header, then entries of
+/// u32 id, u64 length, data. 54 = name, 55 = file path, 56 = vendor.
+fn vst_fields(data: &[u8]) -> Vst {
+    let mut out = Vst::default();
+    let mut p = 4usize;
+    while p + 12 <= data.len() {
+        let id = u32::from_le_bytes([data[p], data[p + 1], data[p + 2], data[p + 3]]);
+        let len = u64::from_le_bytes(data[p + 4..p + 12].try_into().unwrap_or([0; 8]));
+        p += 12;
+        let Some(len) = usize::try_from(len).ok().filter(|&n| n <= data.len() - p) else { break };
+        let text = String::from_utf8_lossy(&data[p..p + len]).trim_end_matches('\0').trim().to_string();
+        match id {
+            54 => out.name = text,
+            55 => out.path = text,
+            56 => out.vendor = text,
+            _ => {}
+        }
+        p += len;
+    }
+    out
+}
+
+/// One plugin slot met in the stream: a channel generator or a mixer effect.
+struct Slot {
+    internal: String,
+    display: String,
+    vst: Option<Vst>,
+    kind: PluginKind,
+    channel: Option<u16>,
+}
+
+/// FL's own plugins that are not dependencies a producer would install.
+fn pseudo_plugin(internal: &str) -> bool {
+    let lower = internal.to_ascii_lowercase();
+    lower.is_empty()
+        || ["sampler", "audio clip", "layer", "automation clip", "midi out", "control surface"].contains(&lower.as_str())
+}
+
+/// Generators whose notes are drum hits, not pitches.
+fn drum_generator(internal: &str) -> bool {
+    let lower = internal.to_ascii_lowercase();
+    ["fpc", "drumaxx", "slicex", "fruity slicer", "fruity drumsynth live", "drumpad"].contains(&lower.as_str())
+}
+
+/// Drop FL's "#2" instance suffix and Waves' channel-layout suffixes.
+fn tidy_name(name: &str) -> String {
+    let mut name = name.trim();
+    if let Some((base, n)) = name.rsplit_once(" #") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            name = base.trim();
+        }
+    }
+    for suffix in [" Stereo", " Mono", " (s)", " (m)"] {
+        if let Some(base) = name.strip_suffix(suffix) {
+            name = base.trim();
+        }
+    }
+    // Build/arch tokens some makers put in the name ("Spire x64 v1.5.11").
+    loop {
+        let Some((base, last)) = name.rsplit_once(' ') else { break };
+        let token = last.to_ascii_lowercase();
+        let token = token.trim_matches(|c| c == '(' || c == ')');
+        let version = token.strip_prefix('v').is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+        if version || ["x64", "x86", "64-bit", "32-bit", "64bit"].contains(&token) {
+            name = base.trim();
+        } else {
+            break;
+        }
+    }
+    name.to_string()
+}
+
+/// The product name, maker and nativeness of a slot, or `None` for a slot
+/// that is not a plugin dependency (a sampler, an empty slot, …).
+fn identify(slot: &Slot) -> Option<(String, String, bool)> {
+    if slot.internal.eq_ignore_ascii_case("fruity wrapper") {
+        let vst = slot.vst.as_ref();
+        let reported = vst.map(|v| v.name.trim()).unwrap_or("");
+        let vendor = vst.map(|v| v.vendor.clone()).unwrap_or_default();
+        let shell = reported.to_ascii_lowercase().starts_with("waveshell");
+        // An internal id ("uaudio_teletronix_la-2a_tc") reads worse than the
+        // name FL shows for it.
+        let id_like = reported.contains('_') && !reported.chars().any(|c| c.is_ascii_uppercase());
+        let name = if reported.is_empty() || shell || (id_like && !slot.display.is_empty()) {
+            if slot.display.is_empty() {
+                // Last resort: the plugin file's name.
+                vst.and_then(|v| Path::new(&v.path.replace('\\', "/")).file_stem().map(|s| s.to_string_lossy().into_owned()))
+                    .unwrap_or_default()
+            } else {
+                slot.display.clone()
+            }
+        } else {
+            reported.replace('_', " ")
+        };
+        let name = tidy_name(&name);
+        return plugin_name_ok(&name).then_some((name, vendor, false));
+    }
+    if pseudo_plugin(&slot.internal) || !plugin_name_ok(&slot.internal) {
+        return None;
+    }
+    Some((slot.internal.clone(), "Image-Line".to_string(), true))
+}
+
+/// Walk a project's event stream and read its tempo, version, the plugins it
+/// uses and a key estimated from its notes.
+pub fn analyze(bytes: &[u8]) -> Result<FlpInfo> {
+    ensure!(bytes.len() >= 22 && &bytes[..4] == b"FLhd", "Not an FL Studio project");
+    let mut info = FlpInfo { licensed: true, ..Default::default() };
+    let mut mixer = false;
+    let mut channel: Option<u16> = None;
+    let mut channel_type: std::collections::HashMap<u16, u8> = Default::default();
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut open = false; // the last slot can still take its display name / data
+    let mut notes: Vec<(u16, u32, u16)> = Vec::new(); // (channel, length, key)
+
+    let reliable = walk(bytes, |id, data| match id {
+        EVT_LICENSED => info.licensed = data.first() == Some(&1),
+        EVT_FL_VERSION if info.fl_version.is_empty() => {
+            info.fl_version = String::from_utf8_lossy(data).trim_end_matches('\0').trim().to_string();
+        }
+        EVT_TEMPO if info.bpm.is_none() => {
+            let bpm = f64::from(u32::from_le_bytes([data[0], data[1], data[2], data[3]])) / 1000.0;
+            if (10.0..=1000.0).contains(&bpm) {
+                info.bpm = Some((bpm * 1000.0).round() / 1000.0);
+            }
+        }
+        EVT_CHANNEL_NEW if !mixer => {
+            channel = Some(u16::from_le_bytes([data[0], data[1]]));
+            open = false;
+        }
+        EVT_CHANNEL_TYPE if !mixer => {
+            if let Some(ch) = channel {
+                channel_type.insert(ch, data[0]);
+            }
+        }
+        EVT_INSERT_FLAGS => {
+            mixer = true;
+        }
+        EVT_SLOT_INDEX => {
+            mixer = true;
+            open = false;
+        }
+        EVT_DEF_PLUGIN_NAME => {
+            slots.push(Slot {
+                internal: utf16(data),
+                display: String::new(),
+                vst: None,
+                kind: if mixer { PluginKind::Effect } else { PluginKind::Instrument },
+                channel: if mixer { None } else { channel },
+            });
+            open = true;
+        }
+        EVT_PLUGIN_NAME if open => {
+            if let Some(slot) = slots.last_mut().filter(|s| s.display.is_empty()) {
+                slot.display = utf16(data);
+            }
+        }
+        EVT_PLUGIN_DATA if open => {
+            if let Some(slot) = slots.last_mut().filter(|s| s.vst.is_none() && s.internal.eq_ignore_ascii_case("fruity wrapper")) {
+                slot.vst = Some(vst_fields(data));
+            }
+        }
+        EVT_NOTES => {
+            for note in data.chunks_exact(24) {
+                let rack = u16::from_le_bytes([note[6], note[7]]);
+                let length = u32::from_le_bytes([note[8], note[9], note[10], note[11]]);
+                let key = u16::from_le_bytes([note[12], note[13]]);
+                notes.push((rack, length, key));
+            }
+        }
+        _ => {}
+    });
+    info.reliable = reliable;
+
+    if !info.licensed {
+        info.bpm = None;
+    }
+
+    // Plugins: one entry per product, counting its instances.
+    let mut by_key: std::collections::BTreeMap<String, FlpPlugin> = Default::default();
+    for slot in &slots {
+        let Some((name, vendor, native)) = identify(slot) else { continue };
+        let key: String = name.to_ascii_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let entry = by_key.entry(key).or_insert(FlpPlugin { name, vendor: String::new(), kind: slot.kind, native, instances: 0 });
+        entry.instances += 1;
+        if entry.vendor.is_empty() {
+            entry.vendor = vendor; // some instances omit the maker
+        }
+        entry.kind = entry.kind.min(slot.kind); // used as an instrument anywhere → instrument
+    }
+    info.plugins = by_key.into_values().collect();
+    info.plugins.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
+
+    // Key: pitch classes of the notes played by pitched generators (not
+    // samplers, which mostly fire drum hits at one pitch), weighted by length.
+    if info.licensed && info.reliable {
+        let pitched: std::collections::HashSet<u16> = slots
+            .iter()
+            .filter(|s| s.kind == PluginKind::Instrument && !drum_generator(&s.internal))
+            .filter_map(|s| s.channel)
+            .filter(|ch| matches!(channel_type.get(ch), Some(2 | 4)))
+            .collect();
+        let mut chroma = [0f32; 12];
+        let mut count = 0usize;
+        for &(rack, length, key) in &notes {
+            if pitched.contains(&rack) {
+                chroma[usize::from(key % 12)] += length.max(1) as f32;
+                count += 1;
+            }
+        }
+        if count >= 32 {
+            info.key = crate::audio::key_from_chroma(&chroma);
+        }
+    }
+    Ok(info)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn plugin_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+}
+
 fn looks_like_path(text: &str) -> bool {
     let b = text.as_bytes();
     let absolute = text.starts_with('/') || text.starts_with('%') || text.starts_with("\\\\") || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':');
@@ -292,7 +641,7 @@ mod tests {
         assert!((found[0].seconds - 40.0).abs() < 0.01);
     }
 
-    /// R9_FLP=project.flp cargo test -p samplevault-library --lib flp::tests::real -- --ignored --nocapture
+    /// R9_FLP=project.flp cargo test -p r9-cloud-library --lib flp::tests::real -- --ignored --nocapture
     #[test]
     #[ignore]
     fn real_project() {
@@ -300,6 +649,162 @@ mod tests {
         for path in sample_paths(&bytes).unwrap() {
             eprintln!("{path}");
         }
+        let info = analyze(&bytes).unwrap();
+        eprintln!(
+            "FL {} licensed={} reliable={} bpm={:?} key={:?}",
+            info.fl_version, info.licensed, info.reliable, info.bpm, info.key
+        );
+        for p in &info.plugins {
+            eprintln!("  {:<10} {:<34} {:<24} native={} x{}", p.kind.as_str(), p.name, p.vendor, p.native, p.instances);
+        }
+    }
+
+    fn byte(id: u8, v: u8) -> Vec<u8> {
+        vec![id, v]
+    }
+    fn word(id: u8, v: u16) -> Vec<u8> {
+        let mut out = vec![id];
+        out.extend(v.to_le_bytes());
+        out
+    }
+    fn dword(id: u8, v: u32) -> Vec<u8> {
+        let mut out = vec![id];
+        out.extend(v.to_le_bytes());
+        out
+    }
+    fn data_event(id: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![id];
+        let mut size = data.len();
+        loop {
+            let b = (size & 0x7f) as u8;
+            size >>= 7;
+            if size == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        out.extend(data);
+        out
+    }
+    fn vst_blob(name: &str, vendor: &str, path: &str) -> Vec<u8> {
+        let mut out = 10u32.to_le_bytes().to_vec();
+        for (id, text) in [(1u32, "\u{1}"), (54, name), (55, path), (56, vendor)] {
+            out.extend(id.to_le_bytes());
+            out.extend((text.len() as u64).to_le_bytes());
+            out.extend(text.as_bytes());
+        }
+        out
+    }
+    fn notes(channel: u16, keys: &[u16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, &key) in keys.iter().enumerate() {
+            out.extend((i as u32 * 96).to_le_bytes()); // position
+            out.extend(0u16.to_le_bytes()); // flags
+            out.extend(channel.to_le_bytes()); // rack channel
+            out.extend(96u32.to_le_bytes()); // length
+            out.extend(key.to_le_bytes()); // key
+            out.extend([0u8; 10]);
+        }
+        data_event(224, &out)
+    }
+
+    /// A project shaped like FL 26 writes them: event 172 (3-byte payload) early
+    /// on, a VST instrument, a sampler named after its sample, a native synth with
+    /// notes, then mixer effects including a Waves shell.
+    fn modern_project(licensed: u8) -> Vec<u8> {
+        let scale: Vec<u16> = [60, 64, 67, 60, 62, 65, 67, 69, 71, 72, 64, 67].repeat(4);
+        project(&[
+            data_event(199, b"26.1.3.5336\0"),
+            byte(28, licensed),
+            vec![172, 1, 1, 0],
+            text_event(192, "FL Studio 26.1.3.5336"),
+            dword(156, 136_000),
+            word(64, 0),
+            byte(21, 4),
+            text_event(201, "Fruity Wrapper"),
+            text_event(203, "My Lead"),
+            data_event(213, &vst_blob("Sylenth1", "LennarDigital", "/Library/Audio/Plug-Ins/VST3/Sylenth1.vst3")),
+            word(64, 1),
+            byte(21, 0),
+            text_event(203, "Crash3"),
+            notes(1, &[60; 64]),
+            word(64, 2),
+            byte(21, 2),
+            text_event(201, "Sytrus"),
+            text_event(203, "Sytrus"),
+            notes(2, &scale),
+            word(64, 3),
+            byte(21, 4),
+            text_event(201, "Fruity Wrapper"),
+            text_event(203, "Sylenth1 #2"),
+            data_event(213, &vst_blob("Sylenth1", "LennarDigital", "/Library/Audio/Plug-Ins/VST3/Sylenth1.vst3")),
+            data_event(236, &[0; 12]),
+            text_event(201, "Fruity Parametric EQ 2"),
+            word(98, 0),
+            text_event(201, "Fruity Wrapper"),
+            text_event(203, "S1 Imager Stereo"),
+            data_event(213, &vst_blob("WaveShell1-VST3 15.0_x64", "Waves", "C:\\VST3\\WaveShell1-VST3 15.0_x64.vst3")),
+            word(98, 1),
+            text_event(201, "Fruity Wrapper"),
+            text_event(203, "UADx LA-2A Tube Compressor"),
+            data_event(213, &vst_blob("uaudio_teletronix_la-2a_tc", "Universal Audio (UADx)", "/x/uaudio.vst3")),
+            word(98, 2),
+        ])
+    }
+
+    #[test]
+    fn modern_projects_give_tempo_plugins_and_key() {
+        let info = analyze(&modern_project(1)).unwrap();
+        assert!(info.reliable, "event 172 must not derail the walk");
+        assert_eq!(info.fl_version, "26.1.3.5336");
+        assert_eq!(info.bpm, Some(136.0));
+        assert_eq!(info.key.as_deref(), Some("C major"));
+        let names: Vec<(&str, PluginKind, u32)> = info.plugins.iter().map(|p| (p.name.as_str(), p.kind, p.instances)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Sylenth1", PluginKind::Instrument, 2),
+                ("Sytrus", PluginKind::Instrument, 1),
+                ("Fruity Parametric EQ 2", PluginKind::Effect, 1),
+                ("S1 Imager", PluginKind::Effect, 1),
+                ("UADx LA-2A Tube Compressor", PluginKind::Effect, 1),
+            ]
+        );
+        // A sampler's display name is its sample, never a plugin; nor is a renamed channel.
+        assert!(info.plugins.iter().all(|p| p.name != "Crash3" && p.name != "My Lead"));
+        let sylenth = &info.plugins[0];
+        assert_eq!((sylenth.vendor.as_str(), sylenth.native), ("LennarDigital", false));
+        assert!(info.plugins[1].native);
+    }
+
+    #[test]
+    fn plugin_names_are_tidied() {
+        assert_eq!(tidy_name("Spire x64 v1.5.11"), "Spire");
+        assert_eq!(tidy_name("H-Delay Stereo"), "H-Delay");
+        assert_eq!(tidy_name("Sylenth1 #2"), "Sylenth1");
+        assert_eq!(tidy_name("FabFilter Pro-Q 3"), "FabFilter Pro-Q 3");
+        assert_eq!(tidy_name("Serum 2"), "Serum 2");
+    }
+
+    #[test]
+    fn unlicensed_saves_do_not_report_tempo_or_key() {
+        let info = analyze(&modern_project(0)).unwrap();
+        assert!(!info.licensed);
+        assert_eq!(info.bpm, None);
+        assert_eq!(info.key, None);
+        assert!(!info.plugins.is_empty());
+    }
+
+    #[test]
+    fn a_truncated_stream_is_unreliable_but_keeps_what_it_read() {
+        let mut bytes = modern_project(1);
+        // Cut the last event (a 3-byte word event) in half.
+        bytes.truncate(bytes.len() - 1);
+        let info = analyze(&bytes).unwrap();
+        assert!(!info.reliable);
+        assert_eq!(info.bpm, Some(136.0));
+        assert_eq!(info.key, None);
     }
 
     #[test]

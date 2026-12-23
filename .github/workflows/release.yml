@@ -1,15 +1,78 @@
 name: Release
-# Push a tag like v0.2.0 to build macOS (universal) and Windows installers,
-# sign the update bundles, and publish them with latest.json to the public
-# DEVSKB666/R9-CLOUD-releases repo (the source repo stays private).
+# Builds macOS (universal) and Windows installers, signs the update bundles,
+# and publishes them with latest.json as releases of this (public) repo, using
+# the workflow's own token: no personal token to create, rotate or leak.
+# (AI model downloads stay in DEVSKB666/R9-CLOUD-releases.) Tags made with the
+# workflow token do not start workflows, so a beta tag does not loop back here.
+#
+# Releases are made on purpose only, not on every merge:
+# - pushing a tag like v1.0.0 publishes that version (a tag with -beta/-rc is
+#   published as a prerelease);
+# - or run the workflow by hand with a version number.
+# The release page text comes from release-notes/v<version>.md (Thai, written
+# for users); without that file a short standard text is used.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, e.g. 1.0.1 (tag v<version> is created)'
+        required: true
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      notes: ${{ steps.v.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+            version="${tag#v}"
+          else
+            version="$INPUT_VERSION"
+            version="${version#v}"
+            tag="v${version}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "Not a version: $version" >&2
+            exit 1
+          fi
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          file="release-notes/v${version}.md"
+          {
+            echo "notes<<R9_NOTES_END"
+            if [ -f "$file" ]; then
+              head -c 15000 "$file"
+            else
+              echo "## R9 CLOUD ${version}"
+              echo
+              echo "ปรับปรุงความเสถียรและแก้ไขข้อผิดพลาด แอปที่ติดตั้งไว้แล้วจะอัปเดตเป็นเวอร์ชันนี้ให้เอง"
+            fi
+            echo
+            echo "R9_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag (prerelease: $prerelease)"
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -21,39 +84,53 @@ jobs:
     runs-on: ${{ matrix.platform }}
     env:
       # Release builds talk only to the production HTTPS API.
-      SAMPLEVAULT_API_URL: https://samplevault-api.r9clubradio.com
+      R9_API_URL: https://samplevault-api.r9clubradio.com
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - name: Set the build version
+        run: node scripts/set-version.mjs "${{ needs.version.outputs.version }}"
       - uses: tauri-apps/tauri-action@v0
         env:
-          # Token with contents:write on the public releases repo.
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          owner: DEVSKB666
-          repo: R9-CLOUD-releases
-          tagName: ${{ github.ref_name }}
-          releaseName: R9-CLOUD ${{ github.ref_name }}
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseName: R9 CLOUD ${{ needs.version.outputs.version }}
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           includeUpdaterJson: true
           args: ${{ matrix.args }}
           releaseBody: |
-            ## ติดตั้ง R9-CLOUD
+            ${{ needs.version.outputs.notes }}
 
-            **macOS:** ดาวน์โหลดไฟล์ `.dmg` แล้วลากแอปไปไว้ใน Applications
-            ครั้งแรกให้คลิกขวาที่แอป แล้วเลือก **Open** เพราะแอปยังไม่ได้เซ็นด้วย Apple Developer ID
-            ถ้า macOS แจ้งว่าแอปเสีย ให้รัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"`
+            ---
 
-            **Windows:** ดาวน์โหลดไฟล์ `-setup.exe` แล้วติดตั้ง
-            ถ้า SmartScreen เตือน ให้กด **More info** แล้วเลือก **Run anyway**
+            ### ติดตั้ง
 
-            เมื่อติดตั้งแล้ว แอปจะอัปเดตตัวเองอัตโนมัติ
+            | ระบบ | วิธีติดตั้ง |
+            | --- | --- |
+            | **macOS** 13 ขึ้นไป (Apple Silicon และ Intel) | เปิด Terminal แล้ววางคำสั่งด้านล่าง |
+            | **Windows** 10/11 (64-bit) | ดาวน์โหลด `R9-CLOUD_${{ needs.version.outputs.version }}_x64-setup.exe` ด้านล่าง แล้วดับเบิลคลิก |
+
+            ```
+            curl -fsSL https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-mac.sh | bash
+            ```
+
+            <details>
+            <summary>ติดตั้งแบบอื่น และถ้าระบบเตือน</summary>
+
+            - **Windows (PowerShell คำสั่งเดียว):** `irm https://raw.githubusercontent.com/DEVSKB666/R9-CLOUD/main/scripts/install-windows.ps1 | iex`
+            - **Windows เตือน SmartScreen:** กด **More info** แล้วเลือก **Run anyway**
+            - **macOS ดาวน์โหลด `.dmg` เอง:** ลากแอปไปไว้ใน Applications แล้วรัน `xattr -dr com.apple.quarantine "/Applications/R9-CLOUD.app"` หนึ่งครั้ง (แอปยังไม่ได้เซ็นกับ Apple)
+
+            </details>
+
+            ติดตั้งครั้งเดียว ต่อจากนั้นแอปจะแจ้งและอัปเดตตัวเองเมื่อมีเวอร์ชันใหม่

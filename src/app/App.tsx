@@ -11,6 +11,7 @@ import {
   CircleAlert,
   Heart,
   ExternalLink,
+  FolderOpen,
   Info,
   KeyboardMusic,
   Layers,
@@ -18,7 +19,7 @@ import {
   Maximize2,
   Megaphone,
   Menu,
-  Minimize2,
+  PictureInPicture2,
   Music2,
   Package,
   PanelLeft,
@@ -29,9 +30,12 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Wand2,
   X,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
+import { AiSearchButton, useAiSearch } from "./shell/AiSearch";
+import { setAiResult } from "../lib/search/aiSearch";
 import { useDelivery } from "../hooks/useDelivery";
 import { useWindowLayout } from "../hooks/useWindowLayout";
 import { controlPlayback, usePlayback } from "../hooks/playback";
@@ -41,18 +45,27 @@ import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "../comp
 import { brand } from "../launch/members";
 // Settings and sign-in load on demand so the library opens fast.
 const SecurityDashboardPage = lazy(() => import("../pages/security/SecurityDashboardPage").then((m) => ({ default: m.SecurityDashboardPage })));
+const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SignIn = lazy(() => import("../pages/auth/SignIn").then((m) => ({ default: m.SignIn })));
+const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
+const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
+const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
+const ProjectsPage = lazy(() => import("../pages/projects/ProjectsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
 import { bytes, isUiPreview, openAdminWeb } from "../lib/api";
 import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
+import { Avatar } from "../components/ui/Avatar";
 import { LibraryView } from "../pages/library/LibraryView";
 import { PackGallery } from "../pages/packs/PackGallery";
 import { Player } from "./shell/Player";
 import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
 import { UpdateBanner } from "./shell/UpdateBanner";
+import { RequiredUpdate } from "./shell/RequiredUpdate";
+import { WindowControls } from "./shell/WindowControls";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ArtistsPage } from "../pages/artists/Artists";
 import {
@@ -71,6 +84,7 @@ export default function App() {
     [notificationsOpen, setNotificationsOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const ai = useAiSearch(w);
   const soundsPage = w.page === "library" || w.page === "favorites";
   const inlineInspector =
     soundsPage && layout.mode === "wide" && inspectorOpen && !!w.selected;
@@ -114,9 +128,15 @@ export default function App() {
         return;
       }
       if (w.preferences?.keyboardShortcuts === false) return;
+      // A row's own Space handler already played or paused.
+      if (e.defaultPrevented) return;
+      // Space plays and pauses everywhere except where it types or changes a
+      // control. Plain buttons (the sidebar, Settings tabs) are left out on
+      // purpose: focus stays on the button just clicked, and Space pressed it
+      // again instead of playing. Enter still presses a focused button.
       if (
         (e.target as HTMLElement).closest(
-          "input,textarea,select,button,[role=slider],[role=dialog],[role=menu]",
+          "input,textarea,select,[contenteditable=true],[role=slider],[role=switch],[role=checkbox],[role=radio],[role=option],[role=dialog],[role=menu],[role=listbox]",
         )
       )
         return;
@@ -167,10 +187,14 @@ export default function App() {
               <PanelLeft size={18} />
             )}
           </IconButton>
+          {/* macOS: centred over the window; Windows: beside the app icon, left. */}
+          <span className="window-label" data-tauri-drag-region>
+            <img className="window-icon" src={brand.mark} alt="" draggable={false} data-tauri-drag-region />
+            <GradientText>R9-CLOUD</GradientText>
+          </span>
         </div>
-        <span className="window-label" data-tauri-drag-region>
-          <GradientText>R9-CLOUD</GradientText>
-        </span>
+        {/* The empty middle of the bar drags the window (double-click maximizes). */}
+        <div className="window-drag-fill" data-tauri-drag-region aria-hidden="true" />
         <div className="window-chrome-right">
           {isUiPreview && <span className="preview-label">UI Preview</span>}
           <IconButton
@@ -181,9 +205,10 @@ export default function App() {
             {layout.companion ? (
               <Maximize2 size={16} />
             ) : (
-              <Minimize2 size={16} />
+              <PictureInPicture2 size={16} />
             )}
           </IconButton>
+          <WindowControls />
         </div>
       </header>
       <aside className="sidebar">
@@ -215,9 +240,17 @@ export default function App() {
               placeholder={t(w.page === "midi" ? "Search MIDI files and packs" : w.page === "presets" ? "Search presets, packs and plugins" : "Search sounds, packs and instruments")}
               value={w.search}
               onChange={(e) => w.searchFor(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter on a sentence asks the AI for filters; short searches already run as you type.
+                if (e.key === "Enter" && ai.ready && w.page !== "midi" && w.page !== "presets") {
+                  e.preventDefault();
+                  void ai.run();
+                }
+              }}
             />
+            {w.page !== "midi" && w.page !== "presets" && <AiSearchButton {...ai} />}
             {w.search ? (
-              <IconButton label="Clear search" onClick={() => w.searchFor("")}>
+              <IconButton label="Clear search" onClick={() => { setAiResult(null); w.searchFor(""); }}>
                 <X size={14} />
               </IconButton>
             ) : (
@@ -348,6 +381,14 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <ChordsPage notify={w.notify} />
             </Suspense>
+          ) : w.page === "studio" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <StudioPage w={w} />
+            </Suspense>
+          ) : w.page === "projects" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <ProjectsPage notify={w.notify} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -369,7 +410,12 @@ export default function App() {
           <CircleAlert size={16} />
           <span>{w.maintenance.message || t("Cloud services are temporarily under maintenance.")}</span>
         </div>}
+        {!w.maintenance?.enabled && w.serviceStatus === "degraded" && <div className="approval-banner" role="status">
+          <CircleAlert size={16} />
+          <span>{t("Some cloud services are having trouble. Your local library keeps working, and the team has been alerted.")}</span>
+        </div>}
         <UpdateBanner />
+      <RequiredUpdate />
         {w.session.accessStatus === "pending" && (
           <div className="approval-banner">
             <ShieldCheck size={16} />
@@ -438,10 +484,12 @@ export default function App() {
             { label: t("All sounds"), icon: <AudioLines size={20} />, onClick: () => navigate("library"), active: w.page === "library" },
             { label: t("Favorites"), icon: <Heart size={20} />, onClick: () => navigate("favorites"), active: w.page === "favorites" },
             { label: t("Sample packs"), icon: <Package size={20} />, onClick: () => navigate("packs"), active: w.page === "packs" },
+            { label: t("Project Library"), icon: <FolderOpen size={20} />, onClick: () => navigate("projects"), active: w.page === "projects" },
             { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
             { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
             { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
+            { label: t("AI Studio"), icon: <Wand2 size={20} />, onClick: () => navigate("studio"), active: w.page === "studio" },
             { label: t("Security Dashboard"), icon: <Shield size={20} />, onClick: () => navigate("security"), active: w.page === "security" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
@@ -470,14 +518,15 @@ function NightStage() {
   return (
     <div className="night-stage" data-playing={playing} aria-hidden="true">
       <div className="night-stage-static" />
-      {level !== "off" && (
+      {level === "full" && (
         <Suspense fallback={null}>
         <Aurora
           colorStops={playing ? ["#3A2E8C", "#7CF0D6", "#FFB23F"] : ["#2A2170", "#3A2E8C", "#FFB23F"]}
           amplitude={playing ? 1.35 : 0.85}
           blend={0.55}
           speed={playing ? 1.6 : 0.5}
-          paused={!visible || level !== "full"}
+          paused={!visible}
+          still={!playing}
         />
         </Suspense>
       )}
@@ -565,6 +614,12 @@ function Sidebar({
               count: w.packs.length,
             },
             {
+              page: "projects",
+              label: "Project Library",
+              Icon: FolderOpen,
+              count: 0,
+            },
+            {
               page: "artists",
               label: "Artists",
               Icon: Sparkles,
@@ -580,6 +635,12 @@ function Sidebar({
               page: "chords",
               label: "Chords from bass",
               Icon: KeyboardMusic,
+              count: 0,
+            },
+            {
+              page: "studio",
+              label: "AI Studio",
+              Icon: Wand2,
               count: 0,
             },
             {
@@ -681,12 +742,10 @@ function Sidebar({
           }
           aria-label={t(w.session.authenticated ? "Account" : "Sign in")}
         >
-          <span className="avatar">
-            {w.session.email?.[0]?.toUpperCase() ?? "S"}
-          </span>
+          <Avatar name={w.session.name} email={w.session.email} picture={w.session.picture} />
           <span>
             <strong>
-              {w.session.email?.split("@")[0] ?? t("Your workspace")}
+              {w.session.name || w.session.email?.split("@")[0] || t("Your workspace")}
             </strong>
             <small>
               {w.session.isOwner ? <ShinyText>{t("Owner account")}</ShinyText> : t(

@@ -11,7 +11,7 @@ import { PackArt } from "../../components/ui/Waveform";
 import { BlurText, SpotlightCard } from "../../components/reactbits";
 import { PackCard } from "../packs/PackCard";
 import { SoundSculpture } from "./SoundSculpture";
-import { ArtistShowcase, DnaRadar, HeroCarousel, PackRail, cardImage, type MatchedPack } from "./ArtistShow";
+import { ArtistShowcase, DnaRadar, HeroCarousel, PackRail, ShowcaseArt, cardImage, type MatchedPack } from "./ArtistShow";
 
 export type Artist = {
   slug: string;
@@ -98,11 +98,8 @@ export function ArtistsPage({ w }: { w: Workspace }) {
             transition={{ delay: Math.min(i, 12) * 0.05, duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
             onClick={() => setOpen(a.slug)}
           >
-            {photosOf(a)[0] ? (
-              <img src={cardImage(photosOf(a)[0])} alt="" loading="lazy" />
-            ) : (
-              <span className="artist-card-art" aria-hidden="true" />
-            )}
+            {/* The window shows only local images: the photo comes from the app's copy. */}
+            <ShowcaseArt url={photosOf(a)[0] ? cardImage(photosOf(a)[0]) : undefined} />
             <span className="artist-card-text">
               <small>{t(a.kind === "official" ? "Artist" : "Sound collection")}</small>
               <strong>{a.name}</strong>

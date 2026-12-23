@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "R9-CLOUD",
   "version": "0.1.0",
-  "identifier": "studio.samplevault.desktop",
+  "identifier": "com.r9clubradio.r9cloud",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -34,11 +34,11 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data: https://*.r2.cloudflarestorage.com; media-src 'self' https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'",
       "capabilities": [
         "main"
       ],
-      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'"
+      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; img-src 'self' asset: http://asset.localhost data: https://*.r2.cloudflarestorage.com; media-src 'self' https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'"
     }
   },
   "bundle": {
@@ -46,8 +46,7 @@
     "targets": [
       "app",
       "dmg",
-      "nsis",
-      "msi"
+      "nsis"
     ],
     "category": "Music",
     "shortDescription": "Your sounds. Always within reach.",
@@ -66,18 +65,31 @@
     "publisher": "R9-CLOUD",
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp",
+        "languages": [
+          "Thai",
+          "English"
+        ],
+        "customLanguageFiles": {
+          "Thai": "windows/Thai.nsh"
+        },
+        "displayLanguageSelector": true,
+        "installerHooks": "windows/hooks.nsh"
       },
       "webviewInstallMode": {
-        "type": "downloadBootstrapper"
+        "type": "embedBootstrapper"
       }
-    }
+    },
+    "copyright": "© 2026 R9CLUB RADIO"
   },
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdDRjNCOUVCMDkxMjY4N0UKUldSK2FCSUo2N256Zk9vOUF0QVMxbzk4cWc3YUhlVktPZG9KVzBFS0NTZzliS0JPQ2J1RkNtYXoK",
       "endpoints": [
-        "https://github.com/DEVSKB666/R9-CLOUD-releases/releases/latest/download/latest.json"
+        "https://github.com/DEVSKB666/R9-CLOUD/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

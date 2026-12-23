@@ -23,7 +23,7 @@
 production รันด้วย `SAMPLEVAULT_EXISTING_SCHEMA=1` server จึงไม่สร้างตารางเอง และจะไม่ start ถ้ายังไม่มี schema 017–019 (ทำให้ r9-deploy rollback ให้อัตโนมัติ) **ต้องลง schema ก่อน deploy server รุ่นใหม่**
 
 `deploy/admin-postgres.sql`:
-- สร้างจาก `samplevault-server --admin-postgres-sql`
+- สร้างจาก `r9-cloud-server --admin-postgres-sql`
 - มี test คอยตรวจว่าไฟล์ตรงกับ generator เสมอ และไม่มีคำสั่ง `DROP`, `TRUNCATE`, `DELETE FROM`, `ALTER COLUMN` หรือ `RENAME`
 - อยู่ใน `BEGIN/COMMIT` เดียว รันซ้ำได้ (CI รันสองรอบทุก PR)
 - เนื้อหา:
@@ -205,7 +205,7 @@ server {
 ## ทดสอบ local โดยไม่ต้องใช้ Docker
 
 ```bash
-cargo build -p samplevault-server
+cargo build -p r9-cloud-server
 cd apps/admin-web && npm ci && npm run build
 npx playwright install chromium   # ~600 MB, ลบได้ด้วย npx playwright uninstall --all
 npm run e2e                        # Core 8797 (SQLite ชั่วคราว) + next start 3100

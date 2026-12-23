@@ -1,5 +1,6 @@
 "use client";
 
+import { BrandIcon } from "@/components/brand-icon";
 import { useQuery } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Plus } from "lucide-react";
@@ -174,7 +175,12 @@ export default function BillingPage() {
     <>
       <PageHeader
         title="Billing"
-        description="แพ็กเกจเครดิต คำสั่งซื้อ และการสมัครสมาชิก (Stripe test mode)"
+        description={
+          <span className="inline-flex items-center gap-1.5">
+            <BrandIcon brand="stripe" size={14} />
+            แพ็กเกจเครดิต คำสั่งซื้อ และการสมัครสมาชิก (Stripe test mode)
+          </span>
+        }
         actions={
           manage ? (
             <Button variant="primary" onClick={() => setEditing(null)}>

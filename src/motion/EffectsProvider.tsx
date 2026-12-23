@@ -1,3 +1,5 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { call } from "../lib/api";
 import {
   createContext,
   useCallback,
@@ -15,16 +17,37 @@ import {
 export type EffectsLevel = "full" | "reduced" | "off";
 export type EffectsChoice = EffectsLevel | "auto";
 
-const STORAGE_KEY = "samplevault.effects";
+const STORAGE_KEY = "r9.effects";
+/** Where the choice was kept before the R9 CLOUD rename. */
+const LEGACY_STORAGE_KEY = "samplevault.effects";
 
 function readChoice(): EffectsChoice {
   try {
-    const value = localStorage.getItem(STORAGE_KEY);
+    let value = localStorage.getItem(STORAGE_KEY);
+    if (value === null) {
+      value = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (value !== null) {
+        localStorage.setItem(STORAGE_KEY, value);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      }
+    }
     if (value === "full" || value === "reduced" || value === "off") return value;
   } catch {
     /* storage unavailable */
   }
   return "auto";
+}
+
+/** A Mac with 8 GB or less: "Automatic" then means calm. Remembered, so the
+ *  next launch starts calm instead of switching after the first frames. */
+const LIGHT_KEY = "r9.effects.light";
+const LIGHT_MEMORY_GB = 8;
+function rememberedLight() {
+  try {
+    return localStorage.getItem(LIGHT_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 function webglAvailable() {
@@ -69,9 +92,23 @@ export function EffectsProvider({ children }: { children: ReactNode }) {
   const [webgl] = useState(webglAvailable);
   const [reduced, setReduced] = useState(prefersReducedMotion);
   const [appReduced, setAppReduced] = useState(false);
+  const [light, setLight] = useState(rememberedLight);
   const [visible, setVisible] = useState(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
   );
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    void call<number | null>("mac_memory_gb").then((gb) => {
+      const next = typeof gb === "number" && gb > 0 && gb <= LIGHT_MEMORY_GB;
+      setLight(next);
+      try {
+        localStorage.setItem(LIGHT_KEY, next ? "1" : "0");
+      } catch {
+        /* storage unavailable */
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let query: MediaQueryList | undefined;
@@ -91,10 +128,10 @@ export function EffectsProvider({ children }: { children: ReactNode }) {
       setAppReduced(!!detail?.reduceMotion);
     };
     const visibility = () => setVisible(document.visibilityState !== "hidden");
-    window.addEventListener("samplevault-preferences", change);
+    window.addEventListener("r9-preferences", change);
     document.addEventListener("visibilitychange", visibility);
     return () => {
-      window.removeEventListener("samplevault-preferences", change);
+      window.removeEventListener("r9-preferences", change);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, []);
@@ -113,7 +150,7 @@ export function EffectsProvider({ children }: { children: ReactNode }) {
     ? "off"
     : choice !== "auto"
       ? choice
-      : reduced || appReduced
+      : reduced || appReduced || light
         ? "reduced"
         : "full";
 

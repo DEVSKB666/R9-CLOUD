@@ -30,7 +30,7 @@ def main():
         def page(self, status, content):
             body = ('<!doctype html><html><head><meta charset="utf-8">'
                     '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                    '<title>SampleVault local setup</title></head>'
+                    '<title>R9 CLOUD local setup</title></head>'
                     '<body style="font:17px system-ui;background:#16191e;color:#eee;'
                     'max-width:680px;margin:10vh auto;padding:24px">' + content + '</body></html>').encode()
             self.send_response(status)
@@ -53,7 +53,7 @@ def main():
         def do_GET(self):
             if not self.authorized():
                 return self.page(404, '<p>Setup link is unavailable.</p>')
-            self.page(200, '<h1>SampleVault · Local Google setup</h1>'
+            self.page(200, '<h1>R9 CLOUD · Local Google setup</h1>'
                       '<p>Import the existing OAuth client secret into this Mac’s backend configuration.</p>'
                       '<p>Client: <small>' + html.escape(client_id) + '</small></p>'
                       '<form method="post" autocomplete="off"><label for="secret">Google OAuth client secret</label><br>'

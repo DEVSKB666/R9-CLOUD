@@ -52,7 +52,7 @@ def request(url, method='GET', body=None, headers=None, timeout=30):
 def management(path, method='GET', body=None):
     if not path.startswith('/v1/') or '..' in path:
         raise RuntimeError('Invalid management route.')
-    return request('https://api.supabase.com'+path, method, body, {'Authorization':'Bearer '+cli_token(), 'User-Agent':'SampleVault-Setup'})
+    return request('https://api.supabase.com'+path, method, body, {'Authorization':'Bearer '+cli_token(), 'User-Agent':'R9-CLOUD-Setup'})
 
 def save_private(path, data):
     path = Path(path)

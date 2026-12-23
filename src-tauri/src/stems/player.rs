@@ -4,7 +4,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use samplevault_library::audio::{decode_long, resample_hq};
+use r9_cloud_library::audio::{decode_long, resample_hq};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{

@@ -1,17 +1,22 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2 } from "lucide-react";
+import { Sun, Moon, Laptop, Cloud, HardDrive, ShieldCheck, FolderOpen, LoaderCircle, Server, KeyRound, LogOut, CheckCircle2, Palette, UserRound, Info } from "lucide-react";
+import { ArrowUpCircle, ListChecks } from "lucide-react";
+import { UpdatesPanel } from "./UpdatesPanel";
+import { AboutPanel } from "./AboutPanel";
+import { ReadinessPanel } from "../../launch/Readiness";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
 import { GlassButton } from "../../components/glassyui/glass-button";
 import { t, applyPreferences } from "../../lib/i18n";
 import { call, bytes, errorMessage } from "../../lib/api";
 import type { Settings, Session, Stats } from "../../lib/types";
 import { Heading, Panel, TabUnderline, Toggle } from "../../components/ui/PageSections";
+import { LanguagePicker } from "../../components/LanguagePicker";
 
 type Notify = (message: string, error?: boolean) => void;
 function EffectsSetting() {
   const { choice, setChoice, webgl } = useEffects();
   const options: [EffectsChoice, string, string][] = [
-    ["auto", "Automatic", "Follows Reduce motion"],
+    ["auto", "Automatic", "Calm on Macs with 8 GB"],
     ["full", "Full", "Aurora, sparks and tilt"],
     ["reduced", "Calm", "Short fades only"],
     ["off", "Off", "No decorative motion"],
@@ -108,23 +113,27 @@ export function SettingsPage({
         title="Your workspace"
         subtitle="A thoughtful home for your sounds, your storage, and your account."
       />
-      <div className="tab-bar">
-        {[
-          ["appearance", "Appearance"],
-          ["storage", "Storage"],
-          ["connections", "Connections"],
-          ["account", "Account"],
-        ].filter(([id]) => id !== "connections" || session.role === "owner").map(([id, label]) => (
+      <div className="settings-layout">
+      <nav className="settings-nav" aria-label={t("Settings sections")}>
+        {SECTIONS.filter(([id]) => id !== "connections" || session.role === "owner").map(([id, label, hint, Icon]) => (
           <button
+            type="button"
             className={tab === id ? "active" : ""}
+            aria-current={tab === id ? "page" : undefined}
+            aria-label={t(label)}
             key={id}
             onClick={() => setTab(id)}
           >
-            {t(label)}
+            <span className="settings-nav-icon" aria-hidden><Icon size={17} /></span>
+            <span className="settings-nav-text" aria-hidden>
+              <strong>{t(label)}</strong>
+              <small>{t(hint)}</small>
+            </span>
             <TabUnderline active={tab === id} id="settings-tab" />
           </button>
         ))}
-      </div>
+      </nav>
+      <div className="settings-content">
       {!settings ? (
         <LoaderCircle className="spin" />
       ) : (
@@ -163,18 +172,15 @@ export function SettingsPage({
                     </button>
                   ))}
                 </div>
+                <div className="language-row">
+                  <span className="language-row-label">{t("Language")}</span>
+                  <LanguagePicker
+                    value={settings.language}
+                    disabled={busy}
+                    onChange={(language) => preference("language", language)}
+                  />
+                </div>
                 <div className="form-grid">
-                  <label className="form-field">
-                    {t("Language")}
-                    <select
-                      disabled={busy}
-                      value={settings.language}
-                      onChange={(e) => preference("language", e.target.value)}
-                    >
-                      <option value="th">ไทย</option>
-                      <option value="en">English</option>
-                    </select>
-                  </label>
                   <label className="form-field">
                     {t("List density")}
                     <select
@@ -308,7 +314,7 @@ export function SettingsPage({
                     {t("Keep free (GB)")}
                     <input
                       type="number"
-                      min="5"
+                      min="1"
                       max="100"
                       value={settings.minFreeGb}
                       onChange={(e) =>
@@ -459,8 +465,23 @@ export function SettingsPage({
               </Panel>
             </div>
           )}
+          {tab === "system" && <ReadinessPanel />}
+          {tab === "updates" && <UpdatesPanel />}
+          {tab === "about" && <AboutPanel isOwner={session.role === "owner"} supportEmail={supportEmail} />}
         </>
       )}
+      </div>
+      </div>
     </>
   );
 }
+
+const SECTIONS = [
+  ["appearance", "Appearance", "Theme, language and motion", Palette],
+  ["storage", "Storage", "DAW library and preview cache", HardDrive],
+  ["connections", "Connections", "Server and Google Drive", Cloud],
+  ["account", "Account", "Sign-in and access", UserRound],
+  ["system", "System check", "AI models, FL Studio and storage", ListChecks],
+  ["updates", "Updates", "Version and release channel", ArrowUpCircle],
+  ["about", "About", "Copyright, credits and licenses", Info],
+] as const;

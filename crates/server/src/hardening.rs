@@ -66,8 +66,13 @@ fn client_key(request: &Request<Body>) -> String {
 }
 
 pub async fn rate_limit(State(limits): State<Limits>, request: Request<Body>, next: Next) -> Response {
-    let key = client_key(&request);
+    let mut key = client_key(&request);
     let path = request.uri().path();
+    // Renewing a session has its own allowance: an app stuck retrying a dead
+    // one must not use up the requests its user needs to sign in again.
+    if path == "/v1/auth/session/refresh" {
+        key.push_str("|refresh");
+    }
     let limiter = if path.starts_with("/v1/auth/") { &limits.auth } else { &limits.general };
     if limiter.check_key(&key).is_err() {
         let mut response = (
@@ -157,6 +162,18 @@ mod tests {
         assert_eq!(h["x-frame-options"], "DENY");
         assert!(h.contains_key("strict-transport-security"));
         assert_eq!(h[header::CONTENT_ENCODING], "br");
+    }
+
+    #[tokio::test]
+    async fn stuck_session_renewals_do_not_block_sign_in() {
+        let app = app(Limits::new(100, 100, 3));
+        let mut last = StatusCode::OK;
+        for _ in 0..4 {
+            last = app.clone().oneshot(get_req("/v1/auth/session/refresh", "4.4.4.4")).await.unwrap().status();
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        let config = app.oneshot(get_req("/v1/auth/config", "4.4.4.4")).await.unwrap();
+        assert_eq!(config.status(), StatusCode::OK);
     }
 
     #[tokio::test]

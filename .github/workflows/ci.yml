@@ -12,26 +12,45 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run check
       - run: npm run test:ui
       - run: npm run build
+  # Server and library on Linux: hosted Linux runners start at once, while
+  # macOS runners are often queued past GitHub's limit. The desktop app is
+  # tested on Windows (below) and checked on macOS (macos).
   rust:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      # bsdtar reads ZIP/RAR packs, as in the server image.
+      - run: sudo apt-get update && sudo apt-get install -y libflac-dev pkg-config libarchive-tools
+      - run: cargo test -p r9-cloud-library -p r9-cloud-server --locked
+      - run: cargo clippy -p r9-cloud-library -p r9-cloud-server --locked -- -D clippy::correctness -D clippy::suspicious
+  # The desktop app's macOS-only code (CoreMIDI, FL Studio paths). Runner
+  # capacity must not block a merge, so a missing runner is not a failure;
+  # release.yml builds macOS for every tag regardless.
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: brew install flac
       - run: npm ci && npm run build
-      - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious
+      - run: cargo test -p r9-cloud --locked
+      - run: cargo clippy -p r9-cloud --locked -- -D clippy::correctness -D clippy::suspicious
   # Admin Web schema and SQL on real PostgreSQL (no Docker needed on developer machines).
   admin-postgres:
     runs-on: ubuntu-latest
@@ -48,14 +67,14 @@ jobs:
       PGHOST: 127.0.0.1
       PGPASSWORD: ci-only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client libflac-dev pkg-config
       - name: Production-shaped schema, then the Admin Web SQL twice (must be additive and idempotent)
         run: |
           psql -U postgres -d samplevault -v ON_ERROR_STOP=1 -c "CREATE ROLE samplevault_app LOGIN PASSWORD 'ci-only'; ALTER SCHEMA public OWNER TO samplevault_app;"
-          for f in crates/server/migrations/0{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15}_*.sql; do
+          for f in crates/server/migrations/0{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20,21,22,23}_*.sql; do
             psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f "$f" >/dev/null
           done
           psql -q -U samplevault_app -d samplevault -v ON_ERROR_STOP=1 -f deploy/admin-postgres.sql
@@ -66,22 +85,22 @@ jobs:
           ! psql -U samplevault_app -d samplevault -c "DELETE FROM audit_log" 2>/dev/null
       - name: Admin API suites on PostgreSQL
         env:
-          SAMPLEVAULT_TEST_PG_ADMIN_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
-        run: cargo test -p samplevault-server --lib --locked admin_
+          R9_TEST_PG_ADMIN_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+        run: cargo test -p r9-cloud-server --lib --locked admin_
   # Windows: build the desktop app and run its tests on a real Windows runner
   # (MSVC toolchain, WebView2, Windows keyring backend).
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: choco install flac --no-progress -y
       - run: npm ci
       - run: npm run build
-      - run: cargo test -p samplevault -p samplevault-library --locked
+      - run: cargo test -p r9-cloud -p r9-cloud-library --locked
       # No installer is built in CI while the system is being tested; release.yml
       # builds installers only when a v* tag is pushed.
   secrets:
@@ -91,7 +110,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: gitleaks/gitleaks-action@v2
         env:

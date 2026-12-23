@@ -34,7 +34,7 @@ fn local(state: &State, id: &str, verify: bool) -> Result<PathBuf> {
     );
     if verify {
         ensure!(
-            samplevault_library::library::hash_file(&path)? == row.1,
+            r9_cloud_library::library::hash_file(&path)? == row.1,
             "Preset integrity check failed"
         );
     }
@@ -43,7 +43,7 @@ fn local(state: &State, id: &str, verify: bool) -> Result<PathBuf> {
 fn save(state: &State, items: &[Value]) -> Result<()> {
     init(state)?;
     let mut db = state.library.connect()?;
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for item in items {
         let id = item["id"].as_str().context("Invalid preset catalog")?;
         ensure!(
@@ -250,7 +250,7 @@ async fn receive(app: &tauri::AppHandle, state: &State, id: &str) -> Result<Path
         "Preset manifest identity mismatch"
     );
     save(state, &[product.clone()])?;
-    let incoming = samplevault_library::cloud::incoming(&state.library)?;
+    let incoming = r9_cloud_library::cloud::incoming(&state.library)?;
     let partial = incoming.join(format!("preset-{hash}.part"));
     drive::transfer(
         state,
@@ -291,10 +291,10 @@ async fn receive(app: &tauri::AppHandle, state: &State, id: &str) -> Result<Path
     ensure!(!path.is_symlink(), "Unsafe preset vault path");
     state.library.ensure_space(&dir, size)?;
     if !path.exists() {
-        samplevault_library::library::atomic_copy_to(&partial, &path)?;
+        r9_cloud_library::library::atomic_copy_to(&partial, &path)?;
     }
     ensure!(
-        samplevault_library::library::hash_file(&path)? == hash,
+        r9_cloud_library::library::hash_file(&path)? == hash,
         "Stored preset failed verification"
     );
     state.library.connect()?.execute(
@@ -391,7 +391,7 @@ pub async fn export_preset(
         .map_err(err)?;
     let Some(target) = rfd::AsyncFileDialog::new()
         .set_title("Export FL Studio preset")
-        .set_file_name(samplevault_library::library::safe_filename(&name))
+        .set_file_name(r9_cloud_library::library::safe_filename(&name))
         .save_file()
         .await
     else {
@@ -435,27 +435,17 @@ pub async fn open_google_auth(state: tauri::State<'_, State>) -> Response<Value>
 }
 #[tauri::command]
 pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Response<String> {
-    use base64::Engine;
     if !valid(&id) {
         return Err("Invalid cover ID".into());
     }
-    let dir = state.library.cache_dir().join("covers");
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    if dir.is_symlink() {
-        return Err("Unsafe cover cache".into());
-    }
+    // Covers used to sit in the preview cache, which "clear cache" empties.
+    let dir = crate::artwork::dir(&state, "covers", Some(state.library.cache_dir().join("covers"))).map_err(err)?;
     let path = dir.join(format!("{id}.webp"));
     if path.is_file() && !path.is_symlink() {
         let data = std::fs::read(&path).map_err(err)?;
         if data.len() <= 2 * 1024 * 1024 {
-            let _ = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-            return Ok(format!(
-                "data:image/webp;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(data)
-            ));
+            crate::artwork::touch(&path);
+            return Ok(crate::artwork::data_url("image/webp", &data));
         }
     }
     let (mut response, expected_hash) = cover_response(&state, &id).await.map_err(err)?;
@@ -473,28 +463,8 @@ pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Respon
     let temp = dir.join(format!("{id}.{}.part", uuid::Uuid::new_v4()));
     tokio::fs::write(&temp, &data).await.map_err(err)?;
     tokio::fs::rename(temp, &path).await.map_err(err)?;
-    let mut files = std::fs::read_dir(&dir)
-        .map_err(err)?
-        .filter_map(|x| x.ok())
-        .filter_map(|x| {
-            let m = x.metadata().ok()?;
-            (!x.path().is_symlink() && m.is_file()).then(|| (x.path(), m.len(), m.modified().ok()))
-        })
-        .collect::<Vec<_>>();
-    files.sort_by_key(|x| x.2);
-    let mut bytes = files.iter().map(|x| x.1).sum::<u64>();
-    for (file, size, _) in files {
-        if bytes <= 128 * 1024 * 1024 {
-            break;
-        }
-        if file != path && std::fs::remove_file(file).is_ok() {
-            bytes -= size;
-        }
-    }
-    Ok(format!(
-        "data:image/webp;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(data)
-    ))
+    crate::artwork::trim(&dir, 128 * 1024 * 1024, &path);
+    Ok(crate::artwork::data_url("image/webp", &data))
 }
 
 fn valid_cover_url(url: &url::Url, id: &str, supabase: &str) -> bool {
@@ -573,7 +543,7 @@ mod tests {
 
     fn state(root: &std::path::Path) -> State {
         State {
-            library: samplevault_library::Library::open(samplevault_library::LibraryConfig {
+            library: r9_cloud_library::Library::open(r9_cloud_library::LibraryConfig {
                 data_dir: root.join("data"),
                 music_dir: root.join("music"),
                 min_free_bytes: 0,

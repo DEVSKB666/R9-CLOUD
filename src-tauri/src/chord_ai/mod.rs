@@ -5,7 +5,7 @@
 use crate::stems::assets::{self as stem_assets, Asset};
 use crate::{err, Response, State};
 use anyhow::{ensure, Context, Result};
-use samplevault_library::{
+use r9_cloud_library::{
     chord_ai::{self as ai, Key, Models, Transcript, MODEL_FILES},
     stems_torch::library_file_name,
 };
@@ -62,7 +62,7 @@ fn status(state: &State) -> Status {
     Status { installed: runtime && model, runtime, model, supported: stems.supported }
 }
 
-async fn manifest(state: &State) -> Result<Manifest> {
+async fn manifest() -> Result<Manifest> {
     let source = std::env::var("R9_CHORDS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
         stem_assets::download_client()
@@ -86,7 +86,7 @@ async fn manifest(state: &State) -> Result<Manifest> {
 }
 
 async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
-    let manifest = manifest(state).await?;
+    let manifest = manifest().await?;
     let path = root(state).join("installed.json");
     let mut installed: Installed = std::fs::read(&path)
         .ok()
@@ -262,8 +262,8 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
 /// The notes the song plays: its bass and instruments separated (HTDemucs,
 /// without vocals and drums), then Basic Pitch on each.
 fn played(state: &State, source: &Path, send: &dyn Fn(&str, usize, usize), cancel: &AtomicBool) -> Result<ai::Played> {
-    use samplevault_library::stems::{self, Mode, Options, Stage, Stem};
-    use samplevault_library::{audio, notes_ai};
+    use r9_cloud_library::stems::{self, Mode, Options, Stage, Stem};
+    use r9_cloud_library::{audio, notes_ai};
     let song = audio::decode_long(source)?;
     let options = Options { stems: vec![Stem::Bass, Stem::Instruments], mode: Mode::Standard, ..Options::default() };
     let total = stems::planned_segments(&song, &options);
@@ -272,7 +272,7 @@ fn played(state: &State, source: &Path, send: &dyn Fn(&str, usize, usize), cance
         let mut cache = crate::stems::model_cache().lock().unwrap_or_else(|e| e.into_inner());
         if cache.is_none() {
             let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-            *cache = Some(samplevault_library::stems_torch::TorchModel::load(
+            *cache = Some(r9_cloud_library::stems_torch::TorchModel::load(
                 &stem_assets::runtime_dir(state),
                 &stem_assets::model_file(state),
                 threads,
@@ -307,9 +307,9 @@ fn played(state: &State, source: &Path, send: &dyn Fn(&str, usize, usize), cance
     Ok(played)
 }
 
-#[tauri::command]
-pub fn chord_ai_status(state: tauri::State<'_, State>) -> Status {
-    status(&state)
+#[tauri::command(async)]
+pub fn chord_ai_status(state: tauri::State<'_, State>) -> Response<Status> {
+    Ok(status(&state))
 }
 
 #[tauri::command]
@@ -327,7 +327,7 @@ pub async fn chord_ai_pick_file() -> Response<Option<String>> {
         .map(|f| f.path().to_string_lossy().into_owned()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chord_ai_start(app: tauri::AppHandle, state: tauri::State<'_, State>, path: String) -> Response<String> {
     let source = PathBuf::from(&path);
     let ext = source
@@ -433,7 +433,7 @@ pub async fn chord_ai_open(state: tauri::State<'_, State>, file: String) -> Resp
 pub async fn chord_ai_save(
     state: tauri::State<'_, State>,
     file: String,
-    chords: Vec<samplevault_library::chord_ai::ChordSpan>,
+    chords: Vec<r9_cloud_library::chord_ai::ChordSpan>,
 ) -> Response<Chart> {
     let path = guard(&state, Path::new(&file)).map_err(err)?;
     crate::blocking(move || {
@@ -501,7 +501,7 @@ pub struct FlProject {
     /// Milliseconds since 1970.
     pub modified: u64,
     pub autosave: bool,
-    pub songs: Vec<samplevault_library::flp::Song>,
+    pub songs: Vec<r9_cloud_library::flp::Song>,
 }
 
 /// "PROJECT 136 (autosaved on 3-12-26 at 18h12)" -> ("PROJECT 136", true).
@@ -559,6 +559,9 @@ fn title_project(title: &str) -> Option<String> {
 }
 
 fn fl_is_running() -> bool {
+    #[cfg(target_os = "windows")]
+    return crate::fl_windows::fl_running();
+    #[allow(unreachable_code)]
     std::process::Command::new("/bin/ps")
         .args(["-Axo", "comm="])
         .output()
@@ -568,12 +571,12 @@ fn fl_is_running() -> bool {
 
 /// The newest file of the named project among FL's recent projects (every FL
 /// version's list) and its autosaves.
-fn project_file(home: &Path, name: &str) -> Option<PathBuf> {
+fn project_file(home: &Path, fl_data: &Path, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
-        candidates.extend(samplevault_library::flp::all_recent_projects(&xml));
+        candidates.extend(r9_cloud_library::flp::all_recent_projects(&xml));
     }
-    if let Ok(entries) = std::fs::read_dir(home.join("Documents/Image-Line/FL Studio/Projects/Backup")) {
+    if let Ok(entries) = std::fs::read_dir(fl_data.join("FL Studio/Projects/Backup")) {
         candidates.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp"))));
     }
     candidates
@@ -588,23 +591,23 @@ fn project_file(home: &Path, name: &str) -> Option<PathBuf> {
 fn clip_file(name: &str, home: &Path, project: Option<&Path>) -> Option<PathBuf> {
     static FOUND: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     let found = FOUND.get_or_init(Default::default);
-    let stem = samplevault_library::flp::clip_stem(name);
+    let stem = r9_cloud_library::flp::clip_stem(name);
     if let Some(path) = found.lock().ok()?.get(&stem).cloned() {
         if path.is_file() {
             return Some(path);
         }
     }
-    let matches = |p: &Path| samplevault_library::flp::is_audio(p) && p.file_stem().is_some_and(|s| s.to_string_lossy() == stem.as_str());
+    let matches = |p: &Path| r9_cloud_library::flp::is_audio(p) && p.file_stem().is_some_and(|s| s.to_string_lossy() == stem.as_str());
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(project) = project {
         if let Ok(bytes) = std::fs::read(project) {
-            if let Ok(paths) = samplevault_library::flp::sample_paths(&bytes) {
-                candidates.extend(paths.iter().map(|p| samplevault_library::flp::resolve(p, home)));
+            if let Ok(paths) = r9_cloud_library::flp::sample_paths(&bytes) {
+                candidates.extend(paths.iter().map(|p| r9_cloud_library::flp::resolve(p, home)));
             }
         }
     }
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
-        candidates.extend(samplevault_library::flp::audio_paths(&xml));
+        candidates.extend(r9_cloud_library::flp::audio_paths(&xml));
     }
     let mut path = candidates.into_iter().find(|p| matches(p) && p.is_file());
     if path.is_none() && cfg!(target_os = "macos") {
@@ -621,6 +624,8 @@ fn clip_file(name: &str, home: &Path, project: Option<&Path>) -> Option<PathBuf>
 }
 
 async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
+    // FL's user data folder may be moved away from ~/Documents.
+    let fl_data = crate::chords::fl_user_data(app).unwrap_or_else(|| home.join("Documents").join("Image-Line"));
     let Some(reply) = crate::fl_link::ask_open_project(app).await else {
         let status = if fl_is_running() { "connecting" } else { "closed" };
         return OpenProject { status, title: None, project: None };
@@ -633,17 +638,17 @@ async fn open_project(app: &tauri::AppHandle, home: PathBuf) -> OpenProject {
     let clips: Vec<String> = clips.iter().filter_map(|c| c.as_str().map(str::to_string)).collect();
     let name = title.as_deref().and_then(title_project);
     let project = crate::blocking(move || {
-        let file = name.as_deref().and_then(|n| project_file(&home, n));
-        let mut songs: Vec<samplevault_library::flp::Song> = Vec::new();
+        let file = name.as_deref().and_then(|n| project_file(&home, &fl_data, n));
+        let mut songs: Vec<r9_cloud_library::flp::Song> = Vec::new();
         for clip in &clips {
             let Some(path) = clip_file(clip, &home, file.as_deref()) else { continue };
             if songs.iter().any(|s| Path::new(&s.path) == path) {
                 continue;
             }
-            let Some(seconds) = samplevault_library::flp::audio_seconds(&path) else { continue };
+            let Some(seconds) = r9_cloud_library::flp::audio_seconds(&path) else { continue };
             if seconds >= 30.0 {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                songs.push(samplevault_library::flp::Song { path: path.to_string_lossy().into_owned(), name, seconds });
+                songs.push(r9_cloud_library::flp::Song { path: path.to_string_lossy().into_owned(), name, seconds });
             }
         }
         Ok(FlProject {
@@ -669,7 +674,7 @@ pub async fn chord_ai_fl_project(app: tauri::AppHandle) -> Response<OpenProject>
 mod tests {
     use super::*;
 
-    /// cargo test -p samplevault --bin samplevault chord_ai::tests::published -- --ignored
+    /// cargo test -p r9-cloud --bin r9-cloud chord_ai::tests::published -- --ignored
     #[test]
     #[ignore]
     fn published_manifest_downloads_through_the_redirect() {

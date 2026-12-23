@@ -22,6 +22,18 @@ impl Audio {
     pub fn duration(&self) -> f64 {
         self.frames() as f64 / self.sample_rate as f64
     }
+    /// Up to `seconds` of audio centred in the track: a song's tempo and key
+    /// read better from its middle than from an intro.
+    pub fn middle(&self, seconds: f64) -> Audio {
+        let channels = self.channels.max(1) as usize;
+        let want = ((seconds * self.sample_rate as f64) as usize).min(self.frames());
+        let start = (self.frames() - want) / 2;
+        Audio {
+            samples: self.samples[start * channels..(start + want) * channels].to_vec(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        }
+    }
     pub fn mono(&self) -> Vec<f32> {
         self.samples
             .chunks_exact(self.channels as usize)
@@ -77,6 +89,11 @@ fn decode_source(
     seconds: Option<f64>,
     cap: usize,
 ) -> Result<(Audio, Option<f64>, Option<Vec<u8>>)> {
+    let input = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        crate::stream_decode::compatible_wave(input, true)?
+    } else {
+        input
+    };
     let source = MediaSourceStream::new(input, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = extension {
@@ -431,39 +448,8 @@ pub fn analyze(audio: &Audio) -> Analysis {
     for v in &mut chroma {
         *v /= chroma_total;
     }
-    let major = [
-        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
-    ];
-    let minor = [
-        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
-    ];
-    let mut keys = vec![];
-    for tonic in 0..12 {
-        for (mode, profile) in [("major", major), ("minor", minor)] {
-            let xmean = chroma.iter().sum::<f32>() / 12.;
-            let ymean = profile.iter().sum::<f32>() / 12.;
-            let dot: f32 = (0..12)
-                .map(|i| (chroma[(i + tonic) % 12] - xmean) * (profile[i] - ymean))
-                .sum();
-            let norm = (chroma.iter().map(|x| (x - xmean).powi(2)).sum::<f32>()
-                * profile.iter().map(|y| (y - ymean).powi(2)).sum::<f32>())
-            .sqrt();
-            let score = dot / norm.max(1e-9);
-            keys.push((score, tonic, mode));
-        }
-    }
-    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let names = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
-    let key = if rms > 0.002
-        && zcr < 0.28
-        && pitched_bins >= 3
-        && keys[0].0 > 0.65
-        && keys[0].0 - keys[1].0 > 0.08
-    {
-        Some(format!("{} {}", names[keys[0].1], keys[0].2))
+    let key = if rms > 0.002 && zcr < 0.28 {
+        key_from_chroma(&chroma)
     } else {
         None
     };
@@ -477,6 +463,36 @@ pub fn analyze(audio: &Audio) -> Analysis {
     features.extend(bands);
     features.extend(chroma);
     Analysis { bpm, key, features }
+}
+
+/// The musical key a pitch-class profile best fits (Krumhansl-Schmuckler), as
+/// "A minor" / "C# major", or `None` when the profile is too flat or too close
+/// between two keys to call. `chroma[0]` is C; any non-negative weights work.
+pub fn key_from_chroma(chroma: &[f32; 12]) -> Option<String> {
+    let total = chroma.iter().sum::<f32>();
+    if !(total > 0.0) {
+        return None;
+    }
+    let chroma: Vec<f32> = chroma.iter().map(|v| v / total).collect();
+    let major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+    let minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    let mut keys = vec![];
+    for tonic in 0..12 {
+        for (mode, profile) in [("major", major), ("minor", minor)] {
+            let xmean = chroma.iter().sum::<f32>() / 12.;
+            let ymean = profile.iter().sum::<f32>() / 12.;
+            let dot: f32 = (0..12).map(|i| (chroma[(i + tonic) % 12] - xmean) * (profile[i] - ymean)).sum();
+            let norm = (chroma.iter().map(|x| (x - xmean).powi(2)).sum::<f32>()
+                * profile.iter().map(|y| (y - ymean).powi(2)).sum::<f32>())
+            .sqrt();
+            keys.push((dot / norm.max(1e-9), tonic, mode));
+        }
+    }
+    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
+    (pitched_bins >= 3 && keys[0].0 > 0.65 && keys[0].0 - keys[1].0 > 0.08)
+        .then(|| format!("{} {}", names[keys[0].1], keys[0].2))
 }
 
 fn estimate_bpm(mono: &[f32], rate: u32) -> Option<f64> {
@@ -581,5 +597,18 @@ pub fn validate_audio_extension(path: &Path) -> Result<&str> {
         Ok(ext)
     } else {
         bail!("Supported formats: WAV, AIFF, FLAC and MP3")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_of_a_track_is_taken_whole_frames() {
+        let audio = Audio { samples: (0..200).map(|v| v as f32).collect(), sample_rate: 10, channels: 2 };
+        let mid = audio.middle(4.0);
+        assert_eq!((mid.frames(), mid.samples[0], mid.samples[1]), (40, 60.0, 61.0));
+        assert_eq!(audio.middle(60.0).frames(), 100, "a short track is used whole");
     }
 }

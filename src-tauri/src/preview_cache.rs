@@ -3,7 +3,7 @@
 //! object never changes and is downloaded at most once.
 use crate::State;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::audio::{self, Audio};
+use r9_cloud_library::audio::{self, Audio};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -270,7 +270,7 @@ pub async fn stream_and_play(state: &State, id: &str, sink: std::sync::Arc<dyn S
 
 /// `use_lookup: false` after a stale descriptor: go straight to a fresh grant.
 async fn stream_preview(state: &State, id: &str, sink: std::sync::Arc<dyn Sink>, use_lookup: bool) -> Result<Streamed> {
-    use samplevault_library::progressive::{decode_progressive, Growing, Progress};
+    use r9_cloud_library::progressive::{decode_progressive, Growing, Progress};
     let started = std::time::Instant::now();
     // Looked up ahead of time → no API round trip on the click.
     // Not looked up yet (clicked before the page's lookup finished, or played from a

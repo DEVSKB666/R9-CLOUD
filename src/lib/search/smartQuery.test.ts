@@ -23,9 +23,10 @@ it("does not misread ordinary words or bare numbers", () => {
 
 it("turns sound types and genres into filters, longest phrase first", () => {
   const r = parseSmartQuery("future bass vocal chops 150 bpm");
-  expect(r.filters).toMatchObject({ genre: "Future Bass", types: ["vocal chop"], bpmMin: 147 });
+  expect(r.filters).toMatchObject({ textGenre: "Future Bass", textGenrePhrase: "future bass", types: ["vocal chop"], bpmMin: 147 });
+  expect(r.filters).not.toHaveProperty("genre");
   expect(r.text).toBe("");
   expect(parseSmartQuery("hats").filters.types).toEqual(["hi-hat"]);
-  expect(parseSmartQuery("deep house bass drum").filters).toMatchObject({ genre: "Deep House", types: ["kick"] });
+  expect(parseSmartQuery("deep house bass drum").filters).toMatchObject({ textGenre: "Deep House", types: ["kick"] });
   expect(parseSmartQuery("warm texture").text).toBe("warm");
 });

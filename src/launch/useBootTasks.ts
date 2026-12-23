@@ -39,8 +39,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 /**
  * The real start-up work (preferences, account, library, catalog sync), started
- * once when the app mounts so it runs while the intro plays. Never waits longer
- * than MAX_WAIT_MS; failures are reported per step and the app still opens.
+ * once when the app mounts so it runs while the intro plays. The app opens as
+ * soon as the work on this computer (preferences, library) is done: the account
+ * check and the catalog sync need the internet, so they carry on in the
+ * background (the app shows the library it already has meanwhile) instead of
+ * holding the window for up to MAX_WAIT_MS when offline. Failures are reported
+ * per step and the app still opens.
  */
 export function useBootTasks() {
   const [steps, setSteps] = useState<Step[]>([
@@ -80,14 +84,16 @@ export function useBootTasks() {
       return;
     }
     const cap = setTimeout(finish, MAX_WAIT_MS);
+    // Online work: started now, never waited on.
+    void run("session", () => call<Session>("get_session"), 6000).then((v) => {
+      out.session = v;
+      prefetch(v);
+    });
+    void run("sync", () => call("refresh_catalog"), 6500).then((v) => { out.offline = v === null; });
+    // Work on this computer: the app opens when it is done.
     void Promise.all([
       run("settings", () => call<Settings>("get_settings"), 3000).then((v) => { out.settings = v; }),
-      run("session", () => call<Session>("get_session"), 6000).then((v) => {
-        out.session = v;
-        prefetch(v);
-      }),
       run("library", () => call<Stats>("library_stats"), 4000).then((v) => { out.stats = v; }),
-      run("sync", () => call("refresh_catalog"), 6500).then((v) => { out.offline = v === null; }),
     ]).then(() => {
       clearTimeout(cap);
       finish();

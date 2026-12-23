@@ -5,7 +5,7 @@
 use crate::State;
 use anyhow::{bail, ensure, Context, Result};
 use futures_util::StreamExt;
-use samplevault_library::stems_torch::library_file_name;
+use r9_cloud_library::stems_torch::library_file_name;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -46,7 +46,7 @@ pub(crate) fn download_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("SampleVault/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("R9-CLOUD/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::limited(10))
             .build()
@@ -104,7 +104,7 @@ pub(crate) fn emit(app: &tauri::AppHandle, id: &str, stage: &str, received: u64,
     );
 }
 
-async fn manifest(state: &State) -> Result<Manifest> {
+async fn manifest() -> Result<Manifest> {
     let source = std::env::var("R9_STEMS_MANIFEST").unwrap_or_else(|_| MANIFEST_URL.into());
     let text = if source.starts_with("http://") || source.starts_with("https://") {
         download_client()
@@ -156,7 +156,7 @@ pub(crate) async fn fetch(
             tokio::fs::remove_file(&partial).await.ok();
             offset = 0;
         }
-        state.library.ensure_space(dir, asset.size - offset)?;
+        state.library.ensure_room(dir, asset.size - offset)?;
         let mut request = download_client().get(&asset.url);
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
@@ -252,7 +252,7 @@ fn extract(zip_path: &Path, dir: &Path) -> Result<()> {
 
 /// Download and install whatever is missing or outdated.
 pub async fn install(app: &tauri::AppHandle, state: &State) -> Result<Status> {
-    let manifest = manifest(state).await?;
+    let manifest = manifest().await?;
     let key = platform();
     let runtime = manifest
         .runtimes

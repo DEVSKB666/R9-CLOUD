@@ -1,10 +1,16 @@
 use crate::State;
 use anyhow::{ensure, Context, Result};
-use samplevault_library::Settings;
+use r9_cloud_library::Settings;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const SERVICE: &str = "studio.samplevault.desktop";
+// macOS keeps secrets in a file (see `file_store`), so these name the Keychain
+// service only on the other platforms.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const SERVICE: &str = "com.r9clubradio.r9cloud";
+/// Where secrets were kept before the R9 CLOUD rename.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const LEGACY_SERVICE: &str = "studio.samplevault.desktop";
 const AUTH_UNAVAILABLE: &str = "Cloud sign-in is temporarily unavailable. Try again later.";
 // Reuse a validated session in RAM; repeated playback must not query Keychain twice.
 // A generation prevents an outstanding lookup from repopulating after sign-out/login.
@@ -38,23 +44,170 @@ fn session_cache() -> &'static std::sync::Mutex<SessionCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<SessionCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
+// macOS: keep the tokens in the app's own data folder, not the login Keychain.
+// An unsigned/ad-hoc app triggers a "enter your keychain password" prompt on
+// every launch (the ACL cannot anchor to a stable code signature), which looks
+// unfinished. The file sits at 0600 in the app support folder; its contents are
+// obfuscated with a per-machine key kept beside it. The 0600 permission is the
+// real guard — this is a deliberate trade for no Keychain prompt, chosen because
+// the app is not signed with an Apple Developer ID.
+#[cfg(target_os = "macos")]
+mod file_store {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    fn dir() -> PathBuf {
+        if let Some(over) = std::env::var_os("R9_SECRETS_DIR") {
+            return PathBuf::from(over);
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        home.join("Library/Application Support/com.r9clubradio.r9cloud")
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path) {
+            let _ = f.write_all(bytes);
+        }
+    }
+
+    /// A 32-byte key, created once and kept 0600 beside the store. Binds the data
+    /// to this machine (a copied file is useless elsewhere); it is not a secret
+    /// vault — the 0600 permission is.
+    fn key() -> Vec<u8> {
+        let path = dir().join("auth.key");
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() == 32 {
+                return bytes;
+            }
+        }
+        let mut k = Vec::with_capacity(32);
+        k.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        k.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        write_private(&path, &k);
+        k
+    }
+
+    /// SHA-256 keystream (CTR-style) XORed over the data — reversible with the key.
+    fn crypt(key: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let mut counter: u64 = 0;
+        while out.len() < data.len() {
+            let mut h = Sha256::new();
+            h.update(key);
+            h.update(counter.to_le_bytes());
+            let block = h.finalize();
+            for (b, d) in block.iter().zip(&data[out.len()..]) {
+                out.push(b ^ d);
+            }
+            counter += 1;
+        }
+        out
+    }
+
+    fn load() -> BTreeMap<String, String> {
+        let Ok(b64) = std::fs::read(dir().join("auth.dat")) else {
+            return BTreeMap::new();
+        };
+        let Ok(enc) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            return BTreeMap::new();
+        };
+        serde_json::from_slice(&crypt(&key(), &enc)).unwrap_or_default()
+    }
+
+    fn save(map: &BTreeMap<String, String>) {
+        let plain = serde_json::to_vec(map).unwrap_or_default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(crypt(&key(), &plain));
+        write_private(&dir().join("auth.dat"), b64.as_bytes());
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        load().get(name).cloned()
+    }
+    pub fn set(name: &str, value: &str) {
+        let mut map = load();
+        map.insert(name.to_string(), value.to_string());
+        save(&map);
+    }
+    pub fn delete(name: &str) {
+        let mut map = load();
+        if map.remove(name).is_some() {
+            save(&map);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::crypt;
+
+        #[test]
+        fn crypt_round_trips_and_hides_the_token() {
+            let key = [7u8; 32];
+            let plain = br#"{"access_token":"secret-xyz"}"#;
+            let enc = crypt(&key, plain);
+            assert_ne!(enc.as_slice(), &plain[..], "must not store plaintext");
+            assert!(!enc.windows(6).any(|w| w == b"secret"), "token bytes must not appear");
+            assert_eq!(crypt(&key, &enc), plain, "same key must decrypt back");
+            assert_ne!(crypt(&[9u8; 32], &enc), plain, "a different key must not recover it");
+        }
+    }
+}
+
 pub fn secret_get(name: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+    #[cfg(target_os = "macos")]
+    {
+        return file_store::get(name);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(value) = keyring::Entry::new(SERVICE, name).ok().and_then(|e| e.get_password().ok()) {
+            return Some(value);
+        }
+        // Signed in before the rename: move the secret to the new name so the
+        // update does not sign anyone out.
+        let legacy = keyring::Entry::new(LEGACY_SERVICE, name).ok()?;
+        let value = legacy.get_password().ok()?;
+        if keyring::Entry::new(SERVICE, name).and_then(|e| e.set_password(&value)).is_ok() {
+            let _ = legacy.delete_credential();
+        }
+        Some(value)
+    }
 }
 pub fn secret_set(name: &str, value: &str) -> Result<()> {
     session_cache().lock().unwrap().invalidate();
-    keyring::Entry::new(SERVICE, name)?.set_password(value)?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        file_store::set(name, value);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        keyring::Entry::new(SERVICE, name)?.set_password(value)?;
+        Ok(())
+    }
 }
 pub fn secret_delete(name: &str) {
     session_cache().lock().unwrap().invalidate();
-    if let Ok(entry) = keyring::Entry::new(SERVICE, name) {
-        let _ = entry.delete_credential();
+    #[cfg(target_os = "macos")]
+    {
+        file_store::delete(name);
+    }
+    #[cfg(not(target_os = "macos"))]
+    for service in [SERVICE, LEGACY_SERVICE] {
+        if let Ok(entry) = keyring::Entry::new(service, name) {
+            let _ = entry.delete_credential();
+        }
     }
 }
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("SampleVault/",env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("R9-CLOUD/",env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
@@ -70,7 +223,7 @@ pub fn client() -> reqwest::Client {
 }
 pub(crate) fn owner_pilot() -> bool {
     cfg!(all(dev, debug_assertions))
-        && std::env::var_os("SAMPLEVAULT_OWNER_PILOT").is_some_and(|value| value == "1")
+        && r9_cloud_library::env::var_os("OWNER_PILOT").is_some_and(|value| value == "1")
 }
 
 pub(crate) fn valid_media_origin(url: &url::Url) -> bool {
@@ -88,7 +241,7 @@ fn is_loopback_http(url: &url::Url) -> bool {
 
 /// Release builds always talk to the HTTPS API they were built for. Older installs
 /// saved the development default (`http://127.0.0.1:8787`); move them over once.
-pub fn migrate_release_api_url(library: &samplevault_library::Library) -> Result<()> {
+pub fn migrate_release_api_url(library: &r9_cloud_library::Library) -> Result<()> {
     if cfg!(debug_assertions) {
         return Ok(());
     }
@@ -239,6 +392,53 @@ pub async fn request(
     )
     .await
 }
+/// Download an authenticated binary GET straight to a file, streaming so there
+/// is no in-memory size cap: a project archive can be large. Returns the byte
+/// count written. Uses a dedicated client without the shared one's 300s request
+/// timeout — a big project can take minutes.
+pub async fn download_to_file(
+    state: &State,
+    path: &str,
+    dest: &std::path::Path,
+    max_bytes: u64,
+) -> Result<u64> {
+    use tokio::io::AsyncWriteExt;
+    let settings = state.library.settings()?;
+    let url = api_url(&settings, path)?;
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("R9-CLOUD/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut req = http.get(url);
+    if let Some(token) = access_token(&settings, &state.http).await? {
+        req = req.bearer_auth(token);
+    }
+    let mut resp = req
+        .send()
+        .await
+        .context("Cannot reach the backend. Check the API URL and server status.")?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let value: Value = serde_json::from_str(&body)
+            .unwrap_or_else(|_| json!({"error": format!("Server returned HTTP {}", status.as_u16())}));
+        return Err(HttpFailure::from_body(status, &value).into());
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut total: u64 = 0;
+    while let Some(chunk) = resp.chunk().await? {
+        total += chunk.len() as u64;
+        ensure!(total <= max_bytes, "Project is too large to download");
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(total)
+}
+
 pub(crate) fn auth_base(settings: &Settings) -> Result<String> {
     let url = url::Url::parse(&settings.supabase_url)
         .context("Cannot start sign-in. Ask the workspace Owner to check the connection.")?;
@@ -363,6 +563,8 @@ pub(crate) async fn verified_session(
     Ok(session)
 }
 
+// Only development builds keep a dev session; release builds never call this.
+#[cfg_attr(not(all(dev, debug_assertions)), allow(dead_code))]
 pub fn uses_dev_session() -> bool {
     #[cfg(all(dev, debug_assertions))]
     return crate::dev_session::enabled();
@@ -429,13 +631,33 @@ async fn dev_access_token(settings: &Settings, http: &reqwest::Client) -> Result
     // A sign-in or sign-out superseded this refresh.
     Ok(None)
 }
+/// The server no longer knows this session: only signing in again helps.
+/// Anything else (offline, busy, rate limited) may pass by itself.
+fn session_ended(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpFailure>().is_some_and(|failure| {
+        matches!(failure.status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::BAD_REQUEST)
+    })
+}
+
+/// How long to leave the server alone after a renewal failed. Every request the
+/// app makes needs a token, so without a pause each one would try again.
+const RENEWAL_PAUSE: Duration = Duration::from_secs(20);
+#[derive(Default)]
+struct RenewalPause(Option<std::time::Instant>);
+impl RenewalPause {
+    fn active(&self, now: std::time::Instant) -> bool {
+        self.0.is_some_and(|failed| now.duration_since(failed) < RENEWAL_PAUSE)
+    }
+}
+static RENEWAL: std::sync::Mutex<RenewalPause> = std::sync::Mutex::new(RenewalPause(None));
+
 #[cfg(test)]
 tokio::task_local!{pub(crate) static FORBID_AUTH_LOOKUP:bool;}
 pub async fn access_token(settings: &Settings, http: &reqwest::Client) -> Result<Option<String>> {
     #[cfg(test)]
     anyhow::ensure!(!FORBID_AUTH_LOOKUP.try_with(|v|*v).unwrap_or(false),"Public metadata must not consult session credentials");
     #[cfg(test)]
-    if let Some(path)=std::env::var_os("SAMPLEVAULT_TEST_SESSION_FILE"){
+    if let Some(path)=r9_cloud_library::env::var_os("TEST_SESSION_FILE"){
         let path=std::path::PathBuf::from(path);
         ensure!(!path.is_symlink()&&path.is_file(),"Invalid private test session path");
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;ensure!(std::fs::metadata(&path)?.permissions().mode()&0o077==0,"Test session must be private");}
@@ -478,7 +700,27 @@ pub async fn access_token(settings: &Settings, http: &reqwest::Client) -> Result
         tokio::time::timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move||{let _permit=permit;clear_keychain();})).await.context("Unlock Keychain and try again")??;
         return Ok(None)
     };
-    let tokens = refresh_tokens(settings, http, &refresh).await?;
+    let renewal = || RENEWAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure!(!renewal().active(std::time::Instant::now()), AUTH_UNAVAILABLE);
+    let tokens = match refresh_tokens(settings, http, &refresh).await {
+        Ok(tokens) => tokens,
+        Err(error) if session_ended(&error) => {
+            tracing::info!("The saved session has ended; sign in again");
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                // A sign-in may have finished meanwhile: remove only this session.
+                if secret_get("refresh_token").as_deref() == Some(refresh.as_str()) {
+                    clear_keychain();
+                }
+            }).await?;
+            return Ok(None);
+        }
+        Err(error) => {
+            renewal().0 = Some(std::time::Instant::now());
+            return Err(error);
+        }
+    };
+    renewal().0 = None;
     let access=tokens["access_token"].as_str().context("Missing refreshed session")?.to_owned();
     let settings = settings.clone();
     tokio::time::timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move||{let _permit=permit;save_keychain_tokens(&settings,&tokens)})).await.context("Unlock Keychain and try again")???;
@@ -564,6 +806,19 @@ mod tests {
             "Cloud sign-in is paused because the Supabase data transfer quota was exceeded."
         );
         server.await.unwrap();
+    }
+
+    #[test]
+    fn only_a_refused_session_is_forgotten_and_other_failures_pause() {
+        let failure = |status| anyhow::Error::from(HttpFailure { status, code: None, message: String::new() });
+        assert!(session_ended(&failure(reqwest::StatusCode::UNAUTHORIZED)));
+        assert!(!session_ended(&failure(reqwest::StatusCode::TOO_MANY_REQUESTS)));
+        assert!(!session_ended(&failure(reqwest::StatusCode::BAD_GATEWAY)));
+        assert!(!session_ended(&anyhow::anyhow!("offline")));
+        let now = std::time::Instant::now();
+        assert!(!RenewalPause::default().active(now));
+        assert!(RenewalPause(Some(now)).active(now + Duration::from_secs(5)));
+        assert!(!RenewalPause(Some(now)).active(now + RENEWAL_PAUSE));
     }
 
     #[test]

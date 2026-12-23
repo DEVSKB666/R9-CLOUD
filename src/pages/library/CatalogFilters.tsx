@@ -1,6 +1,7 @@
 import { SavedFilters } from "./SavedFilters";
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, Minus, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, Disc3, Drum, Gauge, Minus, Music2, Repeat, X } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -37,7 +38,10 @@ export function CatalogFilters({ w }: { w: Workspace }) {
   });
   useEffect(() => {
     let active = true;
-    const timer = window.setTimeout(() => void call<Facets>("library_facets", { query: JSON.parse(facetQuery) })
+    let timer = 0;
+    // A busy library (first sync, classification) can fail a read: try again
+    // a few times so the sound types do not stay empty until the next change.
+    const load = (attempt: number) => void call<Facets>("library_facets", { query: JSON.parse(facetQuery) })
       .then((v) => {
         if (
           active &&
@@ -48,7 +52,10 @@ export function CatalogFilters({ w }: { w: Workspace }) {
         )
           setFacets(v);
       })
-      .catch(() => {}), 150);
+      .catch(() => {
+        if (active && attempt < 3) timer = window.setTimeout(() => load(attempt + 1), 2000 * (attempt + 1));
+      });
+    timer = window.setTimeout(() => load(0), 150);
     return () => {
       active = false;
       window.clearTimeout(timer);
@@ -67,12 +74,21 @@ export function CatalogFilters({ w }: { w: Workspace }) {
   };
   const patch = (value: Partial<Query>) =>
     w.setQuery((q) => ({ ...q, ...value, offset: 0 }));
+  const filterIcons: Record<string, LucideIcon> = {
+    instrument: Drum,
+    genre: Disc3,
+    key: Music2,
+    bpm: Gauge,
+    kind: Repeat,
+  };
   const menu = (
     id: string,
     label: string,
     active: boolean,
     body: React.ReactNode,
-  ) => (
+  ) => {
+    const Icon = filterIcons[id];
+    return (
     <GlassPopover
       key={id}
       label={label}
@@ -84,14 +100,16 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           className={`catalog-filter ${active ? "active" : ""}`}
           aria-label={t(label)}
         >
+          {Icon && <Icon size={15} className="catalog-filter-lead" aria-hidden="true" />}
           {t(label)}
-          <ChevronDown size={14} />
+          <ChevronDown size={14} className="catalog-filter-caret" />
         </button>
       }
     >
       {body}
     </GlassPopover>
-  );
+    );
+  };
   const options = (
     field: "instrument" | "genre" | "kind",
     values: string[],

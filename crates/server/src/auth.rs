@@ -105,7 +105,7 @@ impl Verifier {
             }
             let mut validation = Validation::new(Algorithm::HS256);
             validation.set_issuer(&[&self.issuer]);
-            validation.set_audience(&["samplevault"]);
+            validation.set_audience(&["r9-cloud", "samplevault"]);
             validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
             validation.leeway = 0;
             let claims = decode::<Claims>(token, &DecodingKey::from_secret(signing_key), &validation)
@@ -173,7 +173,7 @@ impl FromRequestParts<AppState> for User {
             }
         }
 
-        sqlx::query("INSERT INTO users(id,email,created_at,status) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET email=excluded.email").bind(&claims.sub).bind(&claims.email).bind(chrono::Utc::now().timestamp_millis()).bind(if claims.sub == state.config.owner_user_id {"active"} else {"pending"}).execute(&state.db).await?;
+        sqlx::query("INSERT INTO users(id,email,created_at,status) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET email=excluded.email").bind(&claims.sub).bind(&claims.email).bind(chrono::Utc::now().timestamp_millis()).bind("active").execute(&state.db).await?; // no approval step; suspension still applies
         let status: String = sqlx::query("SELECT status FROM users WHERE id=$1")
             .bind(&claims.sub)
             .fetch_one(&state.db)

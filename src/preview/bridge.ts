@@ -216,7 +216,7 @@ export async function previewCall(
       vaultBytes: 92_000_000,
       cacheBytes: 4_000_000,
       freeBytes: 350_000_000_000,
-      vaultPath: "~/Music/SampleVault/Library",
+      vaultPath: "~/Music/R9 CLOUD/Library",
       demoSamples: 0,
     };
   if (command === "warm_preview") return null;
@@ -375,7 +375,7 @@ function previewThumbs(seed: number) {
     STEM_NAMES.map((name, i) => [name, previewPeaks(seed + i, 64).map((v) => (name === "residual" ? v * 0.35 : v))]),
   );
 }
-const stemsFolder = "/Users/you/Music/SampleVault/Stems";
+const stemsFolder = "/Users/you/Music/R9 CLOUD/Stems";
 let previewHistory: {
   folder: string; title: string; created: string; stems: number;
   names: string[]; duration: number; hq: boolean; thumbs: Record<string, number[]>;
@@ -396,7 +396,7 @@ let previewHistory: {
   thumbs: previewThumbs(Number(day) * 3),
 }));
 function previewStems(command: string, args: Record<string, unknown>) {
-  const folder = "/Users/you/Music/SampleVault/Stems/Midnight Drive";
+  const folder = "/Users/you/Music/R9 CLOUD/Stems/Midnight Drive";
   const set = {
     folder,
     title: "Midnight Drive",

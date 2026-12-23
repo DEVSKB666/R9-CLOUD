@@ -1,7 +1,7 @@
 """Check the app's Basic Pitch port against Spotify's own code.
 
     python -m venv .venv && .venv/bin/pip install onnxruntime numpy scipy librosa pretty_midi && .venv/bin/pip install --no-deps basic-pitch
-    R9_DUMP=/tmp/p cargo test -p samplevault-library --lib notes_ai::tests::dump -- --ignored
+    R9_DUMP=/tmp/p cargo test -p r9-cloud-library --lib notes_ai::tests::dump -- --ignored
     .venv/bin/python tools/notes-ai/parity.py /tmp/p crates/library/models/basic-pitch/nmp.onnx
 """
 import json, sys, numpy as np, onnxruntime as ort

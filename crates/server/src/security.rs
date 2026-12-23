@@ -20,15 +20,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use base64::Engine;
 
 // ── R2 storage ──────────────────────────────────────────────────────────────
 
 const R2_PREFIX: &str = "security-screenshots";
-const MAX_SCREENSHOT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
-
-fn r2_key(id: &str) -> String {
-    format!("{R2_PREFIX}/{id}.png")
-}
+const MAX_SCREENSHOT_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -139,7 +136,7 @@ pub async fn report(
     Ok(Json(json!({"ok": true, "id": payload.client_event_id})))
 }
 
-/// `POST /v1/security/screenshot` — Client uploads a screenshot PNG.
+/// `POST /v1/security/screenshot` — Client uploads a screenshot (JPEG or PNG).
 /// Query params: `event_id`, `monitor_index`.
 pub async fn upload_screenshot(
     State(s): State<AppState>,
@@ -148,12 +145,17 @@ pub async fn upload_screenshot(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     if body.len() > MAX_SCREENSHOT_BYTES || body.len() < 8 {
-        return Err(ApiError::bad("Screenshot must be 8 bytes – 8 MiB"));
+        return Err(ApiError::bad("Screenshot must be 8 bytes – 16 MiB"));
     }
-    // Validate PNG magic.
-    if &body[..4] != b"\x89PNG" {
-        return Err(ApiError::bad("Screenshot must be PNG format"));
+    // Validate JPEG or PNG magic.
+    let is_jpeg = body.starts_with(b"\xFF\xD8");
+    let is_png = body.starts_with(b"\x89PNG");
+    if !is_jpeg && !is_png {
+        return Err(ApiError::bad("Screenshot must be JPEG or PNG"));
     }
+    let content_type = if is_jpeg { "image/jpeg" } else { "image/png" };
+    let ext = if is_jpeg { "jpg" } else { "png" };
+
     // Verify the event belongs to this user.
     let owner: Option<String> = sqlx::query_scalar(
         "SELECT user_id FROM security_events WHERE id=$1",
@@ -168,25 +170,31 @@ pub async fn upload_screenshot(
     }
 
     let screenshot_id = uuid::Uuid::new_v4().to_string();
-    let key = r2_key(&screenshot_id);
     let monitor_index = q.monitor_index.unwrap_or(0);
-
-    // Upload to R2.
-    let put_url = crate::storage::presign(&s.config, "PUT", &key, 120)?;
-    let response = s
-        .http
-        .put(&put_url)
-        .header("content-type", "image/png")
-        .body(body.to_vec())
-        .send()
-        .await
-        .map_err(|_| ApiError::config("Screenshot storage"))?;
-    if !response.status().is_success() {
-        return Err(ApiError::config("Screenshot upload failed"));
-    }
-
     let ts = now();
     let sha = hex::encode(Sha256::digest(&body));
+
+    // Try R2 first; fall back to base64 in DB if R2 is not configured.
+    let storage_key = if s.config.storage_ready() {
+        let key = format!("{R2_PREFIX}/{screenshot_id}.{ext}");
+        let put_url = crate::storage::presign(&s.config, "PUT", &key, 120)?;
+        let response = s.http
+            .put(&put_url)
+            .header("content-type", content_type)
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(|_| ApiError::config("Screenshot storage"))?;
+        if !response.status().is_success() {
+            return Err(ApiError::config("Screenshot upload failed"));
+        }
+        key
+    } else {
+        // Fallback: store as base64 data URL in DB
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&body);
+        format!("data:{content_type};base64,{b64}")
+    };
+
     sqlx::query(
         "INSERT INTO security_screenshots (id, event_id, monitor_index, file_size, sha256, storage_key, created_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -196,7 +204,7 @@ pub async fn upload_screenshot(
     .bind(monitor_index)
     .bind(body.len() as i64)
     .bind(&sha)
-    .bind(&key)
+    .bind(&storage_key)
     .bind(ts)
     .execute(&s.db)
     .await?;
@@ -215,40 +223,34 @@ pub async fn events(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
 
-    // Build dynamic WHERE with positional params.
+    // Build dynamic WHERE with positional params. Each text filter binds the next
+    // positional parameter (${n} where n = binds.len() after the push).
     let mut conditions: Vec<String> = Vec::new();
-    let mut idx = 1usize;
     let mut binds: Vec<String> = Vec::new();
 
     if let Some(ref user_id) = q.user_id {
-        conditions.push(format!("e.user_id = ${idx}"));
+        conditions.push(format!("e.user_id = ${}", binds.len() + 1));
         binds.push(user_id.clone());
-        idx += 1;
     }
     if let Some(ref event_type) = q.event_type {
-        conditions.push(format!("e.event_type = ${idx}"));
+        conditions.push(format!("e.event_type = ${}", binds.len() + 1));
         binds.push(event_type.clone());
-        idx += 1;
     }
     if let Some(ref severity) = q.severity {
-        conditions.push(format!("e.severity = ${idx}"));
+        conditions.push(format!("e.severity = ${}", binds.len() + 1));
         binds.push(severity.clone());
-        idx += 1;
     }
     if let Some(ref machine_id) = q.machine_id {
-        conditions.push(format!("e.machine_id = ${idx}"));
+        conditions.push(format!("e.machine_id = ${}", binds.len() + 1));
         binds.push(machine_id.clone());
-        idx += 1;
     }
+    // created_at bounds are i64; inline them so the comparison stays bigint on
+    // Postgres (a text-bound parameter errors: bigint >= text has no operator).
     if let Some(start) = q.start {
-        conditions.push(format!("e.created_at >= ${idx}"));
-        binds.push(start.to_string());
-        idx += 1;
+        conditions.push(format!("e.created_at >= {start}"));
     }
     if let Some(end) = q.end {
-        conditions.push(format!("e.created_at <= ${idx}"));
-        binds.push(end.to_string());
-        idx += 1;
+        conditions.push(format!("e.created_at <= {end}"));
     }
 
     let where_clause = if conditions.is_empty() {
@@ -257,6 +259,8 @@ pub async fn events(
         format!("WHERE {}", conditions.join(" AND "))
     };
 
+    // limit and offset are clamped integers; inline them. Postgres rejects a
+    // text-bound LIMIT/OFFSET ("argument of LIMIT must be type bigint").
     let sql = format!(
         "SELECT e.id, e.user_id, e.event_type, e.severity, e.details, e.machine_id, \
          e.ip_address, e.created_at, \
@@ -265,15 +269,13 @@ pub async fn events(
          LEFT JOIN users u ON u.id = e.user_id \
          {where_clause} \
          ORDER BY e.created_at DESC \
-         LIMIT ${idx} OFFSET ${}",
-        idx + 1
+         LIMIT {limit} OFFSET {offset}"
     );
 
     let mut query = sqlx::query(&sql);
     for b in &binds {
         query = query.bind(b);
     }
-    query = query.bind(limit).bind(offset);
     let rows = query.fetch_all(&s.db).await?;
 
     let mut events = Vec::with_capacity(rows.len());
@@ -345,28 +347,28 @@ pub async fn stats(
          count(DISTINCT user_id) AS unique_users, \
          count(DISTINCT machine_id) AS unique_machines, \
          count(DISTINCT ip_address) AS unique_ips, \
-         count(*) FILTER (WHERE severity='Critical') AS critical, \
-         count(*) FILTER (WHERE severity='High') AS high, \
-         count(*) FILTER (WHERE event_type='DebuggerDetected') AS debugger, \
-         count(*) FILTER (WHERE event_type='SuspiciousProcess') AS suspicious_process \
+         sum(CASE WHEN severity='Critical' THEN 1 ELSE 0 END) AS critical, \
+         sum(CASE WHEN severity='High' THEN 1 ELSE 0 END) AS high, \
+         sum(CASE WHEN event_type='DebuggerDetected' THEN 1 ELSE 0 END) AS debugger, \
+         sum(CASE WHEN event_type='SuspiciousProcess' THEN 1 ELSE 0 END) AS suspicious_process \
          FROM security_events",
     )
     .fetch_one(&s.db)
     .await?;
 
     Ok(Json(json!({
-        "totalEvents": row.try_get::<i64, _>("total")?,
-        "uniqueUsers": row.try_get::<i64, _>("unique_users")?,
-        "uniqueMachines": row.try_get::<i64, _>("unique_machines")?,
-        "uniqueIps": row.try_get::<i64, _>("unique_ips")?,
-        "criticalCount": row.try_get::<i64, _>("critical")?,
-        "highCount": row.try_get::<i64, _>("high")?,
-        "debuggerCount": row.try_get::<i64, _>("debugger")?,
-        "suspiciousProcessCount": row.try_get::<i64, _>("suspicious_process")?,
+        "totalEvents": row.try_get::<i64, _>("total").unwrap_or(0),
+        "uniqueUsers": row.try_get::<i64, _>("unique_users").unwrap_or(0),
+        "uniqueMachines": row.try_get::<i64, _>("unique_machines").unwrap_or(0),
+        "uniqueIps": row.try_get::<i64, _>("unique_ips").unwrap_or(0),
+        "criticalCount": row.try_get::<i64, _>("critical").unwrap_or(0),
+        "highCount": row.try_get::<i64, _>("high").unwrap_or(0),
+        "debuggerCount": row.try_get::<i64, _>("debugger").unwrap_or(0),
+        "suspiciousProcessCount": row.try_get::<i64, _>("suspicious_process").unwrap_or(0),
     })))
 }
 
-/// `GET /v1/admin/security/screenshot/{id}` — presigned R2 URL for a screenshot.
+/// `GET /v1/admin/security/screenshot/{id}` — presigned R2 URL or data URL for a screenshot.
 pub async fn screenshot_url(
     State(s): State<AppState>,
     _staff: rbac::Staff<rbac::perm::SecurityManage>,
@@ -379,6 +381,11 @@ pub async fn screenshot_url(
     .fetch_optional(&s.db)
     .await?;
     let key = key.ok_or_else(|| ApiError::bad("Screenshot not found"))?;
+
+    // base64 fallback: storage_key เริ่มด้วย "data:" → return ตรง
+    if key.starts_with("data:") {
+        return Ok(Json(json!({"url": key})));
+    }
 
     let url = crate::storage::presign(&s.config, "GET", &key, 300)?;
     Ok(Json(json!({"url": url})))
@@ -394,7 +401,7 @@ pub async fn users_summary(
          count(*) AS event_count, \
          count(DISTINCT e.machine_id) AS machine_count, \
          count(DISTINCT e.ip_address) AS ip_count, \
-         count(*) FILTER (WHERE e.severity IN ('High','Critical')) AS alert_count, \
+         sum(CASE WHEN e.severity IN ('High','Critical') THEN 1 ELSE 0 END) AS alert_count, \
          min(e.created_at) AS first_seen, \
          max(e.created_at) AS last_seen \
          FROM security_events e \
@@ -494,15 +501,11 @@ fn validate_severity(s: &str) -> ApiResult<()> {
 
 pub fn routes() -> axum::Router<AppState> {
     use axum::routing::{get, post};
-    use tower_http::limit::RequestBodyLimitLayer;
 
     axum::Router::new()
         // Client endpoints (any authenticated user).
         .route("/v1/security/report", post(report))
-        .route(
-            "/v1/security/screenshot",
-            post(upload_screenshot).layer(RequestBodyLimitLayer::new(MAX_SCREENSHOT_BYTES)),
-        )
+        // screenshot route อยู่ใน lib.rs เพราะต้องตั้ง body limit แยก
         // Admin endpoints (Staff<SecurityManage>).
         .route("/v1/admin/security/events", get(events))
         .route("/v1/admin/security/stats", get(stats))

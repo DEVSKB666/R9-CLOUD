@@ -1,5 +1,5 @@
 //! Synthetic range-I/O comparison. No network latency or full extraction throughput claims.
-use samplevault_library::archive;
+use r9_cloud_library::archive;
 use std::{
     collections::VecDeque,
     io::{Cursor, Read, Seek, SeekFrom, Write},

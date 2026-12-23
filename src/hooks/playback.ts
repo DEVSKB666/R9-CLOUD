@@ -14,7 +14,13 @@ let snapshot = idle;
 let rowSnapshot = { playing: false, progress: 0 };
 const inactiveRow = Object.freeze({ playing: false, progress: 0 });
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** How often the player is asked for its state: often enough for a smooth
+ *  playhead while a sound plays or loads, rarely otherwise. Anything the user
+ *  starts here speeds it up at once (`quicken`). */
+const BUSY_MS = 120;
+const IDLE_MS = 1000;
+let wait = IDLE_MS;
 let polling = false;
 let desiredSample: string | undefined;
 let selectionEpoch = 0;
@@ -22,6 +28,21 @@ let requestSequence = Date.now();
 let requestedId = 0;
 let seekId = Date.now();
 let awaitingSeek: number | undefined;
+function busy() {
+  return snapshot.playing || desiredSample !== undefined || awaitingSeek !== undefined ||
+    snapshot.state === "connecting" || snapshot.state === "buffering" || snapshot.state === "seeking";
+}
+function schedule() {
+  clearTimeout(timer);
+  timer = undefined;
+  if (!listeners.size) return;
+  wait = busy() && document.visibilityState !== "hidden" ? BUSY_MS : IDLE_MS;
+  timer = setTimeout(() => void poll().finally(schedule), wait);
+}
+/** Something was just started or changed: do not wait out an idle pause. */
+function quicken() {
+  if (listeners.size && wait !== BUSY_MS) schedule();
+}
 export function beginPlaybackSelection(id: string) {
   desiredSample = id;
   requestedId = requestSequence = Math.max(requestSequence + 1, Date.now());
@@ -31,6 +52,7 @@ export function beginPlaybackSelection(id: string) {
     position: 0, duration: 0, error: null, errorKind: null };
   rowSnapshot = { playing: false, progress: 0 };
   listeners.forEach(f => f());
+  quicken();
   return requestedId;
 }
 export function failPlaybackSelection(id: string, requestId: number) {
@@ -71,14 +93,11 @@ async function poll() {
 }
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (!timer) {
-    void poll();
-    timer = setInterval(() => void poll(), 120);
-  }
+  if (listeners.size === 1) void poll().finally(schedule);
   return () => {
     listeners.delete(listener);
     if (!listeners.size) {
-      clearInterval(timer);
+      clearTimeout(timer);
       timer = undefined;
     }
   };
@@ -113,12 +132,12 @@ export async function controlPlayback(action: string, value?: number) {
       await call("playback_control", { action, value, requestId: request, seekId: id });
     } finally {
       if (awaitingSeek === id) awaitingSeek = undefined;
-      void poll();
+      void poll().finally(quicken);
     }
     return;
   }
   await call("playback_control", { action, value: value ?? null, requestId: request });
-  void poll();
+  void poll().finally(quicken);
 }
 
 // Share one intent timer across virtualized rows; crossing rows cancels stale intent.
