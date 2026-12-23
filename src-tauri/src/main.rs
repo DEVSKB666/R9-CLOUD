@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod downloader;
 mod listen_source;
 mod stream_player;
 mod appearance;
@@ -757,6 +758,11 @@ fn main() {
             }
             app.manage(state.clone());
             app.manage(security_monitor);
+            // Music downloader manager — yt-dlp + ffmpeg bundled in app data.
+            let dl_manager = std::sync::Arc::new(
+                downloader::manager::DownloadManager::new(data.clone()),
+            );
+            app.manage(dl_manager);
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;
@@ -881,6 +887,19 @@ fn main() {
             security::commands::security_get_events,
             security::commands::security_clear_events,
             security::commands::security_perform_full_check,
+            downloader::commands::downloader_search,
+            downloader::commands::downloader_search_url,
+            downloader::commands::downloader_enqueue,
+            downloader::commands::downloader_list_jobs,
+            downloader::commands::downloader_clear_finished,
+            downloader::commands::downloader_cancel,
+            downloader::commands::downloader_get_dir,
+            downloader::commands::downloader_set_dir,
+            downloader::commands::downloader_status,
+            downloader::commands::downloader_init,
+            downloader::commands::downloader_choose_dir,
+            downloader::commands::downloader_reveal,
+            downloader::commands::downloader_retry,
         ])
         .build(tauri::generate_context!())
         .expect("R9-CLOUD failed to launch")
