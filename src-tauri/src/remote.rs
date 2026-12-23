@@ -631,6 +631,26 @@ async fn dev_access_token(settings: &Settings, http: &reqwest::Client) -> Result
     // A sign-in or sign-out superseded this refresh.
     Ok(None)
 }
+/// The server no longer knows this session: only signing in again helps.
+/// Anything else (offline, busy, rate limited) may pass by itself.
+fn session_ended(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpFailure>().is_some_and(|failure| {
+        matches!(failure.status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::BAD_REQUEST)
+    })
+}
+
+/// How long to leave the server alone after a renewal failed. Every request the
+/// app makes needs a token, so without a pause each one would try again.
+const RENEWAL_PAUSE: Duration = Duration::from_secs(20);
+#[derive(Default)]
+struct RenewalPause(Option<std::time::Instant>);
+impl RenewalPause {
+    fn active(&self, now: std::time::Instant) -> bool {
+        self.0.is_some_and(|failed| now.duration_since(failed) < RENEWAL_PAUSE)
+    }
+}
+static RENEWAL: std::sync::Mutex<RenewalPause> = std::sync::Mutex::new(RenewalPause(None));
+
 #[cfg(test)]
 tokio::task_local!{pub(crate) static FORBID_AUTH_LOOKUP:bool;}
 pub async fn access_token(settings: &Settings, http: &reqwest::Client) -> Result<Option<String>> {
@@ -680,7 +700,27 @@ pub async fn access_token(settings: &Settings, http: &reqwest::Client) -> Result
         tokio::time::timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move||{let _permit=permit;clear_keychain();})).await.context("Unlock Keychain and try again")??;
         return Ok(None)
     };
-    let tokens = refresh_tokens(settings, http, &refresh).await?;
+    let renewal = || RENEWAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure!(!renewal().active(std::time::Instant::now()), AUTH_UNAVAILABLE);
+    let tokens = match refresh_tokens(settings, http, &refresh).await {
+        Ok(tokens) => tokens,
+        Err(error) if session_ended(&error) => {
+            tracing::info!("The saved session has ended; sign in again");
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                // A sign-in may have finished meanwhile: remove only this session.
+                if secret_get("refresh_token").as_deref() == Some(refresh.as_str()) {
+                    clear_keychain();
+                }
+            }).await?;
+            return Ok(None);
+        }
+        Err(error) => {
+            renewal().0 = Some(std::time::Instant::now());
+            return Err(error);
+        }
+    };
+    renewal().0 = None;
     let access=tokens["access_token"].as_str().context("Missing refreshed session")?.to_owned();
     let settings = settings.clone();
     tokio::time::timeout(Duration::from_secs(10),tokio::task::spawn_blocking(move||{let _permit=permit;save_keychain_tokens(&settings,&tokens)})).await.context("Unlock Keychain and try again")???;
@@ -766,6 +806,19 @@ mod tests {
             "Cloud sign-in is paused because the Supabase data transfer quota was exceeded."
         );
         server.await.unwrap();
+    }
+
+    #[test]
+    fn only_a_refused_session_is_forgotten_and_other_failures_pause() {
+        let failure = |status| anyhow::Error::from(HttpFailure { status, code: None, message: String::new() });
+        assert!(session_ended(&failure(reqwest::StatusCode::UNAUTHORIZED)));
+        assert!(!session_ended(&failure(reqwest::StatusCode::TOO_MANY_REQUESTS)));
+        assert!(!session_ended(&failure(reqwest::StatusCode::BAD_GATEWAY)));
+        assert!(!session_ended(&anyhow::anyhow!("offline")));
+        let now = std::time::Instant::now();
+        assert!(!RenewalPause::default().active(now));
+        assert!(RenewalPause(Some(now)).active(now + Duration::from_secs(5)));
+        assert!(!RenewalPause(Some(now)).active(now + RENEWAL_PAUSE));
     }
 
     #[test]
