@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Supported streaming services.
+/// Supported streaming services and platforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
@@ -13,6 +13,16 @@ pub enum Service {
     Tidal,
     Qobuz,
     Deezer,
+    Tiktok,
+    Instagram,
+    Twitter,
+    Facebook,
+    Reddit,
+    Twitch,
+    Vimeo,
+    Dailymotion,
+    Bilibili,
+    Other,
 }
 
 impl Service {
@@ -27,7 +37,50 @@ impl Service {
             Self::Tidal => "Tidal",
             Self::Qobuz => "Qobuz",
             Self::Deezer => "Deezer",
+            Self::Tiktok => "TikTok",
+            Self::Instagram => "Instagram",
+            Self::Twitter => "Twitter/X",
+            Self::Facebook => "Facebook",
+            Self::Reddit => "Reddit",
+            Self::Twitch => "Twitch",
+            Self::Vimeo => "Vimeo",
+            Self::Dailymotion => "Dailymotion",
+            Self::Bilibili => "Bilibili",
+            Self::Other => "Other",
         }
+    }
+
+    pub fn is_video_platform(self) -> bool {
+        matches!(
+            self,
+            Self::Tiktok
+                | Self::Instagram
+                | Self::Twitter
+                | Self::Facebook
+                | Self::Reddit
+                | Self::Twitch
+                | Self::Vimeo
+                | Self::Dailymotion
+                | Self::Bilibili
+        )
+    }
+
+    pub fn is_music_platform(self) -> bool {
+        !self.is_video_platform() && self != Self::Other
+    }
+}
+
+/// Download mode — audio only or full video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadMode {
+    Audio,
+    Video,
+}
+
+impl Default for DownloadMode {
+    fn default() -> Self {
+        Self::Audio
     }
 }
 
@@ -41,11 +94,24 @@ pub enum Quality {
     High,
     /// Standard lossy — 256 kbps AAC or equivalent.
     Standard,
+    /// Best video quality (4K/1080p MP4).
+    BestVideo,
+    /// Standard video (720p MP4).
+    StandardVideo,
 }
 
 impl Default for Quality {
     fn default() -> Self {
         Self::Lossless
+    }
+}
+
+impl Quality {
+    pub fn mode(self) -> DownloadMode {
+        match self {
+            Self::BestVideo | Self::StandardVideo => DownloadMode::Video,
+            _ => DownloadMode::Audio,
+        }
     }
 }
 
@@ -85,14 +151,17 @@ pub struct DownloadJob {
     pub url: String,
     pub service: Service,
     pub quality: Quality,
+    pub mode: DownloadMode,
     pub status: DownloadStatus,
     /// 0.0 – 1.0
     pub progress: f64,
     /// Destination path once finished.
     pub output_path: Option<String>,
+    /// Cover art path once finished.
+    pub cover_path: Option<String>,
     /// Human-readable error when status == Failed.
     pub error: Option<String>,
-    /// Output format extension (e.g. "flac", "mp3").
+    /// Output format extension (e.g. "flac", "mp3", "mp4").
     pub format: Option<String>,
 }
 
@@ -104,4 +173,30 @@ pub struct ProgressEvent {
     pub progress: f64,
     pub output_path: Option<String>,
     pub error: Option<String>,
+}
+
+/// A completed download stored in local history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub service: Service,
+    pub quality: Quality,
+    pub format: String,
+    pub file_path: String,
+    pub file_size: u64,
+    pub cover_path: Option<String>,
+    pub source_url: String,
+    pub downloaded_at: String,
+}
+
+/// Storage information for the download directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageInfo {
+    pub download_dir: String,
+    pub total_files: u64,
+    pub total_size: u64,
+    pub total_size_human: String,
 }

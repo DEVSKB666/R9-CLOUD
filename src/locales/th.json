@@ -1579,5 +1579,11 @@
   "Clear finished": "ล้างรายการที่เสร็จ",
   "Download folder": "โฟลเดอร์ดาวน์โหลด",
   "Retrying download…": "กำลังลองดาวน์โหลดใหม่…",
-  "completed": "เสร็จแล้ว"
+  "completed": "เสร็จแล้ว",
+  "Music": "เพลง",
+  "Video": "วิดีโอ",
+  "No download history yet": "ยังไม่มีประวัติการดาวน์โหลด",
+  "Your completed downloads will appear here": "รายการดาวน์โหลดที่เสร็จแล้วจะแสดงที่นี่",
+  "Search videos or paste URL…": "ค้นหาวิดีโอหรือวาง URL…",
+  "Search videos or paste a URL to download": "ค้นหาวิดีโอหรือวาง URL เพื่อดาวน์โหลด"
 }
