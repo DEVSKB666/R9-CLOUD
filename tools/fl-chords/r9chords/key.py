@@ -104,12 +104,17 @@ def resolve(notes, beat_ticks, metric, root_choice=None, mode_choice=None, fl_ro
     """root_choice: 0-11 or None (auto). mode_choice: a SCALES name or None."""
     if root_choice is not None and mode_choice is not None:
         return Key(root_choice, mode_choice, True, "user")
-    if root_choice is None and mode_choice is None:
-        fl = from_fl_scale(fl_root, fl_helper)
-        if fl is not None:
-            return fl
     detected = detect(notes, beat_ticks, metric)
     hist = bass_histogram(notes, beat_ticks, metric)
+    if root_choice is None and mode_choice is None:
+        fl = from_fl_scale(fl_root, fl_helper)
+        # FL's piano-roll scale wins only when the bass is itself ambiguous.
+        # When the bass confidently spells a key, trust it: FL reports a scale
+        # highlight even when the producer set none (its default, and on Windows
+        # often not the song's key), which otherwise forced chords into the
+        # wrong key, the relative major/minor of a confident reading included.
+        if fl is not None and not detected.confident:
+            return fl
     if root_choice is not None:
         # Tonic given: pick the mode the bass agrees with most.
         mode = max(("major", "minor"), key=lambda m: sum(hist[(root_choice + s) % 12] for s in SCALES[m]))
