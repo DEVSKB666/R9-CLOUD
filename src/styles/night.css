@@ -568,6 +568,17 @@ h1, h2, h3,
   outline: 2px solid var(--signal) !important;
   outline-offset: 2px;
 }
+/* Text fields show focus through their own box (border + glow from the
+ * container's :focus-within), so they must not ALSO draw the outline ring —
+ * two overlapping gold rings looked like a bug. Buttons and links keep theirs. */
+input:focus,
+input:focus-visible,
+select:focus,
+select:focus-visible,
+textarea:focus,
+textarea:focus-visible {
+  outline: none !important;
+}
 
 /* ---------- Effects setting ---------------------------------------------- */
 .effects-choice {

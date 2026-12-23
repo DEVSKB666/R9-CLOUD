@@ -397,15 +397,11 @@ a {
   min-height: 0;
   padding: 18px 12px 12px;
 }
-/* The nav takes the free space and scrolls on its own when the window is too
- * short to show every item, so the lower pages and the footer (sign-in,
- * profile) stay reachable instead of being clipped by the sidebar. */
+/* Every main page stays visible without scrolling: the nav keeps its natural
+ * height, and the Recent packs list below takes the leftover space and scrolls
+ * instead. The footer (connection, Admin Web, settings, profile) is pinned. */
 .primary-nav {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
+  flex: 0 0 auto;
 }
 .brand {
   display: flex;
@@ -489,7 +485,10 @@ a {
 }
 .sidebar-recents {
   margin-top: 20px;
-  overflow: auto;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   min-height: 0;
 }
 .pack-nav-item .pack-art.small {

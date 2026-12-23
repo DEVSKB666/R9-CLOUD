@@ -1127,3 +1127,83 @@ button.dl-service-pill {
   max-height: 360px;
   overflow-y: auto;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Motion — results reveal when a search lands, a job slides in when queued,
+   and the one that is downloading breathes. All of it answers something the
+   person just did; none of it loops as idle decoration, and it is cut entirely
+   when the system asks for reduced motion.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+@keyframes dl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Search results fan in with a short stagger. Capped so a long list never
+ * delays its tail noticeably. */
+.dl-results-list .dl-result-card,
+.dl-history-list .dl-history-card {
+  animation: dl-rise 0.32s var(--ease) both;
+}
+.dl-results-list .dl-result-card:nth-child(1) { animation-delay: 0ms; }
+.dl-results-list .dl-result-card:nth-child(2) { animation-delay: 30ms; }
+.dl-results-list .dl-result-card:nth-child(3) { animation-delay: 60ms; }
+.dl-results-list .dl-result-card:nth-child(4) { animation-delay: 90ms; }
+.dl-results-list .dl-result-card:nth-child(5) { animation-delay: 120ms; }
+.dl-results-list .dl-result-card:nth-child(6) { animation-delay: 150ms; }
+.dl-results-list .dl-result-card:nth-child(7) { animation-delay: 180ms; }
+.dl-results-list .dl-result-card:nth-child(n + 8) { animation-delay: 200ms; }
+
+/* A newly queued download drops into the list. */
+.dl-queue-list .dl-job-card {
+  animation: dl-rise 0.28s var(--ease) both;
+}
+
+/* The cover lifts a touch under the pointer. */
+.dl-result-thumb img,
+.dl-job-thumb img {
+  transition: transform 0.25s var(--ease);
+}
+.dl-result-card:hover .dl-result-thumb img,
+.dl-job-card:hover .dl-job-thumb img {
+  transform: scale(1.06);
+}
+
+/* The download in flight shows a soft gold wash and a breathing cover ring. */
+@keyframes dl-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--svc-color, var(--signal)) 40%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--svc-color, var(--signal)) 0%, transparent); }
+}
+.dl-job-card.active,
+.dl-job-card:has(.dl-progress-ring) {
+  background: color-mix(in srgb, var(--signal) 5%, transparent);
+}
+.dl-job-card:has(.dl-progress-ring) .dl-job-thumb {
+  animation: dl-breathe 1.8s ease-in-out infinite;
+  border-radius: 7px;
+}
+
+/* The search button glows once it is armed. */
+.dl-search-button:not(:disabled) {
+  box-shadow: 0 2px 14px color-mix(in srgb, var(--signal) 32%, transparent);
+}
+.dl-search-button:not(:disabled):hover {
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--signal) 45%, transparent);
+  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-results-list .dl-result-card,
+  .dl-history-list .dl-history-card,
+  .dl-queue-list .dl-job-card,
+  .dl-job-card:has(.dl-progress-ring) .dl-job-thumb {
+    animation: none;
+  }
+  .dl-result-card:hover .dl-result-thumb img,
+  .dl-job-card:hover .dl-job-thumb img {
+    transform: none;
+  }
+}
