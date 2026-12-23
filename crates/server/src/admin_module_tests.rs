@@ -790,3 +790,27 @@ async fn improved_analysers_requeue_older_results_once() {
     assert_eq!(crate::reanalysis::audio(&s).await.unwrap(), 0);
     assert_eq!(state("waveform-v3:a:1").await, "failed");
 }
+
+/// Production only has the preview bucket: Project Library media must use it,
+/// and the main bucket must win where it exists.
+#[tokio::test]
+async fn project_media_falls_back_to_the_preview_bucket() {
+    let (_dir, s) = setup().await;
+    let mut config = (*s.config).clone();
+    for v in [&mut config.r2_account_id, &mut config.r2_bucket, &mut config.r2_access_key, &mut config.r2_secret_key] {
+        v.clear();
+    }
+    config.preview_r2_account_id.clear();
+    assert!(!crate::storage::project_storage_ready(&config));
+    assert!(crate::storage::presign_project(&config, "GET", "projects/a/b.wav", 60).is_err());
+    (config.preview_r2_account_id, config.preview_r2_bucket) = ("pacct".into(), "previews".into());
+    (config.preview_r2_access_key, config.preview_r2_secret_key) = ("k".into(), "s".into());
+    config.preview_public_url = "https://preview.example".into();
+    assert!(crate::storage::project_storage_ready(&config));
+    let url = crate::storage::presign_project(&config, "PUT", "projects/a/b.wav", 60).unwrap();
+    assert!(url.starts_with("https://pacct.r2.cloudflarestorage.com/previews/projects/a/b.wav?"), "{url}");
+    (config.r2_account_id, config.r2_bucket) = ("main".into(), "originals".into());
+    (config.r2_access_key, config.r2_secret_key) = ("k".into(), "s".into());
+    let url = crate::storage::presign_project(&config, "GET", "projects/a/b.wav", 60).unwrap();
+    assert!(url.starts_with("https://main.r2.cloudflarestorage.com/originals/"), "{url}");
+}

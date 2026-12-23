@@ -24,7 +24,7 @@ fn presign_get(s: &AppState, key: &str) -> Option<String> {
     if key.is_empty() {
         return None;
     }
-    storage::presign(&s.config, "GET", key, 3600).ok()
+    storage::presign_project(&s.config, "GET", key, 3600).ok()
 }
 
 async fn resolve(s: &AppState, token: &str) -> Option<String> {
