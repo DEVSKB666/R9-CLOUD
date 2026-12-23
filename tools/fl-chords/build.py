@@ -99,7 +99,7 @@ def build(output=OUTPUT):
     return output
 
 
-QUICK_HEADER = '''"""♫ R9 Chords to Next Pattern v{version} - one key: chords from the bass go into the next pattern.
+QUICK_HEADER = '''"""R9 Chords to Next Pattern v{version} - one key: chords from the bass go into the next pattern.
 
 Nothing to do here: press the R9-CLOUD shortcut in FL. Its "R9 Chords Link"
 MIDI script runs this from the piano roll's Tools menu and moves the chords into
@@ -133,6 +133,8 @@ def sync_app_copy():
         fresh = f.read()
     changed = False
     for path, text in ((APP_COPY, fresh), (LINK_COPY, build_link()), (QUICK_COPY, build_quick())):
+        if path != APP_COPY and not text.isascii():
+            raise SystemExit("build: %s must be plain ASCII (Windows may read it in the computer's own code page)" % path)
         current = None
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:

@@ -4,7 +4,7 @@
 """R9 Chords Link: one key in R9-CLOUD writes chords from the bass pattern into
 a new pattern, on the chords instrument. Nothing to set up in FL.
 
-R9-CLOUD installs this script and "♫ R9 Chords to Next Pattern" (a piano
+R9-CLOUD installs this script and "R9 Chords to Next Pattern" (a piano
 roll script) and opens a MIDI port named "R9 Chords"; "supportedDevices" above
 lets FL pick this script for that port.
 

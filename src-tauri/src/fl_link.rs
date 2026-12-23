@@ -388,11 +388,29 @@ pub fn quick_script_for(settings: &LinkSettings, armed_until: u64) -> String {
     script_with(bridge_body(settings, armed_until))
 }
 
+fn ascii_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
 fn script_with(body: Value) -> String {
     // JSON inside a Python r'''...''' string: a ''' in a value would end it early.
     let json = serde_json::to_string(&body)
         .unwrap_or_else(|_| "{}".into())
         .replace("'''", "\\u0027\\u0027\\u0027");
+    // Plain ASCII, whatever the names in it: on Windows the file may be read in
+    // the computer's own code page (874 in Thai), where other bytes are invalid.
+    let json = ascii_json(&json);
     QUICK_SCRIPT.replacen(QUICK_PLACEHOLDER, &format!("R9_SETTINGS = json.loads(r'''{json}''')"), 1)
 }
 
@@ -1078,6 +1096,16 @@ mod tests {
         for accelerator in [DEFAULT_SHORTCUT, "Alt+K", "Alt+Shift+C", "CommandOrControl+Alt+J", "Alt+Backquote", "Alt+E", "Alt+Minus", "Alt+F5", "Alt+Digit1", "Alt+1", "CommandOrControl+Shift+9"] {
             assert!(accelerator.parse::<Shortcut>().is_ok(), "{accelerator}");
         }
+    }
+
+    #[test]
+    fn scripts_put_in_fl_are_plain_ascii() {
+        assert!(LINK_SCRIPT.is_ascii() && QUICK_SCRIPT.is_ascii());
+        let settings = LinkSettings { chord_channel: "เปียโน \u{1F3B9}".into(), ..Default::default() };
+        let script = quick_script_for(&settings, 0);
+        assert!(script.is_ascii());
+        let json = script.split("json.loads(r'''").nth(1).unwrap().split("'''").next().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(json).unwrap()["chord_channel"], "เปียโน \u{1F3B9}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""♫ R9 Chords to Next Pattern v1.0.0 - one key: chords from the bass go into the next pattern.
+"""R9 Chords to Next Pattern v1.0.0 - one key: chords from the bass go into the next pattern.
 
 Nothing to do here: press the R9-CLOUD shortcut in FL. Its "R9 Chords Link"
 MIDI script runs this from the piano roll's Tools menu and moves the chords into
@@ -1330,7 +1330,7 @@ def bass_from_chords(chords, velocity=0.85):
 
 
 # ==================== quick_entry ====================
-"""♫ R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
+"""R9 Chords to Next Pattern: the one-key piano roll script (no dialog).
 
 FL's "R9 Chords Link" MIDI script runs it from the piano roll's Tools menu when
 R9-CLOUD's shortcut is pressed (its name sorts last there), twice, in the new
