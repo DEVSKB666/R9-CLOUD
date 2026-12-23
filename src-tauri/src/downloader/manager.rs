@@ -1,93 +1,103 @@
-//! Download manager — queue, concurrency, progress events, history, storage.
+//! Download manager: queue, progress events, history and the download folder.
 
 use crate::downloader::types::*;
-use crate::downloader::ytdlp;
-use anyhow::Result;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use crate::downloader::ytdlp::{self, Tools};
+use anyhow::{Context, Result};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 /// Maximum concurrent downloads.
 const MAX_CONCURRENT: usize = 3;
 
 /// Central download manager shared via Tauri state.
 pub struct DownloadManager {
-    /// App data directory for storing binaries and downloads.
-    pub app_data: PathBuf,
-    /// User-configured download directory.
+    /// App data directory for the programs, history and unfinished downloads.
+    app_data: PathBuf,
+    /// Where finished files go.
     pub download_dir: RwLock<PathBuf>,
-    /// All known jobs (keyed by job id).
     jobs: RwLock<HashMap<String, DownloadJob>>,
-    /// Queue of job IDs waiting to start.
-    queue: Mutex<Vec<String>>,
-    /// Currently running download count.
-    active: Mutex<usize>,
-    /// Cached path to yt-dlp binary (set after first ensure).
-    ytdlp_bin: Mutex<Option<PathBuf>>,
-    /// Cached path to ffmpeg binary.
-    ffmpeg_bin: Mutex<Option<PathBuf>>,
+    /// Stops the job with this id.
+    stops: Mutex<HashMap<String, CancellationToken>>,
+    queue: Mutex<VecDeque<String>>,
+    active: AtomicUsize,
+    order: AtomicU64,
+    /// Set once the programs are known to be there.
+    tools: Mutex<Option<Tools>>,
+    /// One writer at a time, or entries would be lost.
+    history_lock: Mutex<()>,
 }
 
 impl DownloadManager {
-    pub fn new(app_data: PathBuf) -> Self {
-        let download_dir = app_data.join("downloads");
+    /// `default_dir` is used until the user picks a folder.
+    pub fn new(app_data: PathBuf, default_dir: PathBuf) -> Self {
+        // Pieces of downloads that were running when the app closed.
+        std::fs::remove_dir_all(app_data.join("download-work")).ok();
+        let chosen = std::fs::read_to_string(app_data.join("download-folder.txt")).ok().map(PathBuf::from);
         Self {
+            download_dir: RwLock::new(chosen.filter(|d| d.is_dir()).unwrap_or(default_dir)),
             app_data,
-            download_dir: RwLock::new(download_dir),
-            jobs: RwLock::new(HashMap::new()),
-            queue: Mutex::new(Vec::new()),
-            active: Mutex::new(0),
-            ytdlp_bin: Mutex::new(None),
-            ffmpeg_bin: Mutex::new(None),
+            jobs: RwLock::default(),
+            stops: Mutex::default(),
+            queue: Mutex::default(),
+            active: AtomicUsize::new(0),
+            order: AtomicU64::new(0),
+            tools: Mutex::default(),
+            history_lock: Mutex::default(),
         }
     }
 
-    /// Set a custom download directory.
-    pub async fn set_download_dir(&self, dir: PathBuf) {
+    /// Changes the download folder and remembers it.
+    pub async fn set_download_dir(&self, dir: PathBuf) -> Result<()> {
+        tokio::fs::write(self.app_data.join("download-folder.txt"), dir.to_string_lossy().as_bytes()).await?;
         *self.download_dir.write().await = dir;
+        Ok(())
     }
 
-    /// Get or install the yt-dlp binary.
-    pub async fn ytdlp_binary(&self) -> Result<PathBuf> {
-        let mut cached = self.ytdlp_bin.lock().await;
-        if let Some(ref p) = *cached {
-            return Ok(p.clone());
+    pub async fn ready(&self) -> bool {
+        self.tools.lock().await.is_some() || ytdlp::installed(&self.app_data).await
+    }
+
+    /// The programs downloads need, installed when missing.
+    pub async fn tools(&self) -> Result<Tools> {
+        let mut known = self.tools.lock().await;
+        if let Some(tools) = known.as_ref() {
+            return Ok(tools.clone());
         }
-        let p = ytdlp::ensure_ytdlp(&self.app_data).await?;
-        *cached = Some(p.clone());
-        Ok(p)
-    }
-
-    /// Get or install ffmpeg.
-    pub async fn ffmpeg_binary(&self) -> Result<PathBuf> {
-        let mut cached = self.ffmpeg_bin.lock().await;
-        if let Some(ref p) = *cached {
-            return Ok(p.clone());
+        let (ytdlp, ffmpeg, js_runtime) = tokio::join!(
+            ytdlp::ensure_ytdlp(&self.app_data),
+            ytdlp::ensure_ffmpeg(&self.app_data),
+            ytdlp::ensure_js_runtime(&self.app_data),
+        );
+        let js_runtime = js_runtime.inspect_err(|e| tracing::warn!(%e, "No JavaScript runtime")).ok();
+        let tools = Tools { ytdlp: ytdlp?, ffmpeg: ffmpeg?, js_runtime };
+        // Without a runtime YouTube often fails: look for one again next time.
+        if tools.js_runtime.is_some() {
+            *known = Some(tools.clone());
         }
-        let p = ytdlp::ensure_ffmpeg(&self.app_data).await?;
-        *cached = Some(p.clone());
-        Ok(p)
+        let app_data = self.app_data.clone();
+        tokio::spawn(async move {
+            if let Err(e) = ytdlp::refresh_ytdlp(&app_data, false).await {
+                tracing::warn!(%e, "yt-dlp was not updated");
+            }
+        });
+        Ok(tools)
     }
 
-    /// Search for tracks.
-    pub async fn search(
-        &self,
-        query: &str,
-        service: Service,
-        max_results: usize,
-    ) -> Result<Vec<SearchResult>> {
-        let bin = self.ytdlp_binary().await?;
-        ytdlp::search(&bin, query, service, max_results).await
+    pub async fn search(&self, query: &str, service: Service, max_results: usize) -> Result<Vec<SearchResult>> {
+        ytdlp::search(&self.tools().await?, query, service, max_results).await
+    }
+
+    pub async fn open_link(&self, link: &str) -> Result<Vec<SearchResult>> {
+        ytdlp::open_link(&self.tools().await?, link).await
     }
 
     /// Enqueue a new download job. Returns the job ID.
-    pub async fn enqueue(
-        &self,
-        result: &SearchResult,
-        quality: Quality,
-    ) -> String {
+    pub async fn enqueue(&self, result: &SearchResult, quality: Quality) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let job = DownloadJob {
             id: id.clone(),
@@ -101,247 +111,180 @@ impl DownloadManager {
             mode: quality.mode(),
             status: DownloadStatus::Queued,
             progress: 0.0,
+            speed: None,
+            eta_secs: None,
+            order: self.order.fetch_add(1, Ordering::Relaxed),
             output_path: None,
-            cover_path: None,
             error: None,
             format: Some(ytdlp::format_extension(quality).into()),
         };
         self.jobs.write().await.insert(id.clone(), job);
-        self.queue.lock().await.push(id.clone());
+        self.stops.lock().await.insert(id.clone(), CancellationToken::new());
+        self.queue.lock().await.push_back(id.clone());
         id
     }
 
-    /// Try to dequeue one job. Returns `None` if the queue is empty or the
-    /// concurrency limit is reached.
+    /// The next job, when there is one and a place is free.
     async fn try_dequeue(&self) -> Option<String> {
-        let active_count = *self.active.lock().await;
-        if active_count >= MAX_CONCURRENT {
+        let mut queue = self.queue.lock().await; // also guards `active` going up
+        if self.active.load(Ordering::SeqCst) >= MAX_CONCURRENT {
             return None;
         }
-        let mut queue = self.queue.lock().await;
-        let id = queue.first().cloned();
-        if let Some(ref id) = id {
-            queue.retain(|i| i != id);
-        }
-        drop(queue);
-        if id.is_some() {
-            *self.active.lock().await += 1;
-        }
-        id
+        let id = queue.pop_front()?;
+        self.active.fetch_add(1, Ordering::SeqCst);
+        Some(id)
     }
 
-    /// Process the queue — called after enqueue. Starts downloads up to the
-    /// concurrency limit. Each finished download spawns another `pump` call.
+    /// Starts waiting downloads up to the limit. Each finished one calls it again.
     pub fn pump(self: &Arc<Self>, app: tauri::AppHandle) {
-        let mgr = Arc::clone(self);
-        let app = app.clone();
+        let manager = Arc::clone(self);
         tokio::spawn(async move {
-            while let Some(job_id) = mgr.try_dequeue().await {
-                let mgr2 = Arc::clone(&mgr);
-                let app2 = app.clone();
+            while let Some(id) = manager.try_dequeue().await {
+                let (manager, app) = (Arc::clone(&manager), app.clone());
                 tokio::spawn(async move {
-                    mgr2.run_download(&job_id, &app2).await;
-                    *mgr2.active.lock().await -= 1;
-                    mgr2.pump(app2);
+                    manager.run_download(&id, &app).await;
+                    manager.active.fetch_sub(1, Ordering::SeqCst);
+                    manager.pump(app);
                 });
             }
         });
     }
 
-    /// Execute a single download job.
-    async fn run_download(&self, job_id: &str, app: &tauri::AppHandle) {
-        // Update status to Downloading.
-        let (url, quality, service) = {
-            let mut jobs = self.jobs.write().await;
-            let Some(job) = jobs.get_mut(job_id) else {
-                return;
-            };
-            job.status = DownloadStatus::Downloading;
-            self.emit_progress(app, job);
-            (job.url.clone(), job.quality, job.service)
-        };
-
-        // Resolve URL for music streaming services (Spotify → YouTube via Odesli).
-        let resolved_url = if service.is_music_platform()
-            && !matches!(
-                service,
-                Service::Youtube
-                    | Service::YoutubeMusic
-                    | Service::Soundcloud
-                    | Service::Bandcamp
-            )
-        {
-            match ytdlp::resolve_url(&url).await {
-                Ok((resolved, _thumb)) => {
-                    tracing::info!(%url, %resolved, "Resolved streaming URL");
-                    resolved
+    async fn run_download(&self, id: &str, app: &tauri::AppHandle) {
+        let Some(stop) = self.stops.lock().await.get(id).cloned() else { return };
+        let Some(job) = self.update(id, app, |j| j.status = DownloadStatus::Downloading).await else { return };
+        let work = self.app_data.join("download-work").join(id);
+        let result = match self.attempt(&job, &work, &stop, app).await {
+            Err(e) if may_pass(&e.to_string()) && !stop.is_cancelled() => {
+                tracing::warn!(%e, "Download failed, trying once more");
+                if let Err(e) = ytdlp::refresh_ytdlp(&self.app_data, true).await {
+                    tracing::warn!(%e, "yt-dlp was not updated");
                 }
-                Err(e) => {
-                    tracing::warn!(%url, %e, "URL resolution failed, using original");
-                    url.clone()
-                }
+                self.attempt(&job, &work, &stop, app).await
             }
-        } else {
-            url.clone()
+            other => other,
         };
+        tokio::fs::remove_dir_all(&work).await.ok();
+        self.stops.lock().await.remove(id);
 
-        let ytdlp_bin = match self.ytdlp_binary().await {
-            Ok(p) => p,
-            Err(e) => {
-                self.fail_job(job_id, app, &format!("Failed to get yt-dlp: {e}"))
-                    .await;
-                return;
-            }
-        };
-
-        let ffmpeg_bin = match self.ffmpeg_binary().await {
-            Ok(p) => p,
-            Err(e) => {
-                self.fail_job(job_id, app, &format!("Failed to get ffmpeg: {e}"))
-                    .await;
-                return;
-            }
-        };
-
-        let download_dir = self.download_dir.read().await.clone();
-
-        let (progress_tx, mut progress_rx) = mpsc::channel::<(f64, String)>(64);
-        let app2 = app.clone();
-        let jid2 = job_id.to_string();
-
-        let progress_forwarder = tokio::spawn(async move {
-            while let Some((pct, _line)) = progress_rx.recv().await {
-                let _ = app2.emit(
-                    "downloader:progress",
-                    ProgressEvent {
-                        job_id: jid2.clone(),
-                        status: DownloadStatus::Downloading,
-                        progress: pct,
-                        output_path: None,
-                        error: None,
-                    },
-                );
-            }
-        });
-
-        match ytdlp::download(
-            &ytdlp_bin,
-            &ffmpeg_bin,
-            &resolved_url,
-            &download_dir,
-            quality,
-            progress_tx,
-        )
-        .await
-        {
-            Ok((output_path, cover_path)) => {
-                let path_str = output_path.to_string_lossy().to_string();
-                let cover_str = cover_path.as_ref().map(|p| p.to_string_lossy().to_string());
-                let file_size = tokio::fs::metadata(&output_path)
-                    .await
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-
-                let mut jobs = self.jobs.write().await;
-                if let Some(job) = jobs.get_mut(job_id) {
-                    job.status = DownloadStatus::Done;
-                    job.progress = 1.0;
-                    job.output_path = Some(path_str.clone());
-                    job.cover_path = cover_str.clone();
-                    self.emit_progress(app, job);
-
-                    // Save to history.
-                    let entry = HistoryEntry {
-                        id: job.id.clone(),
-                        title: job.title.clone(),
-                        artist: job.artist.clone(),
-                        album: job.album.clone(),
-                        service: job.service,
-                        quality: job.quality,
-                        format: job
-                            .format
-                            .clone()
-                            .unwrap_or_else(|| ytdlp::format_extension(quality).into()),
-                        file_path: path_str.clone(),
-                        file_size,
-                        cover_path: cover_str,
-                        source_url: url.clone(),
-                        downloaded_at: chrono::Utc::now().to_rfc3339(),
-                    };
+        match result {
+            Ok(file) => {
+                let file_size = tokio::fs::metadata(&file).await.map_or(0, |m| m.len());
+                let entry = HistoryEntry {
+                    id: job.id.clone(),
+                    title: job.title.clone(),
+                    artist: job.artist.clone(),
+                    album: job.album.clone(),
+                    service: job.service,
+                    quality: job.quality,
+                    format: ytdlp::format_extension(job.quality).into(),
+                    file_path: file.to_string_lossy().into_owned(),
+                    file_size,
+                    thumbnail: job.thumbnail.clone(),
+                    source_url: job.url.clone(),
+                    downloaded_at: chrono::Utc::now().to_rfc3339(),
+                };
+                {
+                    let _one = self.history_lock.lock().await;
                     if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
                         tracing::warn!(%e, "Failed to save history entry");
                     }
                 }
-                tracing::info!(job_id, path = %path_str, "Download complete");
+                self.update(id, app, |j| {
+                    j.status = DownloadStatus::Done;
+                    j.progress = 1.0;
+                    (j.speed, j.eta_secs) = (None, None);
+                    j.output_path = Some(entry.file_path.clone());
+                })
+                .await;
+            }
+            Err(e) if e.to_string() == ytdlp::CANCELLED => {
+                self.jobs.write().await.remove(id);
+                let _ = app.emit("downloader:removed", id);
             }
             Err(e) => {
-                self.fail_job(job_id, app, &e.to_string()).await;
+                tracing::warn!(id, error = %e, "Download failed");
+                self.update(id, app, |j| {
+                    j.status = DownloadStatus::Failed;
+                    (j.speed, j.eta_secs) = (None, None);
+                    j.error = Some(e.to_string());
+                })
+                .await;
             }
         }
-
-        progress_forwarder.abort();
     }
 
-    /// Mark a job as failed and emit the event.
-    async fn fail_job(&self, job_id: &str, app: &tauri::AppHandle, error: &str) {
+    async fn attempt(&self, job: &DownloadJob, work: &Path, stop: &CancellationToken, app: &tauri::AppHandle) -> Result<PathBuf> {
+        let tools = tokio::select! {
+            tools = self.tools() => tools.context("Failed to set up the downloader")?,
+            _ = stop.cancelled() => anyhow::bail!(ytdlp::CANCELLED),
+        };
+        let folder = self.download_dir.read().await.clone();
+        // Progress goes straight to the window; the finished state follows only
+        // after the last of it, so nothing arrives late.
+        let mut seen = job.clone();
+        ytdlp::download(&tools, &job.url, &folder, work, job.quality, stop, |p| {
+            seen.status = if p.converting { DownloadStatus::Converting } else { DownloadStatus::Downloading };
+            (seen.progress, seen.speed, seen.eta_secs) = (p.fraction, p.speed, p.eta_secs);
+            if let Ok(mut jobs) = self.jobs.try_write() {
+                jobs.insert(seen.id.clone(), seen.clone());
+            }
+            let _ = app.emit("downloader:job", &seen);
+        })
+        .await
+    }
+
+    /// Changes a job and tells the window.
+    async fn update(&self, id: &str, app: &tauri::AppHandle, change: impl FnOnce(&mut DownloadJob)) -> Option<DownloadJob> {
         let mut jobs = self.jobs.write().await;
-        if let Some(job) = jobs.get_mut(job_id) {
-            job.status = DownloadStatus::Failed;
-            job.error = Some(error.to_string());
-            self.emit_progress(app, job);
-        }
-        tracing::warn!(job_id, error, "Download failed");
+        let job = jobs.get_mut(id)?;
+        change(job);
+        let _ = app.emit("downloader:job", &*job);
+        Some(job.clone())
     }
 
-    fn emit_progress(&self, app: &tauri::AppHandle, job: &DownloadJob) {
-        let _ = app.emit(
-            "downloader:progress",
-            ProgressEvent {
-                job_id: job.id.clone(),
-                status: job.status,
-                progress: job.progress,
-                output_path: job.output_path.clone(),
-                error: job.error.clone(),
-            },
-        );
-    }
-
-    /// Get all jobs.
+    /// All jobs, newest first.
     pub async fn list_jobs(&self) -> Vec<DownloadJob> {
-        self.jobs.read().await.values().cloned().collect()
+        let mut jobs: Vec<_> = self.jobs.read().await.values().cloned().collect();
+        jobs.sort_by_key(|j| std::cmp::Reverse(j.order));
+        jobs
     }
 
     /// Remove completed/failed jobs from the list.
     pub async fn clear_finished(&self) {
-        let mut jobs = self.jobs.write().await;
-        jobs.retain(|_, j| {
-            j.status != DownloadStatus::Done && j.status != DownloadStatus::Failed
-        });
+        self.jobs.write().await.retain(|_, j| !matches!(j.status, DownloadStatus::Done | DownloadStatus::Failed));
     }
 
-    /// Cancel a queued job. If already downloading, it stays running (cancellation
-    /// of a child process is tricky and deferred to a future phase).
-    pub async fn cancel_job(&self, job_id: &str) -> bool {
-        let mut queue = self.queue.lock().await;
-        if let Some(pos) = queue.iter().position(|id| id == job_id) {
-            queue.remove(pos);
-            let mut jobs = self.jobs.write().await;
-            jobs.remove(job_id);
-            return true;
-        }
-        false
-    }
-
-    /// Retry a failed job — clone its metadata, re-enqueue, and remove the old one.
-    pub async fn retry_job(&self, job_id: &str) -> Option<String> {
-        let old = {
-            let jobs = self.jobs.read().await;
-            jobs.get(job_id).cloned()
+    /// Stops a job, waiting or running, or takes a finished one off the list.
+    pub async fn cancel_job(&self, id: &str) {
+        let waiting = {
+            let mut queue = self.queue.lock().await;
+            let before = queue.len();
+            queue.retain(|q| q != id);
+            queue.len() < before
         };
-        let old = old.filter(|j| j.status == DownloadStatus::Failed)?;
-        self.jobs.write().await.remove(job_id);
+        let stop = self.stops.lock().await.get(id).cloned();
+        match stop {
+            // The running task removes the job once yt-dlp is gone.
+            Some(stop) if !waiting => stop.cancel(),
+            _ => {
+                self.stops.lock().await.remove(id);
+                self.jobs.write().await.remove(id);
+            }
+        }
+    }
+
+    /// Queues a failed job again in place of the old one.
+    pub async fn retry_job(&self, id: &str) -> Option<String> {
+        let old = {
+            let mut jobs = self.jobs.write().await;
+            if jobs.get(id)?.status != DownloadStatus::Failed {
+                return None;
+            }
+            jobs.remove(id)?
+        };
         let result = SearchResult {
-            id: old.id.clone(),
+            id: old.id,
             title: old.title,
             artist: old.artist,
             album: old.album,
@@ -349,9 +292,10 @@ impl DownloadManager {
             thumbnail: old.thumbnail,
             url: old.url,
             service: old.service,
+            live: false,
+            matched_from: None,
         };
-        let new_id = self.enqueue(&result, old.quality).await;
-        Some(new_id)
+        Some(self.enqueue(&result, old.quality).await)
     }
 
     // ── History ──
@@ -367,7 +311,10 @@ impl DownloadManager {
         // Keep last 500 entries.
         history.truncate(500);
         let json = serde_json::to_string_pretty(&history)?;
-        tokio::fs::write(&path, json).await?;
+        // Whole or not at all: a half-written file would lose the history.
+        let new = path.with_extension("json.new");
+        tokio::fs::write(&new, json).await?;
+        tokio::fs::rename(&new, &path).await?;
         Ok(())
     }
 
@@ -383,6 +330,7 @@ impl DownloadManager {
     }
 
     pub async fn clear_history(&self) -> Result<()> {
+        let _one = self.history_lock.lock().await;
         let path = Self::history_path(&self.app_data);
         if path.exists() {
             tokio::fs::write(&path, "[]").await?;
@@ -391,6 +339,7 @@ impl DownloadManager {
     }
 
     pub async fn delete_history_entry(&self, entry_id: &str) -> Result<()> {
+        let _one = self.history_lock.lock().await;
         let path = Self::history_path(&self.app_data);
         let mut history = Self::load_history_inner(&path).await;
         history.retain(|e| e.id != entry_id);
@@ -440,4 +389,51 @@ impl DownloadManager {
     }
 }
 
-use std::path::Path;
+/// Whether trying again can help: refused or dropped connections, not a video
+/// that is private or gone.
+fn may_pass(error: &str) -> bool {
+    let error = error.to_lowercase();
+    ["403", "429", "timed out", "stopped answering", "connection", "reset", "unable to download"].iter().any(|s| error.contains(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_passing_troubles_are_tried_again() {
+        assert!(may_pass("unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(!may_pass("[youtube] abc: Private video. Sign in"));
+        assert!(!may_pass(ytdlp::CANCELLED));
+    }
+
+    #[tokio::test]
+    async fn the_folder_is_remembered_and_jobs_keep_their_order() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, music) = (t.path().join("data"), t.path().join("music"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&music).unwrap();
+        let m = DownloadManager::new(data.clone(), t.path().into());
+        m.set_download_dir(music.clone()).await.unwrap();
+        let m = DownloadManager::new(data, t.path().into());
+        assert_eq!(*m.download_dir.read().await, music);
+
+        let song = |title: &str| SearchResult {
+            id: "x".into(), title: title.into(), artist: "a".into(), album: None, duration_secs: None,
+            thumbnail: None, url: "https://x".into(), service: Service::Youtube, live: false, matched_from: None,
+        };
+        for title in ["1", "2", "3", "4"] {
+            m.enqueue(&song(title), Quality::High).await;
+        }
+        let titles = |jobs: Vec<DownloadJob>| jobs.into_iter().map(|j| j.title).collect::<Vec<_>>();
+        assert_eq!(titles(m.list_jobs().await), ["4", "3", "2", "1"]);
+        let first = m.list_jobs().await.pop().unwrap().id;
+        m.cancel_job(&first).await;
+        assert_eq!(titles(m.list_jobs().await), ["4", "3", "2"]);
+        for _ in 0..3 {
+            assert!(m.try_dequeue().await.is_some());
+        }
+        m.enqueue(&song("5"), Quality::High).await;
+        assert!(m.try_dequeue().await.is_none(), "three at a time");
+    }
+}

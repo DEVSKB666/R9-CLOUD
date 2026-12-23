@@ -5,8 +5,8 @@ use crate::downloader::types::*;
 use std::sync::Arc;
 
 type Res<T> = Result<T, String>;
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn err(e: impl Into<anyhow::Error>) -> String {
+    format!("{:#}", e.into())
 }
 
 /// Search for tracks across streaming services.
@@ -22,15 +22,13 @@ pub async fn downloader_search(
     state.search(&query, service, max).await.map_err(err)
 }
 
-/// Search by URL — detects the service from the URL and fetches metadata.
+/// What a pasted link leads to.
 #[tauri::command]
 pub async fn downloader_search_url(
     state: tauri::State<'_, Arc<DownloadManager>>,
     url: String,
 ) -> Res<Vec<SearchResult>> {
-    let service = crate::downloader::ytdlp::detect_service(&url);
-    // For a direct URL, we search with the URL itself (yt-dlp handles URLs directly).
-    state.search(&url, service, 1).await.map_err(err)
+    state.open_link(url.trim()).await.map_err(err)
 }
 
 /// Enqueue a download.
@@ -64,13 +62,14 @@ pub async fn downloader_clear_finished(
     Ok(())
 }
 
-/// Cancel a queued download job.
+/// Stop a download, or take a finished one off the list.
 #[tauri::command]
 pub async fn downloader_cancel(
     state: tauri::State<'_, Arc<DownloadManager>>,
     job_id: String,
-) -> Res<bool> {
-    Ok(state.cancel_job(&job_id).await)
+) -> Res<()> {
+    state.cancel_job(&job_id).await;
+    Ok(())
 }
 
 /// Get the current download directory.
@@ -98,32 +97,23 @@ pub async fn downloader_set_dir(
             .await
             .map_err(|e| format!("Cannot create directory: {e}"))?;
     }
-    state.set_download_dir(path).await;
-    Ok(())
+    state.set_download_dir(path).await.map_err(err)
 }
 
-/// Check if the downloader binaries are ready (yt-dlp + ffmpeg installed).
+/// Whether the programs downloads need are installed. Installs nothing.
 #[tauri::command]
 pub async fn downloader_status(
     state: tauri::State<'_, Arc<DownloadManager>>,
 ) -> Res<serde_json::Value> {
-    let ytdlp_ok = state.ytdlp_binary().await.is_ok();
-    let ffmpeg_ok = state.ffmpeg_binary().await.is_ok();
-    Ok(serde_json::json!({
-        "ready": ytdlp_ok && ffmpeg_ok,
-        "ytdlp": ytdlp_ok,
-        "ffmpeg": ffmpeg_ok,
-    }))
+    Ok(serde_json::json!({ "ready": state.ready().await }))
 }
 
-/// Initialize / install downloader dependencies (yt-dlp + ffmpeg).
+/// Install the programs downloads need.
 #[tauri::command]
 pub async fn downloader_init(
     state: tauri::State<'_, Arc<DownloadManager>>,
 ) -> Res<()> {
-    state.ytdlp_binary().await.map_err(err)?;
-    state.ffmpeg_binary().await.map_err(err)?;
-    Ok(())
+    state.tools().await.map(|_| ()).map_err(err)
 }
 
 /// Open a native folder picker and set the download directory.
@@ -140,7 +130,7 @@ pub async fn downloader_choose_dir(
     match folder {
         Some(f) => {
             let path = f.path().to_path_buf();
-            state.set_download_dir(path.clone()).await;
+            state.set_download_dir(path.clone()).await.map_err(err)?;
             Ok(Some(path.to_string_lossy().to_string()))
         }
         None => Ok(None),

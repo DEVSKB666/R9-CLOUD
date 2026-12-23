@@ -1,93 +1,146 @@
-//! yt-dlp integration — search and download audio from YouTube, SoundCloud, Bandcamp, etc.
-//!
-//! Uses the `yt-dlp` Rust crate which manages the yt-dlp + ffmpeg binaries automatically.
+//! Runs yt-dlp: looks songs up, downloads them, and keeps the programs it needs
+//! (yt-dlp, ffmpeg, a JavaScript runtime) in the app's own folder.
 
+use crate::downloader::links;
 use crate::downloader::types::{Quality, SearchResult, Service};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio_util::sync::CancellationToken;
 
-/// Where we store the yt-dlp and ffmpeg binaries.
+/// The error of a download the user stopped.
+pub const CANCELLED: &str = "CANCELLED";
+/// yt-dlp said nothing for this long: it is stuck.
+const STALLED: Duration = Duration::from_secs(600);
+/// Sites change often; an older yt-dlp stops working with them.
+const YTDLP_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
+
+/// Where we store the programs.
 fn bin_dir(app_data: &Path) -> PathBuf {
     app_data.join("bin")
 }
 
-/// Ensure yt-dlp binary exists. Returns path to the binary.
+fn exe(name: &str) -> String {
+    if cfg!(target_os = "windows") { format!("{name}.exe") } else { name.into() }
+}
+
+/// Whether every program is already installed. Never downloads anything.
+pub async fn installed(app_data: &Path) -> bool {
+    let dir = bin_dir(app_data);
+    let ffmpeg = dir.join(exe("ffmpeg")).exists() && dir.join(exe("ffprobe")).exists();
+    dir.join(exe("yt-dlp")).exists()
+        && (ffmpeg || (runs(Path::new("ffmpeg"), "-version").await && runs(Path::new("ffprobe"), "-version").await))
+}
+
+/// yt-dlp, downloaded when missing.
 pub async fn ensure_ytdlp(app_data: &Path) -> Result<PathBuf> {
+    let program = bin_dir(app_data).join(exe("yt-dlp"));
+    if !program.exists() {
+        install_ytdlp(app_data).await?;
+    }
+    Ok(program)
+}
+
+/// Replaces an old yt-dlp with the newest one. `force` ignores its age.
+pub async fn refresh_ytdlp(app_data: &Path, force: bool) -> Result<()> {
+    // One at a time: failed downloads may all ask for it at once.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let program = bin_dir(app_data).join(exe("yt-dlp"));
+    let age = tokio::fs::metadata(&program).await?.modified()?.elapsed().unwrap_or_default();
+    if (force && age > Duration::from_secs(3600)) || age > YTDLP_MAX_AGE {
+        install_ytdlp(app_data).await?;
+    }
+    Ok(())
+}
+
+async fn install_ytdlp(app_data: &Path) -> Result<()> {
     let dir = bin_dir(app_data);
     tokio::fs::create_dir_all(&dir).await?;
-
-    let binary_name = if cfg!(target_os = "windows") {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
-    let binary_path = dir.join(binary_name);
-
-    if binary_path.exists() {
-        return Ok(binary_path);
-    }
-
-    // Download the latest yt-dlp release from GitHub.
-    tracing::info!("Downloading yt-dlp binary…");
-    let url = ytdlp_download_url();
-    let part = dir.join("yt-dlp.part");
-    fetch(&url, &part).await.context("Failed to download yt-dlp")?;
-    tokio::fs::rename(&part, &binary_path).await?;
-
-    // Make it executable on Unix.
+    let new = dir.join(exe("yt-dlp-new"));
+    fetch(&ytdlp_download_url(), &new).await.context("Failed to download yt-dlp")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = tokio::fs::metadata(&binary_path).await?.permissions();
-        perms.set_mode(0o755);
-        tokio::fs::set_permissions(&binary_path, perms).await?;
+        tokio::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).await?;
     }
-
-    tracing::info!(?binary_path, "yt-dlp installed");
-    Ok(binary_path)
+    anyhow::ensure!(runs(&new, "--version").await, "The downloaded yt-dlp does not run on this computer");
+    tokio::fs::rename(&new, dir.join(exe("yt-dlp"))).await?;
+    Ok(())
 }
 
 /// A program run in the background (no console window flashing up on Windows).
 fn command(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);
+    command.stdin(Stdio::null());
     #[cfg(target_os = "windows")]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
 }
 
-async fn runs(program: &Path) -> bool {
-    command(program).arg("-version").output().await.is_ok_and(|output| output.status.success())
+async fn runs(program: &Path, version_flag: &str) -> bool {
+    command(program).arg(version_flag).output().await.is_ok_and(|output| output.status.success())
 }
 
-/// yt-dlp needs a JavaScript runtime to extract many YouTube videos now; without
-/// one it warns and some downloads fail. Point it at Node, Deno or Bun if the
-/// computer has one on its PATH. Empty when none is found — yt-dlp still handles
-/// most videos, just less reliably.
-async fn js_runtime_args() -> Vec<String> {
-    for name in ["deno", "node", "bun"] {
-        let ok = command(Path::new(name))
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .await
-            .is_ok_and(|o| o.status.success());
-        if ok {
-            return vec!["--js-runtimes".into(), name.into()];
+/// The JavaScript runtime yt-dlp solves YouTube's challenges with, as the value
+/// of `--js-runtimes`. Without one YouTube answers many songs with 403. Uses the
+/// computer's own Node when it is recent, else a Deno of our own.
+pub async fn ensure_js_runtime(app_data: &Path) -> Result<String> {
+    let deno = bin_dir(app_data).join(exe("deno"));
+    let ours = format!("deno:{}", deno.display());
+    if deno.exists() {
+        return Ok(ours);
+    }
+    if let Ok(output) = command(Path::new("node")).arg("--version").output().await {
+        if node_is_recent(&String::from_utf8_lossy(&output.stdout)) {
+            return Ok("node".into());
         }
     }
-    Vec::new()
+    install_deno(app_data).await?;
+    Ok(ours)
 }
 
-/// Downloads `url` to `path`, piece by piece (the ffmpeg archive is large).
+async fn install_deno(app_data: &Path) -> Result<()> {
+    let deno = bin_dir(app_data).join(exe("deno"));
+    let archive = bin_dir(app_data).join("deno.zip.part");
+    tokio::fs::create_dir_all(bin_dir(app_data)).await?;
+    fetch(deno_download_url(), &archive).await.context("Failed to download Deno")?;
+    let (from, to) = (archive.clone(), bin_dir(app_data));
+    tokio::task::spawn_blocking(move || unzip_programs(&from, &to, &[&exe("deno")])).await??;
+    tokio::fs::remove_file(&archive).await.ok();
+    anyhow::ensure!(runs(&deno, "--version").await, "The downloaded Deno does not run on this computer");
+    Ok(())
+}
+
+fn node_is_recent(version: &str) -> bool {
+    version.trim().trim_start_matches('v').split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 22)
+}
+
+fn deno_download_url() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip"
+    } else if cfg!(target_os = "macos") {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-apple-darwin.zip"
+    } else {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+    }
+}
+
+/// Downloads `url` to `path`, piece by piece (the archives are large).
 async fn fetch(url: &str, path: &Path) -> Result<()> {
     use tokio::io::AsyncWriteExt;
-    let mut response = reqwest::Client::new().get(url).send().await?.error_for_status()?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()?;
+    let mut response = client.get(url).send().await?.error_for_status()?;
     let mut file = tokio::fs::File::create(path).await?;
     while let Some(chunk) = response.chunk().await? {
         file.write_all(&chunk).await?;
@@ -125,10 +178,10 @@ pub async fn ensure_ffmpeg(app_data: &Path) -> Result<PathBuf> {
     let names = if cfg!(target_os = "windows") { ["ffmpeg.exe", "ffprobe.exe"] } else { ["ffmpeg", "ffprobe"] };
     let (ffmpeg, ffprobe) = (dir.join(names[0]), dir.join(names[1]));
 
-    if runs(&ffmpeg).await && runs(&ffprobe).await {
+    if runs(&ffmpeg, "-version").await && runs(&ffprobe, "-version").await {
         return Ok(ffmpeg);
     }
-    if runs(Path::new("ffmpeg")).await && runs(Path::new("ffprobe")).await {
+    if runs(Path::new("ffmpeg"), "-version").await && runs(Path::new("ffprobe"), "-version").await {
         return Ok(PathBuf::from("ffmpeg"));
     }
 
@@ -140,22 +193,20 @@ pub async fn ensure_ffmpeg(app_data: &Path) -> Result<PathBuf> {
         tokio::task::spawn_blocking(move || unzip_programs(&from, &to, &names)).await??;
     }
     tokio::fs::remove_file(&archive).await.ok();
-    anyhow::ensure!(runs(&ffmpeg).await && runs(&ffprobe).await, "The downloaded ffmpeg does not run on this computer");
+    anyhow::ensure!(runs(&ffmpeg, "-version").await && runs(&ffprobe, "-version").await, "The downloaded ffmpeg does not run on this computer");
     tracing::info!(?ffmpeg, "ffmpeg installed");
     Ok(ffmpeg)
 }
 
 fn ytdlp_download_url() -> String {
-    let (os, ext) = if cfg!(target_os = "windows") {
-        ("yt-dlp.exe", "")
+    let name = if cfg!(target_os = "windows") {
+        "yt-dlp.exe"
     } else if cfg!(target_os = "macos") {
-        ("yt-dlp_macos", "")
+        "yt-dlp_macos"
     } else {
-        ("yt-dlp_linux", "")
+        "yt-dlp_linux"
     };
-    format!(
-        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/{os}{ext}"
-    )
+    format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{name}")
 }
 
 fn ffmpeg_download_urls() -> &'static [&'static str] {
@@ -176,48 +227,27 @@ fn ffmpeg_download_urls() -> &'static [&'static str] {
     }
 }
 
-/// Detect the streaming service from a URL.
-pub fn detect_service(url: &str) -> Service {
-    let lower = url.to_lowercase();
-    if lower.contains("music.youtube.com") {
-        Service::YoutubeMusic
-    } else if lower.contains("youtube.com") || lower.contains("youtu.be") {
-        Service::Youtube
-    } else if lower.contains("soundcloud.com") {
-        Service::Soundcloud
-    } else if lower.contains("bandcamp.com") {
-        Service::Bandcamp
-    } else if lower.contains("spotify.com") {
-        Service::Spotify
-    } else if lower.contains("music.apple.com") {
-        Service::AppleMusic
-    } else if lower.contains("tidal.com") {
-        Service::Tidal
-    } else if lower.contains("qobuz.com") {
-        Service::Qobuz
-    } else if lower.contains("deezer.com") {
-        Service::Deezer
-    } else if lower.contains("tiktok.com") {
-        Service::Tiktok
-    } else if lower.contains("instagram.com") || lower.contains("instagr.am") {
-        Service::Instagram
-    } else if lower.contains("twitter.com") || lower.contains("x.com") {
-        Service::Twitter
-    } else if lower.contains("facebook.com") || lower.contains("fb.watch") {
-        Service::Facebook
-    } else if lower.contains("reddit.com") || lower.contains("redd.it") {
-        Service::Reddit
-    } else if lower.contains("twitch.tv") {
-        Service::Twitch
-    } else if lower.contains("vimeo.com") {
-        Service::Vimeo
-    } else if lower.contains("dailymotion.com") || lower.contains("dai.ly") {
-        Service::Dailymotion
-    } else if lower.contains("bilibili.com") || lower.contains("b23.tv") {
-        Service::Bilibili
-    } else {
-        Service::Youtube
+/// The programs one yt-dlp run needs.
+#[derive(Debug, Clone)]
+pub struct Tools {
+    pub ytdlp: PathBuf,
+    pub ffmpeg: PathBuf,
+    /// Missing when it could not be installed; many sites work without it.
+    pub js_runtime: Option<String>,
+}
+
+/// Arguments every run shares. Titles are not plain ASCII, and Windows would
+/// print them in the computer's own code page, hence the encoding.
+fn common_args(js_runtime: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--ignore-config", "--no-warnings", "--encoding", "utf-8", "--socket-timeout", "20", "--no-playlist",
+    ]
+    .map(String::from)
+    .into();
+    if let Some(runtime) = js_runtime {
+        args.extend(["--js-runtimes".into(), runtime.into()]);
     }
+    args
 }
 
 /// Metadata returned by `yt-dlp --dump-json`.
@@ -226,115 +256,113 @@ struct YtdlpInfo {
     id: Option<String>,
     title: Option<String>,
     uploader: Option<String>,
+    channel: Option<String>,
     artist: Option<String>,
     album: Option<String>,
     duration: Option<f64>,
     thumbnail: Option<String>,
+    /// Search results only carry this list.
+    #[serde(default)]
+    thumbnails: Vec<Thumbnail>,
     webpage_url: Option<String>,
-    original_url: Option<String>,
+    url: Option<String>,
+    live_status: Option<String>,
 }
 
-/// Search for tracks via yt-dlp.
-pub async fn search(
-    ytdlp_bin: &Path,
-    query: &str,
-    service: Service,
-    max_results: usize,
-) -> Result<Vec<SearchResult>> {
-    let search_prefix = match service {
-        Service::YoutubeMusic => "ytsearch",
-        Service::Youtube => "ytsearch",
-        Service::Soundcloud => "scsearch",
-        _ => "ytsearch",
-    };
+#[derive(Debug, Deserialize)]
+struct Thumbnail {
+    url: String,
+    width: Option<f64>,
+}
 
-    let search_query = format!("{search_prefix}{max_results}:{query}");
-
-    let output = command(ytdlp_bin)
-        .args([
-            "--dump-json",
-            "--flat-playlist",
-            "--no-warnings",
-            "--default-search",
-            search_prefix,
-            "--",
-            &search_query,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .context("Failed to execute yt-dlp search")?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut results = Vec::new();
-
-    for line in stdout.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(info) = serde_json::from_str::<YtdlpInfo>(line) {
-            let url = info
-                .webpage_url
-                .or(info.original_url)
-                .unwrap_or_default();
-            results.push(SearchResult {
-                id: info.id.unwrap_or_default(),
-                title: info.title.unwrap_or_else(|| "Unknown".into()),
-                artist: info
-                    .artist
-                    .or(info.uploader)
-                    .unwrap_or_else(|| "Unknown Artist".into()),
-                album: info.album,
-                duration_secs: info.duration,
-                thumbnail: info.thumbnail,
-                url: url.clone(),
-                service: detect_service(&url),
-            });
-        }
+impl YtdlpInfo {
+    fn into_result(self) -> Option<SearchResult> {
+        let url = self.webpage_url.or(self.url).filter(|u| u.starts_with("http"))?;
+        // The smallest picture that is still sharp on a card, else the largest.
+        let mut pictures: Vec<_> = self.thumbnails.into_iter().map(|t| (t.width.unwrap_or(0.0), t.url)).collect();
+        pictures.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let picture = pictures.iter().find(|p| p.0 >= 300.0).or(pictures.last()).map(|p| p.1.clone());
+        Some(SearchResult {
+            id: self.id.unwrap_or_default(),
+            title: self.title.unwrap_or_else(|| "Unknown".into()),
+            artist: self.artist.or(self.uploader).or(self.channel).unwrap_or_default(),
+            album: self.album,
+            duration_secs: self.duration,
+            thumbnail: picture.or(self.thumbnail).map(|u| u.replacen("http://", "https://", 1)),
+            service: links::detect_service(&url),
+            url,
+            live: self.live_status.as_deref() == Some("is_live"),
+            matched_from: None,
+        })
     }
+}
 
+/// Runs yt-dlp for metadata only. `target` is a link or a `ytsearch5:` query.
+async fn look_up(tools: &Tools, target: &str) -> Result<Vec<SearchResult>> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        command(&tools.ytdlp)
+            .args(common_args(tools.js_runtime.as_deref()))
+            .args(["--dump-json", "--flat-playlist", "--playlist-items", "1:50", "--", target])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("The site did not answer in time")?
+    .context("Failed to run yt-dlp")?;
+    let results: Vec<SearchResult> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<YtdlpInfo>(line).ok()?.into_result())
+        .collect();
+    if results.is_empty() && !output.status.success() {
+        anyhow::bail!(error_line(&String::from_utf8_lossy(&output.stderr)));
+    }
     Ok(results)
+}
+
+/// Songs matching some text.
+pub async fn search(tools: &Tools, query: &str, service: Service, max_results: usize) -> Result<Vec<SearchResult>> {
+    let site = if service == Service::Soundcloud { "scsearch" } else { "ytsearch" };
+    look_up(tools, &format!("{site}{max_results}:{query}")).await
+}
+
+/// What a link leads to. Links from streaming apps give the closest matches on
+/// YouTube, best first.
+pub async fn open_link(tools: &Tools, link: &str) -> Result<Vec<SearchResult>> {
+    anyhow::ensure!(link.starts_with("https://") || link.starts_with("http://"), "Not a link");
+    let service = links::detect_service(link);
+    if !links::needs_match(service) {
+        return look_up(tools, link).await;
+    }
+    let track = links::track(link, service).await?;
+    let mut found = look_up(tools, &format!("ytsearch6:{} {}", track.artist, track.title)).await?;
+    if let Some(length) = track.duration_secs {
+        // Stable: equally close ones keep YouTube's own order.
+        found.sort_by_key(|r| r.duration_secs.map_or(u32::MAX, |d| (d - length).abs() as u32 / 4));
+    }
+    for result in &mut found {
+        result.matched_from = Some(service);
+    }
+    Ok(found)
 }
 
 /// Build yt-dlp arguments for the desired quality.
 fn quality_args(quality: Quality) -> Vec<&'static str> {
     match quality {
-        Quality::Lossless => vec![
-            "-x",
-            "--audio-format",
-            "flac",
-            "--audio-quality",
-            "0",
-        ],
-        Quality::High => vec![
-            "-x",
-            "--audio-format",
-            "mp3",
-            "--audio-quality",
-            "0",
-        ],
-        Quality::Standard => vec![
-            "-x",
-            "--audio-format",
-            "m4a",
-            "--audio-quality",
-            "5",
-        ],
-        Quality::BestVideo => vec![
-            // Highest resolution the source has, any codec, muxed into mp4 so it
-            // plays everywhere. Prefers mp4/m4a when available for a clean mux.
-            "-f",
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
-            "--merge-output-format",
-            "mp4",
-        ],
-        Quality::StandardVideo => vec![
-            "-f",
-            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
-            "--merge-output-format",
-            "mp4",
-        ],
+        Quality::Lossless => vec!["-f", "bestaudio/best", "-x", "--audio-format", "flac"],
+        Quality::High => vec!["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "320K"],
+        // The site's own AAC, copied without converting it again.
+        Quality::Standard => {
+            vec!["-f", "bestaudio[ext=m4a]/bestaudio/best", "-x", "--audio-format", "m4a", "--audio-quality", "256K"]
+        }
+        // Highest resolution first; at the same resolution the codec every
+        // player and video editor opens.
+        Quality::BestVideo => {
+            vec!["-f", "bestvideo*+bestaudio/best", "-S", "res,fps,vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+        }
+        Quality::StandardVideo => {
+            vec!["-f", "bestvideo*+bestaudio/best", "-S", "res:720,vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]
+        }
     }
 }
 
@@ -348,205 +376,173 @@ pub fn format_extension(quality: Quality) -> &'static str {
     }
 }
 
-/// Resolve a Spotify/Apple Music/Tidal/Qobuz/Deezer URL to a YouTube URL
-/// using the free Odesli (SongLink) API so yt-dlp can download it.
-pub async fn resolve_url(url: &str) -> Result<(String, Option<String>)> {
-    let service = detect_service(url);
-    match service {
-        Service::Youtube | Service::YoutubeMusic | Service::Soundcloud | Service::Bandcamp => {
-            Ok((url.to_string(), None))
-        }
-        _ => {
-            let api_url = format!(
-                "https://api.song.link/v1-alpha.1/links?url={}&userCountry=US",
-                urlencoding::encode(url)
-            );
-            let client = reqwest::Client::new();
-            let resp = client
-                .get(&api_url)
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-                .context("Odesli API request failed")?;
-            let body: serde_json::Value = resp.json().await?;
+/// How far a download is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Progress {
+    pub converting: bool,
+    /// 0.0 to 1.0, never going back.
+    pub fraction: f64,
+    /// Bytes per second.
+    pub speed: Option<f64>,
+    pub eta_secs: Option<f64>,
+}
 
-            // Try YouTube Music first, then YouTube.
-            let yt_url = body["linksByPlatform"]["youtubeMusic"]["url"]
-                .as_str()
-                .or_else(|| body["linksByPlatform"]["youtube"]["url"].as_str());
+/// Reads yt-dlp's output. A video comes as two files, picture then sound.
+#[derive(Default)]
+struct Reader {
+    now: Progress,
+    two_files: bool,
+    file: usize,
+}
 
-            // Extract thumbnail from entities.
-            let thumb = body["entitiesByUniqueId"]
-                .as_object()
-                .and_then(|entities| {
-                    entities.values().find_map(|e| {
-                        e["thumbnailUrl"].as_str().map(|s| s.to_string())
-                    })
-                });
+const MARK: &str = "R9>";
 
-            match yt_url {
-                Some(resolved) => {
-                    tracing::info!(%url, %resolved, "Resolved via Odesli");
-                    Ok((resolved.to_string(), thumb))
-                }
-                None => {
-                    // Fallback: search YouTube by song title from Odesli entities.
-                    let title = body["entitiesByUniqueId"]
-                        .as_object()
-                        .and_then(|entities| {
-                            entities.values().find_map(|e| {
-                                let t = e["title"].as_str()?;
-                                let a = e["artistName"].as_str().unwrap_or("");
-                                Some(format!("{a} {t}"))
-                            })
-                        })
-                        .unwrap_or_default();
-                    if title.is_empty() {
-                        anyhow::bail!("Could not resolve URL: no YouTube link or title found");
-                    }
-                    Ok((format!("ytsearch1:{title}"), thumb))
-                }
+impl Reader {
+    /// The new state, when the line changed it.
+    fn line(&mut self, line: &str) -> Option<Progress> {
+        if let Some(formats) = line.split("Downloading 1 format(s): ").nth(1) {
+            self.two_files = formats.contains('+');
+        } else if line.starts_with("[download] Destination:") {
+            self.file += 1;
+        } else if ["[ExtractAudio]", "[Merger]", "[Metadata]", "[EmbedThumbnail]"].iter().any(|p| line.starts_with(p)) {
+            if self.now.converting {
+                return None;
             }
+            self.now = Progress { converting: true, fraction: 1.0, ..Progress::default() };
+            return Some(self.now);
+        } else if let Some(numbers) = line.trim().strip_prefix(MARK) {
+            let n: Vec<Option<f64>> = numbers.split('|').map(|v| v.parse().ok()).collect();
+            let at = |i: usize| n.get(i).copied().flatten();
+            let total = at(1).or(at(2)).filter(|t| *t > 0.0);
+            let part = (at(0)? / total?).clamp(0.0, 1.0);
+            let whole = match (self.two_files, self.file) {
+                (false, _) => part,
+                (true, 0 | 1) => part * 0.9,
+                (true, _) => 0.9 + part * 0.1,
+            };
+            self.now.fraction = whole.max(self.now.fraction);
+            self.now.speed = at(3);
+            self.now.eta_secs = at(4);
+            return Some(self.now);
         }
+        None
     }
 }
 
-/// Download a track or video. Returns (output_file_path, cover_art_path).
-///
-/// `progress_tx` receives `(percentage, status_line)` updates.
+/// Downloads `url` into `output_dir` and returns the finished file. Unfinished
+/// pieces stay in `work_dir`, which the caller removes.
 pub async fn download(
-    ytdlp_bin: &Path,
-    ffmpeg_bin: &Path,
+    tools: &Tools,
     url: &str,
     output_dir: &Path,
+    work_dir: &Path,
     quality: Quality,
-    progress_tx: tokio::sync::mpsc::Sender<(f64, String)>,
-) -> Result<(PathBuf, Option<PathBuf>)> {
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(Progress),
+) -> Result<PathBuf> {
     tokio::fs::create_dir_all(output_dir).await?;
+    tokio::fs::create_dir_all(work_dir).await?;
+    let finished = work_dir.join("finished.txt");
 
-    let is_video = matches!(quality, Quality::BestVideo | Quality::StandardVideo);
-    let ext = format_extension(quality);
-    let output_template = output_dir
-        .join("%(artist,uploader,channel)s - %(title)s.%(ext)s")
-        .to_string_lossy()
-        .into_owned();
-
-    let ffmpeg_location = ffmpeg_bin
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_string_lossy()
-        .into_owned();
-
-    let mut args: Vec<String> = vec![
-        "--no-warnings".into(),
-        "--newline".into(),
-        "--progress".into(),
-        // Pull DASH/HLS fragments in parallel so downloads finish faster.
-        "--concurrent-fragments".into(),
-        "4".into(),
-        "--embed-metadata".into(),
-        "--write-thumbnail".into(),
-        "--convert-thumbnails".into(),
-        "jpg".into(),
-        "--output".into(),
-        output_template.clone(),
-    ];
-
-    // Embed thumbnail only for audio (video already has it).
-    if !is_video {
-        args.push("--embed-thumbnail".into());
+    let mut args = common_args(tools.js_runtime.as_deref());
+    args.extend(["--newline", "--progress", "--progress-delta", "0.2", "--progress-template"].map(String::from));
+    args.push(format!(
+        "download:{MARK}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s"
+    ));
+    args.extend(
+        [
+            "--retries", "5", "--fragment-retries", "5", "--extractor-retries", "3", "--concurrent-fragments", "4",
+            "--match-filters", "!is_live", "--no-mtime", "--embed-metadata", "--embed-thumbnail",
+            "--convert-thumbnails", "jpg", "--windows-filenames", "--trim-filenames", "140",
+        ]
+        .map(String::from),
+    );
+    args.extend(["--paths".into(), format!("home:{}", output_dir.display())]);
+    args.extend(["--paths".into(), format!("temp:{}", work_dir.display())]);
+    args.extend(["--output".into(), "%(artist,uploader,channel|Unknown)s - %(title)s.%(ext)s".into()]);
+    args.extend([
+        "--print-to-file".into(),
+        "after_move:filepath".into(),
+        finished.to_string_lossy().replace('%', "%%"),
+    ]);
+    if tools.ffmpeg != Path::new("ffmpeg") {
+        let folder = tools.ffmpeg.parent().unwrap_or(Path::new("."));
+        args.extend(["--ffmpeg-location".into(), folder.to_string_lossy().into_owned()]);
     }
-
-    // Add ffmpeg location if it's not the system one.
-    if ffmpeg_bin.to_string_lossy() != "ffmpeg" {
-        args.push("--ffmpeg-location".into());
-        args.push(ffmpeg_location);
-    }
-
-    for a in quality_args(quality) {
-        args.push(a.into());
-    }
-    // Hand yt-dlp a JavaScript runtime when the computer has one; newer YouTube
-    // extraction needs it, and without it some downloads fail.
-    args.extend(js_runtime_args().await);
+    args.extend(quality_args(quality).into_iter().map(String::from));
     args.push("--".into()); // what follows is an address, never an option
     args.push(url.into());
 
-    let mut child = command(ytdlp_bin)
+    let mut run = command(&tools.ytdlp);
+    #[cfg(unix)]
+    run.process_group(0); // so stopping it also stops its ffmpeg
+    let mut child = run
         .args(&args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null()) // not read; a full pipe would stop yt-dlp
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
-        .context("Failed to spawn yt-dlp")?;
+        .context("Failed to run yt-dlp")?;
 
-    // Stream stdout for progress.
-    if let Some(stdout) = child.stdout.take() {
-        let tx = progress_tx.clone();
-        tokio::spawn(async move {
-            let reader = BufReader::new(stdout);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let pct = parse_progress(&line);
-                let _ = tx.send((pct, line)).await;
+    let mut stderr = child.stderr.take().context("no stderr")?;
+    let errors = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).await.ok();
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    // Read as bytes: a line that is not UTF-8 must not end the reading, or
+    // yt-dlp dies writing into a closed pipe.
+    let mut lines = BufReader::new(child.stdout.take().context("no stdout")?).split(b'\n');
+    let mut reader = Reader::default();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                stop(&mut child).await;
+                anyhow::bail!(CANCELLED);
             }
-        });
-    }
-
-    let status = child.wait().await?;
-    if !status.success() {
-        anyhow::bail!("yt-dlp exited with status {status}");
-    }
-
-    // Find the output file and cover art — yt-dlp may have changed the filename.
-    let mut found_audio = None;
-    let mut found_cover = None;
-    let mut entries = tokio::fs::read_dir(output_dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        let path = entry.path();
-        let meta = tokio::fs::metadata(&path).await?;
-        let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-
-        if let Some(e) = path.extension().and_then(|e| e.to_str()) {
-            if e == ext || (is_video && (e == "mp4" || e == "mkv" || e == "webm")) {
-                if found_audio
-                    .as_ref()
-                    .map(|(_, t): &(PathBuf, std::time::SystemTime)| modified > *t)
-                    .unwrap_or(true)
-                {
-                    found_audio = Some((path, modified));
+            line = tokio::time::timeout(STALLED, lines.next_segment()) => match line {
+                Err(_) => {
+                    stop(&mut child).await;
+                    anyhow::bail!("The site stopped answering");
                 }
-            } else if e == "jpg" || e == "webp" || e == "png" {
-                if found_cover
-                    .as_ref()
-                    .map(|(_, t): &(PathBuf, std::time::SystemTime)| modified > *t)
-                    .unwrap_or(true)
-                {
-                    found_cover = Some((path, modified));
+                Ok(Ok(Some(bytes))) => {
+                    if let Some(progress) = reader.line(&String::from_utf8_lossy(&bytes)) {
+                        on_progress(progress);
+                    }
                 }
-            }
+                Ok(_) => break,
+            },
         }
     }
-
-    let audio_path = found_audio
-        .map(|(p, _)| p)
-        .context("Download completed but output file not found")?;
-    let cover_path = found_cover.map(|(p, _)| p);
-
-    Ok((audio_path, cover_path))
+    let status = child.wait().await?;
+    let errors = errors.await.unwrap_or_default();
+    if !status.success() {
+        anyhow::bail!(error_line(&errors));
+    }
+    // Empty when the filter skipped a live stream.
+    let file = tokio::fs::read_to_string(&finished).await.context("LIVE_STREAM")?;
+    let file = PathBuf::from(file.lines().last().unwrap_or_default().trim_start_matches('\u{feff}'));
+    anyhow::ensure!(file.is_file(), "The finished file is missing");
+    Ok(file)
 }
 
-/// Parse yt-dlp progress lines like `[download]  42.0% of  5.23MiB at  1.20MiB/s`.
-fn parse_progress(line: &str) -> f64 {
-    if let Some(pct_pos) = line.find('%') {
-        let start = line[..pct_pos]
-            .rfind(|c: char| !c.is_ascii_digit() && c != '.')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        if let Ok(pct) = line[start..pct_pos].trim().parse::<f64>() {
-            return (pct / 100.0).clamp(0.0, 1.0);
-        }
+/// Stops yt-dlp and the programs it started.
+async fn stop(child: &mut Child) {
+    if let Some(id) = child.id() {
+        let id = if cfg!(unix) { format!("-{id}") } else { id.to_string() };
+        #[cfg(windows)]
+        command(Path::new("taskkill")).args(["/T", "/F", "/PID", &id]).output().await.ok();
+        #[cfg(unix)]
+        command(Path::new("kill")).args(["-KILL", "--", &id]).output().await.ok();
     }
-    0.0
+    child.kill().await.ok();
+}
+
+/// The reason yt-dlp gave, without its advice for command line users.
+fn error_line(stderr: &str) -> String {
+    let line = stderr.lines().rev().find_map(|l| l.trim().strip_prefix("ERROR:")).unwrap_or("yt-dlp failed");
+    line.trim().chars().take(300).collect()
 }
 
 #[cfg(test)]
@@ -576,22 +572,124 @@ mod tests {
     async fn real_ffmpeg_installs_and_runs() {
         let t = tempfile::tempdir().unwrap();
         let ffmpeg = ensure_ffmpeg(t.path()).await.unwrap();
-        assert!(runs(&ffmpeg).await);
+        assert!(runs(&ffmpeg, "-version").await);
     }
 
     #[test]
-    fn parse_progress_line() {
-        assert!((parse_progress("[download]  42.0% of  5.23MiB at  1.20MiB/s") - 0.42).abs() < 0.01);
-        assert!((parse_progress("[download] 100% of  5.23MiB") - 1.0).abs() < 0.01);
-        assert!((parse_progress("some random line") - 0.0).abs() < 0.01);
+    fn progress_covers_both_files_and_never_goes_back() {
+        let mut r = Reader::default();
+        r.line("[info] abc: Downloading 1 format(s): 401+140");
+        r.line("[download] Destination: a.mp4");
+        assert_eq!(r.line("R9>50|100|NA|2048.5|3").unwrap(), Progress { converting: false, fraction: 0.45, speed: Some(2048.5), eta_secs: Some(3.0) });
+        assert_eq!(r.line("R9>100|NA|100|NA|NA").unwrap().fraction, 0.9);
+        r.line("[download] Destination: a.m4a");
+        assert_eq!(r.line("R9>0|100|NA|NA|NA").unwrap().fraction, 0.9);
+        assert!(r.line("R9>NA|NA|NA|NA|NA").is_none());
+        assert!(r.line("[Merger] Merging formats").unwrap().converting);
+        assert!(r.line("[Metadata] Adding").is_none());
     }
 
     #[test]
-    fn detect_services() {
-        assert_eq!(detect_service("https://www.youtube.com/watch?v=abc"), Service::Youtube);
-        assert_eq!(detect_service("https://music.youtube.com/watch?v=abc"), Service::YoutubeMusic);
-        assert_eq!(detect_service("https://soundcloud.com/artist/track"), Service::Soundcloud);
-        assert_eq!(detect_service("https://artist.bandcamp.com/track/name"), Service::Bandcamp);
-        assert_eq!(detect_service("https://open.spotify.com/track/abc"), Service::Spotify);
+    fn search_results_keep_a_sharp_picture() {
+        let info: YtdlpInfo = serde_json::from_str(
+            r#"{"id":"a","title":"T","channel":"C","webpage_url":"https://www.youtube.com/watch?v=a","live_status":"is_live",
+                "thumbnails":[{"url":"http://i/s","width":120},{"url":"http://i/m","width":360},{"url":"http://i/l","width":720}]}"#,
+        )
+        .unwrap();
+        let r = info.into_result().unwrap();
+        assert_eq!((r.thumbnail.as_deref(), r.artist.as_str(), r.live), (Some("https://i/m"), "C", true));
+    }
+
+    #[test]
+    fn reasons_and_versions() {
+        assert_eq!(error_line("WARNING: x\nERROR: HTTP Error 403: Forbidden\n"), "HTTP Error 403: Forbidden");
+        assert_eq!(error_line(""), "yt-dlp failed");
+        assert!(node_is_recent("v24.24.0\n") && !node_is_recent("v18.1.0") && !node_is_recent(""));
+    }
+
+    /// yt-dlp printing a title in a Windows code page, then finishing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_that_is_not_utf8_does_not_stop_the_download() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (fake, song, work) = (t.path().join("yt-dlp"), t.path().join("song.flac"), t.path().join("work"));
+        std::fs::write(&song, "x").unwrap();
+        std::fs::write(&fake, format!(
+            "#!/bin/sh\nset -e\nprintf '[info] \\242\\326\\351\\n'\nsleep 0.2\necho 'R9>1|2|NA|NA|NA'\necho '{}' > '{}/finished.txt'\n",
+            song.display(), work.display()
+        )).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools { ytdlp: fake, ffmpeg: "ffmpeg".into(), js_runtime: None };
+        let mut seen = Vec::new();
+        let file = download(&tools, "https://x", t.path(), &work, Quality::High, &CancellationToken::new(), |p| seen.push(p.fraction)).await.unwrap();
+        assert_eq!((file, seen), (song, vec![0.5]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_download_can_be_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let fake = t.path().join("yt-dlp");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools { ytdlp: fake, ffmpeg: "ffmpeg".into(), js_runtime: None };
+        let cancel = CancellationToken::new();
+        let soon = cancel.clone();
+        tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(200)).await; soon.cancel() });
+        let work = t.path().join("w");
+        let run = download(&tools, "https://x", t.path(), &work, Quality::High, &cancel, |_| {});
+        let error = tokio::time::timeout(Duration::from_secs(5), run).await.unwrap().unwrap_err();
+        assert_eq!(error.to_string(), CANCELLED);
+    }
+
+    /// Deno fresh from GitHub solves YouTube's challenge on a computer without Node.
+    #[tokio::test]
+    #[ignore]
+    async fn real_deno_downloads_a_song() {
+        let t = tempfile::tempdir().unwrap();
+        install_deno(t.path()).await.unwrap();
+        let tools = Tools {
+            ytdlp: ensure_ytdlp(t.path()).await.unwrap(),
+            ffmpeg: ensure_ffmpeg(t.path()).await.unwrap(),
+            js_runtime: Some(ensure_js_runtime(t.path()).await.unwrap()),
+        };
+        assert!(tools.js_runtime.as_ref().unwrap().starts_with("deno:"));
+        let (out, work) = (t.path().join("out"), t.path().join("w"));
+        let song = "https://www.youtube.com/watch?v=vmqE5G5YsW4";
+        let file = download(&tools, song, &out, &work, Quality::Standard, &CancellationToken::new(), |_| {}).await.unwrap();
+        assert_eq!(file.extension().unwrap(), "m4a");
+    }
+
+    /// Real songs with all programs freshly installed: a Thai title, a Spotify
+    /// link and a video. `cargo test real_downloads -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_downloads_finish() {
+        let t = tempfile::tempdir().unwrap();
+        let tools = Tools {
+            ytdlp: ensure_ytdlp(t.path()).await.unwrap(),
+            ffmpeg: ensure_ffmpeg(t.path()).await.unwrap(),
+            js_runtime: Some(ensure_js_runtime(t.path()).await.unwrap()),
+        };
+        let spotify = open_link(&tools, "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8").await.unwrap();
+        assert_eq!(spotify[0].matched_from, Some(Service::Spotify));
+        assert!(spotify[0].thumbnail.is_some());
+        for (n, (url, quality)) in [
+            ("https://www.youtube.com/watch?v=vmqE5G5YsW4", Quality::Lossless),
+            (spotify[0].url.as_str(), Quality::High),
+            ("https://www.youtube.com/watch?v=C0DPdy98e4c", Quality::BestVideo),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut last = Progress::default();
+            let (out, work, never) = (t.path().join("out"), t.path().join(format!("w{n}")), CancellationToken::new());
+            let file = download(&tools, url, &out, &work, quality, &never, |p| last = p).await.unwrap();
+            assert_eq!(file.extension().unwrap(), format_extension(quality), "{}", file.display());
+            assert!(last.converting && std::fs::metadata(&file).unwrap().len() > 100_000);
+        }
+        assert_eq!(std::fs::read_dir(t.path().join("out")).unwrap().count(), 3, "only finished files");
     }
 }

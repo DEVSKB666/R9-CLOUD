@@ -41,6 +41,10 @@ export interface SearchResult {
   thumbnail?: string;
   url: string;
   service: StreamingService;
+  /** A live stream cannot be downloaded. */
+  live?: boolean;
+  /** The streaming app whose link led to this match. */
+  matched_from?: StreamingService | null;
 }
 
 /** Download status. */
@@ -48,7 +52,6 @@ export type DownloadStatus =
   | "queued"
   | "downloading"
   | "converting"
-  | "embedding_metadata"
   | "done"
   | "failed";
 
@@ -65,19 +68,12 @@ export interface DownloadJob {
   mode: DownloadMode;
   status: DownloadStatus;
   progress: number;
-  output_path?: string;
-  cover_path?: string;
-  error?: string;
+  speed?: number | null;
+  eta_secs?: number | null;
+  order: number;
+  output_path?: string | null;
+  error?: string | null;
   format?: string;
-}
-
-/** Progress event from the backend. */
-export interface ProgressEvent {
-  job_id: string;
-  status: DownloadStatus;
-  progress: number;
-  output_path?: string;
-  error?: string;
 }
 
 /** A completed download in history. */
@@ -91,7 +87,7 @@ export interface HistoryEntry {
   format: string;
   file_path: string;
   file_size: number;
-  cover_path?: string;
+  thumbnail?: string | null;
   source_url: string;
   downloaded_at: string;
 }
@@ -109,174 +105,89 @@ export interface ServiceMeta {
   id: StreamingService;
   label: string;
   color: string;
-  gradient: string;
-  maxQuality: string;
   category: "music" | "video";
 }
 
 /** All supported services with their display info. */
 export const SERVICES: ServiceMeta[] = [
   // ── Music ──
-  {
-    id: "youtube",
-    label: "YouTube",
-    color: "#FF0000",
-    gradient: "linear-gradient(135deg, #FF0000, #CC0000)",
-    maxQuality: "Opus 251kbps",
-    category: "music",
-  },
-  {
-    id: "youtube_music",
-    label: "YouTube Music",
-    color: "#FF0000",
-    gradient: "linear-gradient(135deg, #FF0000, #990000)",
-    maxQuality: "Opus 251kbps",
-    category: "music",
-  },
-  {
-    id: "soundcloud",
-    label: "SoundCloud",
-    color: "#FF5500",
-    gradient: "linear-gradient(135deg, #FF7700, #FF3300)",
-    maxQuality: "AAC 256kbps",
-    category: "music",
-  },
-  {
-    id: "bandcamp",
-    label: "Bandcamp",
-    color: "#1DA0C3",
-    gradient: "linear-gradient(135deg, #1DA0C3, #0F7B9B)",
-    maxQuality: "FLAC Lossless",
-    category: "music",
-  },
-  {
-    id: "spotify",
-    label: "Spotify",
-    color: "#1DB954",
-    gradient: "linear-gradient(135deg, #1DB954, #1AA34A)",
-    maxQuality: "OGG 320kbps",
-    category: "music",
-  },
-  {
-    id: "apple_music",
-    label: "Apple Music",
-    color: "#FC3C44",
-    gradient: "linear-gradient(135deg, #FC3C44, #AF2CC5)",
-    maxQuality: "ALAC 24-bit/192kHz",
-    category: "music",
-  },
-  {
-    id: "tidal",
-    label: "Tidal",
-    color: "#00FFFF",
-    gradient: "linear-gradient(135deg, #00FFFF, #0080FF)",
-    maxQuality: "FLAC 24-bit/192kHz",
-    category: "music",
-  },
-  {
-    id: "qobuz",
-    label: "Qobuz",
-    color: "#2C8C99",
-    gradient: "linear-gradient(135deg, #2C8C99, #0A6670)",
-    maxQuality: "FLAC 24-bit/192kHz",
-    category: "music",
-  },
-  {
-    id: "deezer",
-    label: "Deezer",
-    color: "#A238FF",
-    gradient: "linear-gradient(135deg, #A238FF, #7C1FCC)",
-    maxQuality: "FLAC 16-bit/44.1kHz",
-    category: "music",
-  },
+  { id: "youtube", label: "YouTube", color: "#FF0000", category: "music" },
+  { id: "youtube_music", label: "YouTube Music", color: "#FF0000", category: "music" },
+  { id: "soundcloud", label: "SoundCloud", color: "#FF5500", category: "music" },
+  { id: "bandcamp", label: "Bandcamp", color: "#1DA0C3", category: "music" },
+  { id: "spotify", label: "Spotify", color: "#1DB954", category: "music" },
+  { id: "apple_music", label: "Apple Music", color: "#FC3C44", category: "music" },
+  { id: "tidal", label: "Tidal", color: "#00FFFF", category: "music" },
+  { id: "qobuz", label: "Qobuz", color: "#2C8C99", category: "music" },
+  { id: "deezer", label: "Deezer", color: "#A238FF", category: "music" },
   // ── Video ──
-  {
-    id: "tiktok",
-    label: "TikTok",
-    color: "#00F2EA",
-    gradient: "linear-gradient(135deg, #00F2EA, #FF0050)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "instagram",
-    label: "Instagram",
-    color: "#E4405F",
-    gradient: "linear-gradient(135deg, #F58529, #DD2A7B, #8134AF)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "twitter",
-    label: "Twitter/X",
-    color: "#1DA1F2",
-    gradient: "linear-gradient(135deg, #1DA1F2, #0D8BD9)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "facebook",
-    label: "Facebook",
-    color: "#1877F2",
-    gradient: "linear-gradient(135deg, #1877F2, #0D65D9)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "reddit",
-    label: "Reddit",
-    color: "#FF4500",
-    gradient: "linear-gradient(135deg, #FF4500, #CC3700)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "twitch",
-    label: "Twitch",
-    color: "#9146FF",
-    gradient: "linear-gradient(135deg, #9146FF, #6441A5)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "vimeo",
-    label: "Vimeo",
-    color: "#1AB7EA",
-    gradient: "linear-gradient(135deg, #1AB7EA, #162221)",
-    maxQuality: "4K MP4",
-    category: "video",
-  },
-  {
-    id: "dailymotion",
-    label: "Dailymotion",
-    color: "#0066DC",
-    gradient: "linear-gradient(135deg, #0066DC, #004A9F)",
-    maxQuality: "1080p MP4",
-    category: "video",
-  },
-  {
-    id: "bilibili",
-    label: "Bilibili",
-    color: "#00A1D6",
-    gradient: "linear-gradient(135deg, #00A1D6, #FB7299)",
-    maxQuality: "4K MP4",
-    category: "video",
-  },
+  { id: "tiktok", label: "TikTok", color: "#00F2EA", category: "video" },
+  { id: "instagram", label: "Instagram", color: "#E4405F", category: "video" },
+  { id: "twitter", label: "Twitter/X", color: "#1DA1F2", category: "video" },
+  { id: "facebook", label: "Facebook", color: "#1877F2", category: "video" },
+  { id: "reddit", label: "Reddit", color: "#FF4500", category: "video" },
+  { id: "twitch", label: "Twitch", color: "#9146FF", category: "video" },
+  { id: "vimeo", label: "Vimeo", color: "#1AB7EA", category: "video" },
+  { id: "dailymotion", label: "Dailymotion", color: "#0066DC", category: "video" },
+  { id: "bilibili", label: "Bilibili", color: "#00A1D6", category: "video" },
 ];
 
 export const MUSIC_SERVICES = SERVICES.filter((s) => s.category === "music");
 export const VIDEO_SERVICES = SERVICES.filter((s) => s.category === "video");
 
+/** Services whose link only names the song; the song itself comes from YouTube. */
+export const MATCHED_SERVICES: StreamingService[] = ["spotify", "apple_music", "tidal", "qobuz", "deezer"];
+
 export function getServiceMeta(id: StreamingService): ServiceMeta {
-  return SERVICES.find((s) => s.id === id) ?? SERVICES[0];
+  return SERVICES.find((s) => s.id === id) ?? { id: "other", label: "Web", color: "#8f89b3", category: "video" };
 }
 
-/** Format duration in seconds to mm:ss */
-export function formatDuration(secs?: number): string {
-  if (!secs) return "--:--";
-  const m = Math.floor(secs / 60);
-  const s = Math.floor(secs % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
+const HOSTS: [string, StreamingService][] = [
+  ["music.youtube.com", "youtube_music"], ["youtube.com", "youtube"], ["youtu.be", "youtube"],
+  ["soundcloud.com", "soundcloud"], ["bandcamp.com", "bandcamp"], ["spotify.com", "spotify"], ["spotify.link", "spotify"],
+  ["music.apple.com", "apple_music"], ["tidal.com", "tidal"], ["qobuz.com", "qobuz"], ["deezer.com", "deezer"],
+  ["tiktok.com", "tiktok"], ["instagram.com", "instagram"], ["twitter.com", "twitter"], ["x.com", "twitter"],
+  ["facebook.com", "facebook"], ["fb.watch", "facebook"], ["reddit.com", "reddit"], ["redd.it", "reddit"],
+  ["twitch.tv", "twitch"], ["vimeo.com", "vimeo"], ["dailymotion.com", "dailymotion"], ["dai.ly", "dailymotion"],
+  ["bilibili.com", "bilibili"], ["b23.tv", "bilibili"],
+];
+
+/** The service of a pasted link, or null when the text is not a link. */
+export function linkService(text: string): StreamingService | null {
+  if (!/^https?:\/\/\S+$/i.test(text.trim())) return null;
+  try {
+    const host = new URL(text.trim()).hostname.toLowerCase();
+    return HOSTS.find(([h]) => host === h || host.endsWith(`.${h}`))?.[1] ?? "other";
+  } catch {
+    return null;
+  }
+}
+
+/** What to tell the user about a failed download (a key for `t`). */
+export function explainError(raw: string): string {
+  const has = (...parts: string[]) => parts.some((p) => raw.toLowerCase().includes(p.toLowerCase()));
+  if (has("TRACK_LINK_ONLY")) return "This link is not a single song. Open the song itself and copy its link.";
+  if (has("LIVE_STREAM")) return "This is a live stream, so it has no finished file to download.";
+  if (has("private video", "log in", "logged-in", "login", "sign in", "cookies", "registered users"))
+    return "This post is private or the site asks for a login, so it cannot be downloaded.";
+  if (has("not available in your", "geo", "blocked it")) return "This is not available in your country.";
+  if (has("unavailable", "is not available", "404", "removed", "No song at this link", "does not exist")) return "Nothing was found at this link. It may have been deleted.";
+  if (has("No space left", "os error 112", "not enough space")) return "The disk is full. Free up space, then try again.";
+  if (has("Permission denied", "Access is denied", "os error 5")) return "R9-CLOUD cannot write to this folder. Choose another download folder.";
+  if (has("403", "429")) return "The site refused the download for now. Wait a moment, then try again.";
+  if (has("timed out", "in time", "stopped answering", "connect", "resolve", "error sending request", "getaddrinfo"))
+    return "The internet connection was interrupted. Check it, then try again.";
+  if (has("Unsupported URL")) return "This site is not supported.";
+  return "The download did not work. Try again, or pick another result.";
+}
+
+/** Seconds as m:ss, or h:mm:ss. */
+export function formatDuration(secs?: number | null): string {
+  if (!secs) return "";
+  const s = Math.round(secs);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
 }
 
 /** Format file size to human readable. */
@@ -288,20 +199,16 @@ export function formatFileSize(bytes: number): string {
     size /= 1024;
     unit++;
   }
-  return `${size.toFixed(1)} ${units[unit]}`;
+  return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
 }
 
-/** Format ISO date to relative time. */
-export function formatRelativeTime(isoDate: string): string {
-  const date = new Date(isoDate);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  if (diffMins < 1) return "just now";
-  if (diffMins < 60) return `${diffMins}m ago`;
-  const diffHrs = Math.floor(diffMins / 60);
-  if (diffHrs < 24) return `${diffHrs}h ago`;
-  const diffDays = Math.floor(diffHrs / 24);
-  if (diffDays < 7) return `${diffDays}d ago`;
-  return date.toLocaleDateString();
+/** "5 minutes ago" in the app's language. */
+export function formatRelativeTime(isoDate: string, language: string, now = Date.now()): string {
+  const secs = (new Date(isoDate).getTime() - now) / 1000;
+  const say = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
+  if (secs > -60) return say.format(0, "minute");
+  if (secs > -3600) return say.format(Math.round(secs / 60), "minute");
+  if (secs > -86400) return say.format(Math.round(secs / 3600), "hour");
+  if (secs > -7 * 86400) return say.format(Math.round(secs / 86400), "day");
+  return new Date(isoDate).toLocaleDateString(language);
 }

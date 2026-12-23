@@ -762,8 +762,9 @@ fn main() {
             app.manage(state.clone());
             app.manage(security_monitor);
             // Music downloader manager — yt-dlp + ffmpeg bundled in app data.
+            let dl_folder = app.path().audio_dir().map(|m| m.join("R9 CLOUD")).unwrap_or_else(|_| data.join("downloads"));
             let dl_manager = std::sync::Arc::new(
-                downloader::manager::DownloadManager::new(data.clone()),
+                downloader::manager::DownloadManager::new(data.clone(), dl_folder),
             );
             app.manage(dl_manager);
             fl_link::start(app.handle(), &state);
