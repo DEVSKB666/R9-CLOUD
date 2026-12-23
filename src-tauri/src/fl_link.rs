@@ -6,7 +6,7 @@
 //!   1. the shortcut sends RUN (SysEx) to FL's "R9 Chords Link" MIDI script,
 //!      with the chords instrument and pattern mode,
 //!   2. the Link script opens the piano roll's Tools menu and picks the last
-//!      script, "♫ R9 Chords to Next Pattern" (named to sort last; this app
+//!      script, "R9 Chords to Next Pattern" (named to sort last; this app
 //!      checks that no other script sorts after it). That piano roll script
 //!      writes the chords next to the bass with the settings this app wrote
 //!      into it,
@@ -40,7 +40,12 @@ pub const DEFAULT_SHORTCUT: &str = "Alt+K";
 const LINK_SCRIPT: &str = include_str!("../resources/device_R9ChordsLink.py");
 const QUICK_SCRIPT: &str = include_str!("../resources/r9-chords-next-pattern.pyscript");
 /// Sorts after every script FL ships, so Up in the Tools menu selects it.
-const QUICK_NAME: &str = "\u{266b} R9 Chords to Next Pattern.pyscript";
+const QUICK_NAME: &str = if cfg!(target_os = "windows") { WINDOWS_QUICK_NAME } else { NOTE_QUICK_NAME };
+/// FL on a Mac sorts by character code, so a symbol comes last there.
+const NOTE_QUICK_NAME: &str = "\u{266b} R9 Chords to Next Pattern.pyscript";
+/// FL on Windows sorts the way Explorer does: symbols come first, so the note
+/// name was the first script and the key ran someone else's last one.
+const WINDOWS_QUICK_NAME: &str = "zzz R9 Chords to Next Pattern.pyscript";
 /// Earlier name, removed when installing.
 const OLD_QUICK_NAME: &str = "R9 Chords to Next Pattern.pyscript";
 const LINK_FOLDER: &str = "R9 Chords Link";
@@ -423,7 +428,11 @@ fn install_script_text(app: &tauri::AppHandle, text: String) -> Result<()> {
     if !scripts.parent().is_some_and(|s| s.is_dir()) {
         return Ok(()); // FL Studio not set up on this computer
     }
-    let _ = std::fs::remove_file(scripts.join(OLD_QUICK_NAME));
+    for old in [OLD_QUICK_NAME, NOTE_QUICK_NAME, WINDOWS_QUICK_NAME] {
+        if old != QUICK_NAME {
+            let _ = std::fs::remove_file(scripts.join(old));
+        }
+    }
     let path = scripts.join(QUICK_NAME);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         std::fs::create_dir_all(&scripts)?;
@@ -471,8 +480,15 @@ fn script_names(dir: &std::path::Path, out: &mut Vec<String>, depth: usize) {
 /// FL lists every script (all folders together) sorted by name, ignoring case.
 /// The Link script picks the last one, so nothing may sort after ours.
 pub fn scripts_after_ours(names: &[String]) -> Vec<String> {
-    let ours = QUICK_NAME.trim_end_matches(".pyscript").to_lowercase();
-    let mut after: Vec<String> = names.iter().filter(|n| n.to_lowercase() > ours).cloned().collect();
+    after_ours(names, cfg!(target_os = "windows"))
+}
+
+fn after_ours(names: &[String], windows: bool) -> Vec<String> {
+    let ours = if windows { WINDOWS_QUICK_NAME } else { NOTE_QUICK_NAME };
+    // Windows puts names that start with a symbol before every letter.
+    let key = |name: &str| (!windows || name.starts_with(char::is_alphabetic), name.to_lowercase());
+    let ours = key(ours.trim_end_matches(".pyscript"));
+    let mut after: Vec<String> = names.iter().filter(|n| key(n) > ours).cloned().collect();
     after.sort();
     after.dedup();
     after
@@ -489,7 +505,7 @@ fn menu_problem(app: &tauri::AppHandle) -> Option<String> {
     let after = scripts_after_ours(&names);
     let first = after.first()?;
     Some(format!(
-        "The piano roll script \"{first}\" comes after R9's in FL's Scripts menu. Rename it so its name does not start with a symbol, then press the key again."
+        "The piano roll script \"{first}\" comes after R9's in FL's Scripts menu. Rename it so it comes earlier in the alphabet, then press the key again."
     ))
 }
 
@@ -1100,10 +1116,15 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert!(scripts_after_ours(&names).is_empty(), "{:?}", scripts_after_ours(&names));
+        assert!(after_ours(&names, false).is_empty(), "{:?}", after_ours(&names, false));
         let mut with_emoji = names.clone();
         with_emoji.push("\u{2728} sparkle".into());
-        assert_eq!(scripts_after_ours(&with_emoji), vec!["\u{2728} sparkle".to_string()]);
+        assert_eq!(after_ours(&with_emoji, false), vec!["\u{2728} sparkle".to_string()]);
+        // Windows: symbols come first; only letters after "zzz r9" are in the way.
+        with_emoji.push("zzz R9 Chords to Next Pattern".into());
+        assert!(after_ours(&with_emoji, true).is_empty(), "{:?}", after_ours(&with_emoji, true));
+        with_emoji.push("\u{e04} \u{e40}\u{e1e}\u{e25}\u{e07}".into());
+        assert_eq!(after_ours(&with_emoji, true).len(), 1);
     }
 
     #[test]
