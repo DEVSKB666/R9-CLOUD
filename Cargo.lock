@@ -5515,6 +5515,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "urlencoding",
  "uuid",
  "whoami",
  "winapi",

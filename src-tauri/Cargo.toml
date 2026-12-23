@@ -24,6 +24,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tauri = { version = "2", features = ["macos-private-api"] }
 rfd = "0.15"
+urlencoding = "2"
 cpal = "0.15"
 crossbeam-queue = "0.3"
 open = "5"

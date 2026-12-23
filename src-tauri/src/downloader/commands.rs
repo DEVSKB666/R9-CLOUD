@@ -173,3 +173,36 @@ pub async fn downloader_retry(
     }
     Ok(new_id)
 }
+
+/// Get download history (stored locally on user's machine).
+#[tauri::command]
+pub async fn downloader_history(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<Vec<HistoryEntry>> {
+    Ok(state.load_history().await)
+}
+
+/// Clear all download history.
+#[tauri::command]
+pub async fn downloader_clear_history(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<()> {
+    state.clear_history().await.map_err(err)
+}
+
+/// Delete a single history entry.
+#[tauri::command]
+pub async fn downloader_delete_history(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    entry_id: String,
+) -> Res<()> {
+    state.delete_history_entry(&entry_id).await.map_err(err)
+}
+
+/// Get storage info for the download directory.
+#[tauri::command]
+pub async fn downloader_storage_info(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<StorageInfo> {
+    Ok(state.storage_info().await)
+}

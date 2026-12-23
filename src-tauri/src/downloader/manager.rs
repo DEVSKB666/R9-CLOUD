@@ -1,4 +1,4 @@
-//! Download manager — queue, concurrency, progress events.
+//! Download manager — queue, concurrency, progress events, history, storage.
 
 use crate::downloader::types::*;
 use crate::downloader::ytdlp;
@@ -98,9 +98,11 @@ impl DownloadManager {
             url: result.url.clone(),
             service: result.service,
             quality,
+            mode: quality.mode(),
             status: DownloadStatus::Queued,
             progress: 0.0,
             output_path: None,
+            cover_path: None,
             error: None,
             format: Some(ytdlp::format_extension(quality).into()),
         };
@@ -149,14 +151,38 @@ impl DownloadManager {
     /// Execute a single download job.
     async fn run_download(&self, job_id: &str, app: &tauri::AppHandle) {
         // Update status to Downloading.
-        let (url, quality) = {
+        let (url, quality, service) = {
             let mut jobs = self.jobs.write().await;
             let Some(job) = jobs.get_mut(job_id) else {
                 return;
             };
             job.status = DownloadStatus::Downloading;
             self.emit_progress(app, job);
-            (job.url.clone(), job.quality)
+            (job.url.clone(), job.quality, job.service)
+        };
+
+        // Resolve URL for music streaming services (Spotify → YouTube via Odesli).
+        let resolved_url = if service.is_music_platform()
+            && !matches!(
+                service,
+                Service::Youtube
+                    | Service::YoutubeMusic
+                    | Service::Soundcloud
+                    | Service::Bandcamp
+            )
+        {
+            match ytdlp::resolve_url(&url).await {
+                Ok((resolved, _thumb)) => {
+                    tracing::info!(%url, %resolved, "Resolved streaming URL");
+                    resolved
+                }
+                Err(e) => {
+                    tracing::warn!(%url, %e, "URL resolution failed, using original");
+                    url.clone()
+                }
+            }
+        } else {
+            url.clone()
         };
 
         let ytdlp_bin = match self.ytdlp_binary().await {
@@ -183,7 +209,6 @@ impl DownloadManager {
         let app2 = app.clone();
         let jid2 = job_id.to_string();
 
-        // Spawn progress forwarder — streams yt-dlp percentage to the frontend.
         let progress_forwarder = tokio::spawn(async move {
             while let Some((pct, _line)) = progress_rx.recv().await {
                 let _ = app2.emit(
@@ -199,18 +224,53 @@ impl DownloadManager {
             }
         });
 
-        // Run the download.
-        match ytdlp::download(&ytdlp_bin, &ffmpeg_bin, &url, &download_dir, quality, progress_tx)
-            .await
+        match ytdlp::download(
+            &ytdlp_bin,
+            &ffmpeg_bin,
+            &resolved_url,
+            &download_dir,
+            quality,
+            progress_tx,
+        )
+        .await
         {
-            Ok(output_path) => {
+            Ok((output_path, cover_path)) => {
                 let path_str = output_path.to_string_lossy().to_string();
+                let cover_str = cover_path.as_ref().map(|p| p.to_string_lossy().to_string());
+                let file_size = tokio::fs::metadata(&output_path)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+
                 let mut jobs = self.jobs.write().await;
                 if let Some(job) = jobs.get_mut(job_id) {
                     job.status = DownloadStatus::Done;
                     job.progress = 1.0;
                     job.output_path = Some(path_str.clone());
+                    job.cover_path = cover_str.clone();
                     self.emit_progress(app, job);
+
+                    // Save to history.
+                    let entry = HistoryEntry {
+                        id: job.id.clone(),
+                        title: job.title.clone(),
+                        artist: job.artist.clone(),
+                        album: job.album.clone(),
+                        service: job.service,
+                        quality: job.quality,
+                        format: job
+                            .format
+                            .clone()
+                            .unwrap_or_else(|| ytdlp::format_extension(quality).into()),
+                        file_path: path_str.clone(),
+                        file_size,
+                        cover_path: cover_str,
+                        source_url: url.clone(),
+                        downloaded_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
+                        tracing::warn!(%e, "Failed to save history entry");
+                    }
                 }
                 tracing::info!(job_id, path = %path_str, "Download complete");
             }
@@ -273,16 +333,13 @@ impl DownloadManager {
     }
 
     /// Retry a failed job — clone its metadata, re-enqueue, and remove the old one.
-    /// Returns the new job ID, or `None` if the original was not found/not failed.
     pub async fn retry_job(&self, job_id: &str) -> Option<String> {
         let old = {
             let jobs = self.jobs.read().await;
             jobs.get(job_id).cloned()
         };
         let old = old.filter(|j| j.status == DownloadStatus::Failed)?;
-        // Remove the failed job.
         self.jobs.write().await.remove(job_id);
-        // Re-enqueue with the same parameters.
         let result = SearchResult {
             id: old.id.clone(),
             title: old.title,
@@ -296,7 +353,91 @@ impl DownloadManager {
         let new_id = self.enqueue(&result, old.quality).await;
         Some(new_id)
     }
+
+    // ── History ──
+
+    fn history_path(app_data: &Path) -> PathBuf {
+        app_data.join("download_history.json")
+    }
+
+    async fn save_history_entry(app_data: &Path, entry: &HistoryEntry) -> Result<()> {
+        let path = Self::history_path(app_data);
+        let mut history = Self::load_history_inner(&path).await;
+        history.insert(0, entry.clone());
+        // Keep last 500 entries.
+        history.truncate(500);
+        let json = serde_json::to_string_pretty(&history)?;
+        tokio::fs::write(&path, json).await?;
+        Ok(())
+    }
+
+    async fn load_history_inner(path: &Path) -> Vec<HistoryEntry> {
+        match tokio::fs::read_to_string(path).await {
+            Ok(data) => serde_json::from_str(&data).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub async fn load_history(&self) -> Vec<HistoryEntry> {
+        Self::load_history_inner(&Self::history_path(&self.app_data)).await
+    }
+
+    pub async fn clear_history(&self) -> Result<()> {
+        let path = Self::history_path(&self.app_data);
+        if path.exists() {
+            tokio::fs::write(&path, "[]").await?;
+        }
+        Ok(())
+    }
+
+    pub async fn delete_history_entry(&self, entry_id: &str) -> Result<()> {
+        let path = Self::history_path(&self.app_data);
+        let mut history = Self::load_history_inner(&path).await;
+        history.retain(|e| e.id != entry_id);
+        let json = serde_json::to_string_pretty(&history)?;
+        tokio::fs::write(&path, json).await?;
+        Ok(())
+    }
+
+    // ── Storage Info ──
+
+    pub async fn storage_info(&self) -> StorageInfo {
+        let dir = self.download_dir.read().await.clone();
+        let (total_files, total_size) = Self::dir_stats(&dir).await;
+        StorageInfo {
+            download_dir: dir.to_string_lossy().to_string(),
+            total_files,
+            total_size,
+            total_size_human: Self::human_size(total_size),
+        }
+    }
+
+    async fn dir_stats(dir: &Path) -> (u64, u64) {
+        let mut files = 0u64;
+        let mut size = 0u64;
+        if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Ok(meta) = entry.metadata().await {
+                    if meta.is_file() {
+                        files += 1;
+                        size += meta.len();
+                    }
+                }
+            }
+        }
+        (files, size)
+    }
+
+    fn human_size(bytes: u64) -> String {
+        const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+        let mut size = bytes as f64;
+        let mut unit = 0;
+        while size >= 1024.0 && unit < UNITS.len() - 1 {
+            size /= 1024.0;
+            unit += 1;
+        }
+        format!("{:.1} {}", size, UNITS[unit])
+    }
 }
 
-// Needs Clone for the jobs RwLock sharing — wrap in Arc at the state level.
-// The DownloadManager itself is stored as Arc<DownloadManager> in Tauri state.
+use std::path::Path;
