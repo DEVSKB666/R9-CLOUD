@@ -119,6 +119,23 @@
     "allow-security-get-system-info",
     "allow-security-get-events",
     "allow-security-clear-events",
-    "allow-security-perform-full-check"
+    "allow-security-perform-full-check",
+    "allow-downloader-search",
+    "allow-downloader-search-url",
+    "allow-downloader-enqueue",
+    "allow-downloader-list-jobs",
+    "allow-downloader-clear-finished",
+    "allow-downloader-cancel",
+    "allow-downloader-get-dir",
+    "allow-downloader-set-dir",
+    "allow-downloader-status",
+    "allow-downloader-init",
+    "allow-downloader-choose-dir",
+    "allow-downloader-reveal",
+    "allow-downloader-retry",
+    "allow-downloader-history",
+    "allow-downloader-clear-history",
+    "allow-downloader-delete-history",
+    "allow-downloader-storage-info"
   ]
 }
