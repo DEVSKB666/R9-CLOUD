@@ -13,6 +13,7 @@ import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Sample } from "../../lib/types";
 import type { Workspace } from "../../hooks/useWorkspace";
+import { isOnThisComputer, requireAccount } from "../../lib/account";
 import type { useDelivery } from "../../hooks/useDelivery";
 import { IconButton } from "../../components/ui/Primitives";
 export type Delivery = ReturnType<typeof useDelivery>;
@@ -72,10 +73,10 @@ export function SoundActions({
           {item(
             "Export sound…",
             <FolderOpen size={16} />,
-            () =>
-              void call("export_sample", { id: sample.id }).catch(
-                workspace.fail,
-              ),
+            () => {
+              const run = () => void call("export_sample", { id: sample.id }).catch(workspace.fail);
+              if (isOnThisComputer(sample) || requireAccount(run)) run();
+            },
           )}
           {sample.ready &&
             item(

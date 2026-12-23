@@ -1100,6 +1100,10 @@ const CATALOG_PAGE: usize = 500;
 pub struct DeltaQuery {
     #[serde(default)]
     pub cursor: String,
+    /// `total=1`: also count every published sound, so a client can tell
+    /// whether its own library is complete.
+    #[serde(default)]
+    pub total: u8,
 }
 pub async fn changes(
     State(s): State<AppState>,
@@ -1140,7 +1144,13 @@ pub async fn changes(
             },
         );
     }
-    routes::catalog_response(json!({"cursor":cursor,"hasMore":events.len()==CATALOG_PAGE,"events":events}), &headers)
+    let mut page = json!({"cursor":cursor,"hasMore":events.len()==CATALOG_PAGE,"events":events});
+    if q.total == 1 {
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM samples s JOIN packs p ON p.id=s.pack_id WHERE s.status='published' AND p.status='published'")
+            .fetch_one(&s.db).await?;
+        page["total"] = json!(total);
+    }
+    routes::catalog_response(page, &headers)
 }
 #[derive(Deserialize)]
 pub struct MediaQuery {

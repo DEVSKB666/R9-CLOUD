@@ -1425,7 +1425,6 @@
   "Ready. FL Studio picks up the R9 Chords port by itself.": "พร้อมแล้ว FL Studio จะเชื่อมพอร์ต R9 Chords ให้เอง",
   "Search packages or licenses": "ค้นหาแพ็กเกจหรือสัญญาอนุญาต",
   "Show open-source licenses": "แสดงรายการสัญญาอนุญาตโอเพนซอร์ส",
-  "Sign in to play and download sounds from the cloud library.": "เข้าสู่ระบบเพื่อฟังและดาวน์โหลดเสียงจากคลังบนคลาวด์",
   "Sign in with Google": "เข้าสู่ระบบด้วย Google",
   "Signed in": "เข้าสู่ระบบแล้ว",
   "Signed in as": "เข้าสู่ระบบเป็น",
@@ -1531,5 +1530,14 @@
   "Player": "เครื่องเล่น",
   "Calm on Macs with 8 GB": "Mac แรม 8 GB จะใช้แบบเรียบ",
   "Project ZIP saved": "บันทึกไฟล์ ZIP ของโปรเจกต์แล้ว",
-  "Too many requests. Try again shortly.": "มีการเรียกถี่เกินไป รอสักครู่แล้วลองใหม่"
+  "Too many requests. Try again shortly.": "มีการเรียกถี่เกินไป รอสักครู่แล้วลองใหม่",
+  "Browse and preview without an account. Sign in to drag sounds into your DAW.": "ดูและฟังตัวอย่างได้เลยโดยไม่ต้องเข้าสู่ระบบ เข้าสู่ระบบเมื่อต้องการลากเสียงเข้า DAW",
+  "Loading library": "กำลังโหลดคลังเสียง",
+  "Library completed": "เติมคลังเสียงให้ครบแล้ว",
+  "Sign in to open projects": "เข้าสู่ระบบเพื่อเปิดคลังโปรเจกต์",
+  "Full FL Studio projects are for members. Browsing and previewing sounds needs no account.": "โปรเจกต์ FL Studio เต็มไฟล์สำหรับสมาชิก ส่วนการดูและฟังเสียงไม่ต้องเข้าสู่ระบบ",
+  "Sign in to see what is inside this file": "เข้าสู่ระบบเพื่อดูข้อมูลในไฟล์นี้",
+  "Missing packs or sounds? Load the whole list again. Favorites and downloaded files stay.": "แพ็กหรือเสียงหายไป? โหลดรายการทั้งหมดใหม่ได้ รายการโปรดและไฟล์ที่ดาวน์โหลดไว้ยังอยู่",
+  "This can take a few minutes. You can keep using the app.": "อาจใช้เวลาสองสามนาที ใช้แอปต่อได้ตามปกติ",
+  "Sync everything again": "ซิงก์ใหม่ทั้งหมด"
 }

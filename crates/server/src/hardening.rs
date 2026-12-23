@@ -26,7 +26,11 @@ type Keyed = RateLimiter<String, DashMapStateStore<String>, DefaultClock>;
 pub struct Limits {
     general: Arc<Keyed>,
     auth: Arc<Keyed>,
+    /// Preview lookups without an account.
+    guest: Arc<Keyed>,
 }
+
+const GUEST_LOOKUPS_PER_MINUTE: u32 = 120;
 
 impl Limits {
     pub fn new(general_per_second: u32, general_burst: u32, auth_per_minute: u32) -> Self {
@@ -38,6 +42,7 @@ impl Limits {
             auth: Arc::new(RateLimiter::dashmap(
                 Quota::per_minute(nz(auth_per_minute)).allow_burst(nz(auth_per_minute)),
             )),
+            guest: Arc::new(RateLimiter::dashmap(Quota::per_minute(nz(GUEST_LOOKUPS_PER_MINUTE)))),
         }
     }
 
@@ -73,7 +78,13 @@ pub async fn rate_limit(State(limits): State<Limits>, request: Request<Body>, ne
     if path == "/v1/auth/session/refresh" {
         key.push_str("|refresh");
     }
-    let limiter = if path.starts_with("/v1/auth/") { &limits.auth } else { &limits.general };
+    let limiter = if path.starts_with("/v1/auth/") {
+        &limits.auth
+    } else if path == "/v1/previews/lookup" && !request.headers().contains_key(header::AUTHORIZATION) {
+        &limits.guest
+    } else {
+        &limits.general
+    };
     if limiter.check_key(&key).is_err() {
         let mut response = (
             StatusCode::TOO_MANY_REQUESTS,

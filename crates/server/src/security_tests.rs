@@ -613,6 +613,14 @@ async fn catalog_cursors_cannot_skip_events_created_in_the_same_millisecond() {
         .await
         .1;
     assert!(done["events"].as_array().unwrap().is_empty());
+    // Asked for, a page also says how many sounds are published in all.
+    assert!(done["total"].is_null());
+    let counted = request(&s, "GET", &format!("/v1/catalog/changes?cursor={last}&total=1"), None, Value::Null)
+        .await
+        .1;
+    let published: i64 = sqlx::query_scalar("SELECT count(*) FROM samples s JOIN packs p ON p.id=s.pack_id WHERE s.status='published' AND p.status='published'")
+        .fetch_one(&s.db).await.unwrap();
+    assert_eq!(counted["total"], published);
 }
 
 #[tokio::test]
@@ -4627,6 +4635,12 @@ async fn production_drive_feed_replays_a_folder_and_serves_its_midi() {
     assert_eq!(result["items"][0]["filename"],file.name);
     assert_eq!(result["items"][0]["pack"],"Night patterns");
     let id=result["items"][0]["id"].as_str().unwrap();
+    // A guest sees the list; the notes and the file itself need an account.
+    let (status,listed)=request(&s,"GET","/v1/catalog/assets?kind=midi&q=Bass",None,Value::Null).await;
+    assert_eq!((status,listed["items"].as_array().unwrap().len()),(StatusCode::OK,1));
+    for path in [format!("/v1/catalog/extras/{id}"),format!("/v1/catalog/extras/{id}/original")] {
+        assert_eq!(request(&s,"GET",&path,None,Value::Null).await.0,StatusCode::UNAUTHORIZED,"{path}");
+    }
     let response=crate::router(s.clone()).oneshot(Request::builder()
         .uri(format!("/v1/catalog/extras/{id}/original"))
         .header("authorization",format!("Bearer {owner}")).body(Body::empty()).unwrap()).await.unwrap();

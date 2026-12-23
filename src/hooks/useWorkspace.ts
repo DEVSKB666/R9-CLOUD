@@ -63,6 +63,7 @@ const emptySession: Session = {
   role: "guest",
   credits: 0,
 };
+import { isOnThisComputer, requireAccount, setSignedIn } from "../lib/account";
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
   const { maintenance, supportEmail, serviceStatus, announcements, markAnnouncementsRead } = useDesktopStatus();
@@ -84,6 +85,7 @@ export function useWorkspace() {
     [notifications, setNotifications] = useState<Notification[]>([]),
     [catalogRevision, setCatalogRevision] = useState(0),
     [syncing, setSyncing] = useState(false),
+    [syncProgress, setSyncProgress] = useState<{ done: number; total: number | null } | null>(null),
     [connection, setConnection] = useState<CatalogConnection | "local">(
       "local",
     );
@@ -99,10 +101,10 @@ export function useWorkspace() {
   // needing a second try while the download runs.
   const warmId = selected?.source === "cloud" && !selected.localAvailable ? selected.id : "";
   useEffect(() => {
-    if (!warmId || !isTauri()) return;
+    if (!warmId || !session.authenticated || !isTauri()) return;
     const timer = setTimeout(() => void call("warm_sample", { id: warmId }).catch(() => {}), 600);
     return () => clearTimeout(timer);
-  }, [warmId]);
+  }, [warmId, session.authenticated]);
   const notify = useCallback(
     (message: string, error = false) =>
       void toast(t(message), error ? "error" : "success"),
@@ -114,9 +116,12 @@ export function useWorkspace() {
   );
   const refreshSession = useCallback(async () => {
     try {
-      setSession(await call<Session>("get_session"));
+      const next = await call<Session>("get_session");
+      setSignedIn(next.authenticated);
+      setSession(next);
       retryCovers();
     } catch {
+      setSignedIn(null);
       setSession(emptySession);
     }
   }, []);
@@ -293,7 +298,12 @@ export function useWorkspace() {
         });
       if (shown.length > 3) toast(`${t("And")} ${shown.length - 3} ${t("more packs")}`, "info");
     });
+    const progress = listen<{ done: number; total: number | null; active: boolean }>(
+      "catalog-progress",
+      ({ payload: { active, done, total } }) => setSyncProgress(active ? { done, total } : null),
+    );
     return () => {
+      void progress.then((f) => f());
       disposed = true;
       clearTimeout(refreshTimer);
       alerts.dispose();
@@ -341,8 +351,10 @@ export function useWorkspace() {
     },
     [play, fail],
   );
+  const favoriteRef = useRef<(sample: Sample) => Promise<void>>(async () => {});
   const favorite = useCallback(
-    async (sample: Sample) => {
+    async (sample: Sample): Promise<void> => {
+      if (!isOnThisComputer(sample) && !requireAccount(() => void favoriteRef.current(sample))) return;
       try {
         const favorite = await call<boolean>("toggle_favorite", {
           id: sample.id,
@@ -361,10 +373,11 @@ export function useWorkspace() {
     },
     [fail, refreshStats],
   );
-  const sync = useCallback(async () => {
+  favoriteRef.current = favorite;
+  const sync = useCallback(async (full = false) => {
     setSyncing(true);
     try {
-      await call("refresh_catalog");
+      await call("refresh_catalog", { full });
       setConnection("online");
       await refreshAll();
       retryCovers();
@@ -436,6 +449,7 @@ export function useWorkspace() {
     serviceStatus,
     catalogRevision,
     syncing,
+    syncProgress,
     connection,
     notify,
     fail,

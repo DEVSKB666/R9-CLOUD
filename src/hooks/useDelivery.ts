@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { call, errorMessage } from "../lib/api";
+import { isOnThisComputer, requireAccount } from "../lib/account";
+/** What a transfer needs to know about a file. */
+export interface Deliverable {
+  id: string;
+  version?: string;
+  source?: string;
+  localAvailable?: boolean;
+}
 export interface Transfer {
   id: string;
   state:
@@ -55,8 +63,28 @@ export function useDelivery(
       void listener.then((f) => f());
     };
   }, []);
+  const prepareRef = useRef<(sample: Deliverable) => Promise<void>>(async () => {});
+  const prepare = useCallback(
+    async (sample: Deliverable): Promise<void> => {
+      if (!isOnThisComputer(sample) && !requireAccount(() => void prepareRef.current(sample))) return;
+      setPreparing(sample.id);
+      try {
+        await invoke(`prepare_${assetKind}`, { id: sample.id, ...(sample.version ? { version: sample.version } : {}) });
+        notify("Ready to drag. This file stays in your permanent library.");
+        await refresh();
+      } catch (e) {
+        notify(errorMessage(e), true);
+      } finally {
+        setPreparing("");
+      }
+    },
+    [notify, refresh, invoke, assetKind],
+  );
+  prepareRef.current = prepare;
   const drag = useCallback(
-    async (sample: { id: string; version?: string }) => {
+    async (sample: Deliverable): Promise<void> => {
+      // The gesture is over once sign-in is done, so continue by preparing the file.
+      if (!isOnThisComputer(sample) && !requireAccount(() => void prepareRef.current(sample))) return;
       const id = crypto.randomUUID();
       gesture.current = id;
       try {
@@ -72,21 +100,6 @@ export function useDelivery(
         notify(errorMessage(e), true);
       } finally {
         if (gesture.current === id) gesture.current = null;
-      }
-    },
-    [notify, refresh, invoke, assetKind],
-  );
-  const prepare = useCallback(
-    async (sample: { id: string; version?: string }) => {
-      setPreparing(sample.id);
-      try {
-        await invoke(`prepare_${assetKind}`, { id: sample.id, ...(sample.version ? { version: sample.version } : {}) });
-        notify("Ready to drag. This file stays in your permanent library.");
-        await refresh();
-      } catch (e) {
-        notify(errorMessage(e), true);
-      } finally {
-        setPreparing("");
       }
     },
     [notify, refresh, invoke, assetKind],

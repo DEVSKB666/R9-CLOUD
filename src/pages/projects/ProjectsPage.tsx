@@ -807,8 +807,19 @@ function BackBar({ onBack }: { onBack: () => void }) {
   );
 }
 
-export default function ProjectsPage({ notify }: { notify: Notify }) {
+export default function ProjectsPage({ notify, signedIn, onSignIn }: { notify: Notify; signedIn: boolean; onSignIn: () => void }) {
   const [selected, setSelected] = useState<string | null>(null);
+  if (!signedIn)
+    return (
+      <section className="page-layout pj-page">
+        <div className="pj-empty">
+          <FolderOpen size={44} />
+          <h2>{t("Sign in to open projects")}</h2>
+          <p>{t("Full FL Studio projects are for members. Browsing and previewing sounds needs no account.")}</p>
+          <button className="pj-btn" onClick={onSignIn}>{t("Sign in")}</button>
+        </div>
+      </section>
+    );
   return selected ? (
     <ProjectDetail id={selected} onBack={() => setSelected(null)} notify={notify} />
   ) : (

@@ -172,8 +172,8 @@ fn toggle_favorite(state: tauri::State<'_, State>, id: String) -> Response<bool>
     state.library.favorite(&id).map_err(err)
 }
 #[tauri::command]
-async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>) -> Response<Value> {
-    let result = drive::sync_catalog(&state).await.map_err(|error| {
+async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>, full: Option<bool>) -> Response<Value> {
+    let result = drive::sync_catalog(&state, Some(&app), full.unwrap_or(false)).await.map_err(|error| {
         let status = drive::catalog_failure_status(&error);
         let _ = app.emit("catalog-status", json!({ "status": status }));
         err(error)
@@ -521,7 +521,7 @@ async fn save_settings(
             .library
             .connect()
             .map_err(err)?
-            .execute("DELETE FROM settings WHERE key='remote_catalog_cursor'", [])
+            .execute("DELETE FROM settings WHERE key IN('remote_catalog_cursor','catalog_full_cursor','catalog_full_counts')", [])
             .map_err(err)?;
     }
     settings.vps_auth_issuer = if old.api_url == settings.api_url {

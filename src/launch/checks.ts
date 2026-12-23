@@ -79,7 +79,7 @@ export function readinessItems(f: Facts, on: Handlers, work: Work = {}, errors: 
         : {
             id: "account",
             title: t("Account"),
-            detail: withError("account", t("Sign in to play and download sounds from the cloud library.")),
+            detail: withError("account", t("Browse and preview without an account. Sign in to drag sounds into your DAW.")),
             state: busy("account") ? "working" : "attention",
             actions: busy("account") ? [] : [{ label: t("Sign in with Google"), run: on.signIn, primary: true }],
           },

@@ -36,6 +36,7 @@ import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
 import { AiSearchButton, useAiSearch } from "./shell/AiSearch";
 import { setAiResult } from "../lib/search/aiSearch";
 import { useDelivery } from "../hooks/useDelivery";
+import { onSignInNeeded } from "../lib/account";
 import { useWindowLayout } from "../hooks/useWindowLayout";
 import { controlPlayback, usePlayback } from "../hooks/playback";
 import { useEffects } from "../motion/EffectsProvider";
@@ -81,6 +82,16 @@ export default function App() {
     [inspectorOpen, setInspectorOpen] = useState(false),
     [notificationsOpen, setNotificationsOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
+  // What a guest was doing when asked to sign in; it continues afterwards.
+  const afterSignIn = useRef<(() => void) | undefined>(undefined);
+  useEffect(
+    () =>
+      onSignInNeeded((retry) => {
+        afterSignIn.current = retry;
+        setSignIn(true);
+      }),
+    [],
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   const ai = useAiSearch(w);
   const soundsPage = w.page === "library" || w.page === "favorites";
@@ -256,6 +267,12 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
+            {w.syncProgress && (
+              <span className="muted-text" role="status">
+                {t("Loading library")} {w.syncProgress.done.toLocaleString()}
+                {w.syncProgress.total ? ` / ${Math.max(w.syncProgress.total, w.syncProgress.done).toLocaleString()}` : ""}
+              </span>
+            )}
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -265,11 +282,11 @@ export default function App() {
                     ? "Offline · retry sync"
                     : "Sync library"
               }
-              disabled={w.syncing}
+              disabled={w.syncing || !!w.syncProgress}
               className={w.connection === "offline" || w.connection === "unavailable" ? "is-offline" : ""}
               onClick={() => void w.sync()}
             >
-              {w.syncing ? (
+              {w.syncing || w.syncProgress ? (
                 <LoaderCircle size={17} className="spin" />
               ) : w.connection === "offline" ? (
                 <CloudOff size={18} />
@@ -381,7 +398,7 @@ export default function App() {
             </Suspense>
           ) : w.page === "projects" ? (
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
-              <ProjectsPage notify={w.notify} />
+              <ProjectsPage notify={w.notify} signedIn={w.session.authenticated} onSignIn={() => setSignIn(true)} />
             </Suspense>
           ) : (
             <div className="page-layout">
@@ -394,6 +411,8 @@ export default function App() {
                 onSignIn={() => setSignIn(true)}
                 refreshSession={w.refreshSession}
                 refresh={w.refreshStats}
+                syncing={w.syncing || !!w.syncProgress}
+                onFullSync={() => void w.sync(true)}
               />
               </Suspense>
             </div>
@@ -492,10 +511,15 @@ export default function App() {
         <Suspense fallback={null}>
         <SignIn
           notify={w.notify}
-          onClose={() => setSignIn(false)}
-          onSuccess={() => {
+          onClose={() => {
+            afterSignIn.current = undefined;
             setSignIn(false);
-            void w.refreshSession();
+          }}
+          onSuccess={() => {
+            const resume = afterSignIn.current;
+            afterSignIn.current = undefined;
+            setSignIn(false);
+            void w.refreshSession().then(resume);
           }}
         />
         </Suspense>

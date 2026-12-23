@@ -39,6 +39,8 @@ export function SettingsPage({
   onSignIn,
   refreshSession,
   refresh,
+  syncing = false,
+  onFullSync,
 }: {
   notify: Notify;
   supportEmail?: string;
@@ -47,6 +49,8 @@ export function SettingsPage({
   onSignIn: () => void;
   refreshSession: () => Promise<void>;
   refresh: () => Promise<void>;
+  syncing?: boolean;
+  onFullSync?: () => void;
 }) {
   const [tab, setTab] = useState("appearance"),
     [settings, setSettings] = useState<Settings | null>(null),
@@ -292,6 +296,20 @@ export function SettingsPage({
                   </GlassButton>
                 </div>
               </Panel>
+              {onFullSync && (
+                <Panel
+                  icon={<Cloud size={20} />}
+                  title="Cloud library"
+                  subtitle="Missing packs or sounds? Load the whole list again. Favorites and downloaded files stay."
+                >
+                  <div className="panel-footer">
+                    <span className="muted-text">{t("This can take a few minutes. You can keep using the app.")}</span>
+                    <GlassButton className="button secondary" lens={false} disabled={syncing} onClick={onFullSync}>
+                      {t(syncing ? "Loading library" : "Sync everything again")}
+                    </GlassButton>
+                  </div>
+                </Panel>
+              )}
               <Panel
                 icon={<Cloud size={20} />}
                 title="Preview cache"
