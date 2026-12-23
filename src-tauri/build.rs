@@ -1,4 +1,7 @@
 fn main() {
+    // The app icon is built into the binary (and is the Dock icon during
+    // development): a new icon must rebuild the app.
+    println!("cargo:rerun-if-changed=icons");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "mac_memory_gb",

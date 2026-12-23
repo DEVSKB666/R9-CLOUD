@@ -1482,5 +1482,4 @@ pub(crate) mod transfer_tests {
         let filter = r9_cloud_library::SearchQuery { genre: Some("Melodic Bass".into()), ..Default::default() };
         assert_eq!(state.library.search(&filter).unwrap().total, 1);
     }
-
 }
