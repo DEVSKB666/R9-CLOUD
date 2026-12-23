@@ -1,8 +1,8 @@
 //! One appearance policy for startup, settings changes, system theme, and Dock reopen.
 use r9_cloud_library::Settings;
 use tauri::{window::Color, WebviewWindow};
-/// This Mac's memory in GB, so the window can start with lighter effects on
-/// small ones. `None` on other systems.
+/// This computer's memory in GB, so the window can start with lighter effects
+/// on small ones. `None` when it is not known.
 #[tauri::command]
 pub fn mac_memory_gb() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -16,8 +16,39 @@ pub fn mac_memory_gb() -> Option<u64> {
         };
         (status == 0 && bytes > 0).then(|| bytes.div_ceil(1 << 30))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use winapi::um::sysinfoapi::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: a zeroed MEMORYSTATUSEX with its length set is what the call expects.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: the pointer is to the struct above, valid for the call.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        // Windows reports a little less than is installed: round up.
+        (ok && status.ullTotalPhys > 0).then(|| status.ullTotalPhys.div_ceil(1 << 30))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     None
+}
+
+/// Windows: tells the web view to give memory back while the window is
+/// minimized, and to work normally again when it returns.
+#[cfg(target_os = "windows")]
+pub fn trim_memory(window: &WebviewWindow, hidden: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |webview| {
+        let level = if hidden { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        // SAFETY: called on the window's own thread with its live controller.
+        // An older WebView2 without this interface is left as it is.
+        unsafe {
+            if let Ok(view) = webview.controller().CoreWebView2().and_then(|view| view.cast::<ICoreWebView2_19>()) {
+                let _ = view.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
 }
 pub fn apply(window: &WebviewWindow, settings: &Settings) -> tauri::Result<()> {
     window.set_theme(match settings.theme.as_str() {

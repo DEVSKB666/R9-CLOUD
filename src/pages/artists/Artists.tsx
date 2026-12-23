@@ -60,6 +60,21 @@ export function ArtistsPage({ w }: { w: Workspace }) {
       .then((r) => setArtists(r.artists))
       .catch(() => { setArtists((a) => a ?? []); setError(true); });
   }, []);
+  // No photo (or a collection, which never shows one): a cover from its own
+  // packs, else from its signature sounds.
+  const [soundCovers, setSoundCovers] = useState<Record<string, string>>({});
+  const needSounds = JSON.stringify((artists ?? []).filter((a) => !photosOf(a).length && !a.packIds.length).flatMap((a) => a.signatureIds));
+  useEffect(() => {
+    const ids: string[] = JSON.parse(needSounds);
+    if (!ids.length) return;
+    let active = true;
+    call<Sample[]>("samples_by_ids", { ids })
+      .then((sounds) => active && setSoundCovers(Object.fromEntries(sounds.flatMap((s) => (s.coverAssetId ? [[s.id, s.coverAssetId]] : [])))))
+      .catch(() => {});
+    return () => { active = false; };
+  }, [needSounds, w.catalogRevision]);
+  const coverOf = (a: Artist) =>
+    w.packs.find((p) => p.coverAssetId && a.packIds.includes(p.id))?.coverAssetId ?? soundCovers[a.signatureIds.find((id) => soundCovers[id]) ?? ""];
   if (open) return <ArtistPage slug={open} w={w} onBack={() => setOpen(null)} />;
   return (
     <section className="page-layout artists-index">
@@ -81,7 +96,7 @@ export function ArtistsPage({ w }: { w: Workspace }) {
         <ArtistShowcase
           items={artists.slice(0, 6).map((a) => ({
             slug: a.slug, name: a.name, tagline: a.tagline, genres: a.genres, palette: paletteOf(a), kind: a.kind,
-            image: photosOf(a)[0] ? cardImage(photosOf(a)[0]) : undefined,
+            image: photosOf(a)[0] ? cardImage(photosOf(a)[0]) : undefined, coverId: coverOf(a) ?? undefined,
           }))}
           onOpen={setOpen}
         />
@@ -99,7 +114,7 @@ export function ArtistsPage({ w }: { w: Workspace }) {
             onClick={() => setOpen(a.slug)}
           >
             {/* The window shows only local images: the photo comes from the app's copy. */}
-            <ShowcaseArt url={photosOf(a)[0] ? cardImage(photosOf(a)[0]) : undefined} />
+            <ShowcaseArt url={photosOf(a)[0] ? cardImage(photosOf(a)[0]) : undefined} coverId={coverOf(a) ?? undefined} />
             <span className="artist-card-text">
               <small>{t(a.kind === "official" ? "Artist" : "Sound collection")}</small>
               <strong>{a.name}</strong>

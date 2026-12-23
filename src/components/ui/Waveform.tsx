@@ -16,7 +16,7 @@ const coverQueue: (() => void)[] = [];
 /** Wait before each new try after a cover failed: grows, then stays at a minute. */
 export const COVER_RETRY_MS = [1500, 3000, 6000, 12_000, 24_000, 48_000, 60_000];
 
-function fetchCover(id: string): Promise<string> {
+export function fetchCover(id: string): Promise<string> {
   const cached = coverCache.get(id);
   if (cached) return Promise.resolve(cached);
   let request = coverRequests.get(id);

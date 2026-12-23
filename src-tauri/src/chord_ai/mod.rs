@@ -109,6 +109,13 @@ async fn install(app: Option<&tauri::AppHandle>, state: &State) -> Result<Status
     Ok(status(state))
 }
 
+/// Frees the loaded networks unless a job is using them.
+pub(crate) fn release_models() {
+    if let Ok(mut loaded) = models().try_lock() {
+        *loaded = None;
+    }
+}
+
 fn models() -> &'static Mutex<Option<Models>> {
     static MODELS: OnceLock<Mutex<Option<Models>>> = OnceLock::new();
     MODELS.get_or_init(|| Mutex::new(None))
@@ -210,6 +217,7 @@ fn run_job(app: &tauri::AppHandle, state: &State, id: &str, source: &Path, cance
     let send = |stage: &str, done: usize, total: usize| {
         emit(app, json!({"jobId": id, "stage": stage, "done": done, "total": total, "title": title}));
     };
+    let _using = crate::stems::UsingModels::begin();
     send("decoding", 0, 1);
     let mono = ai::load_mono(source)?;
     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");

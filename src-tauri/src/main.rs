@@ -905,6 +905,17 @@ fn main() {
                     }
                 }
             }
+            #[cfg(target_os = "windows")]
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Resized(_), .. } = &event {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static HIDDEN: AtomicBool = AtomicBool::new(false);
+                if let Some(window) = app.get_webview_window("main").filter(|_| label == "main") {
+                    let hidden = window.is_minimized().unwrap_or(false);
+                    if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
+                        appearance::trim_memory(&window, hidden);
+                    }
+                }
+            }
             // Dock-icon click with no open window: macOS only (`RunEvent::Reopen` does
             // not exist on Windows/Linux, where closing the window quits the app).
             #[cfg(target_os = "macos")]

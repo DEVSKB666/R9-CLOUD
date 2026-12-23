@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { t } from "../../lib/i18n";
+import { fetchCover } from "../../components/ui/Waveform";
 import { useLocalImage, useLocalImages } from "../../lib/localImage";
 import { useEffects } from "../../motion/EffectsProvider";
 import { TiltedCard } from "../../components/reactbits";
@@ -178,7 +179,7 @@ export function PackRail({ packs, onOpen, renderArt }: { packs: MatchedPack[]; o
   );
 }
 
-export type ShowcaseItem = { slug: string; name: string; tagline: string; genres: string[]; palette: string[]; image?: string; kind: string };
+export type ShowcaseItem = { slug: string; name: string; tagline: string; genres: string[]; palette: string[]; image?: string; coverId?: string; kind: string };
 
 /** Full-width featured slider on the artists index, with pointer parallax. */
 export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpen: (slug: string) => void }) {
@@ -217,7 +218,7 @@ export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpe
           transition={{ duration: 0.8, ease: [0.2, 0.8, 0.2, 1] }}
         >
           <motion.div className="artist-showcase-art" animate={{ x: tilt.x * -28, y: tilt.y * -18, scale: calm ? 1 : 1.08 }} transition={{ type: "spring", stiffness: 60, damping: 18 }}>
-            <ShowcaseArt url={item.image} />
+            <ShowcaseArt url={item.image} coverId={item.coverId} />
           </motion.div>
           <motion.div className="artist-showcase-text" animate={{ x: tilt.x * 14, y: tilt.y * 8 }} transition={{ type: "spring", stiffness: 60, damping: 18 }}>
             <small>{t(item.kind === "official" ? "Featured artist" : "Featured collection")}{item.genres.length ? ` · ${item.genres.slice(0, 3).join(" · ")}` : ""}</small>
@@ -240,8 +241,22 @@ export function ArtistShowcase({ items, onOpen }: { items: ShowcaseItem[]; onOpe
   );
 }
 
-/** The featured photo, from the app's local copy; the art placeholder until then. */
-export function ShowcaseArt({ url }: { url?: string }) {
-  const src = useLocalImage(url);
+/** A pack cover for pages without a photo of the artist. */
+function useCover(id?: string) {
+  const [cover, setCover] = useState<{ id: string; url: string } | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    fetchCover(id).then((url) => active && setCover({ id, url }), () => {});
+    return () => { active = false; };
+  }, [id]);
+  return cover && cover.id === id ? cover.url : undefined;
+}
+
+/** The artist's photo, else a cover from their packs; the art placeholder until then. */
+export function ShowcaseArt({ url, coverId }: { url?: string; coverId?: string }) {
+  const photo = useLocalImage(url);
+  const cover = useCover(url ? undefined : coverId);
+  const src = photo ?? cover;
   return src ? <img src={src} alt="" draggable={false} /> : <span className="artist-card-art" aria-hidden="true" />;
 }
