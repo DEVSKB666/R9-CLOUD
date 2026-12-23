@@ -268,7 +268,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
             {t("First-time setup: install the audio engine (yt-dlp + ffmpeg). This takes about 30 seconds.")}
           </p>
           <div className="dl-setup-services">
-            {SERVICES.slice(0, 9).map((s) => (
+            {SERVICES.map((s) => (
               <span key={s.id} className="dl-setup-service-badge">
                 <ServiceIcon service={s.id} size={22} />
               </span>
