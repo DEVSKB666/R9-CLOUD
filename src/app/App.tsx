@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   Cloud,
   CloudOff,
+  Download,
   CircleAlert,
   Heart,
   ExternalLink,
@@ -49,6 +50,7 @@ const StemsPage = lazy(() => import("../pages/stems/StemsPage"));
 const ChordsPage = lazy(() => import("../pages/chords/ChordsPage"));
 const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
 const ProjectsPage = lazy(() => import("../pages/projects/ProjectsPage"));
+const DownloadsPage = lazy(() => import("../pages/downloads/DownloadsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
@@ -383,6 +385,10 @@ export default function App() {
             <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
               <ProjectsPage notify={w.notify} />
             </Suspense>
+          ) : w.page === "downloads" ? (
+            <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
+              <DownloadsPage notify={w.notify} />
+            </Suspense>
           ) : (
             <div className="page-layout">
               <Suspense fallback={<LoaderCircle className="spin page-loading" aria-label={t("Loading…")} />}>
@@ -484,6 +490,7 @@ export default function App() {
             { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
             { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
             { label: t("AI Studio"), icon: <Wand2 size={20} />, onClick: () => navigate("studio"), active: w.page === "studio" },
+            { label: t("Downloads"), icon: <Download size={20} />, onClick: () => navigate("downloads"), active: w.page === "downloads" },
             { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
           ]}
         />
@@ -634,6 +641,12 @@ function Sidebar({
               page: "studio",
               label: "AI Studio",
               Icon: Wand2,
+              count: 0,
+            },
+            {
+              page: "downloads",
+              label: "Downloads",
+              Icon: Download,
               count: 0,
             },
           ] as const
