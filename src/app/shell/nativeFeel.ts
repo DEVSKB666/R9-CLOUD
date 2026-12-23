@@ -57,8 +57,12 @@ function textShortcut(e: Keys) {
 export function installNativeFeel(doc: Document = document, production = !import.meta.env.DEV) {
   doc.documentElement.dataset.platform = detectPlatform();
   if (!production) return () => {};
+  // No browser context menu anywhere — not even in text fields, where Windows
+  // WebView2 showed "Inspect", "Import passwords" and "Emoji". Cut/copy/paste
+  // stay on the keyboard. A menu the app draws itself stops the event first, so
+  // it still opens.
   const onContext = (e: MouseEvent) => {
-    if (!editable(e.target)) e.preventDefault();
+    e.preventDefault();
   };
   const onKey = (e: KeyboardEvent) => {
     const inText = editable(e.target);

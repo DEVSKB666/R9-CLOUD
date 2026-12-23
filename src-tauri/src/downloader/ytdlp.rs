@@ -64,6 +64,26 @@ async fn runs(program: &Path) -> bool {
     command(program).arg("-version").output().await.is_ok_and(|output| output.status.success())
 }
 
+/// yt-dlp needs a JavaScript runtime to extract many YouTube videos now; without
+/// one it warns and some downloads fail. Point it at Node, Deno or Bun if the
+/// computer has one on its PATH. Empty when none is found — yt-dlp still handles
+/// most videos, just less reliably.
+async fn js_runtime_args() -> Vec<String> {
+    for name in ["deno", "node", "bun"] {
+        let ok = command(Path::new(name))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return vec!["--js-runtimes".into(), name.into()];
+        }
+    }
+    Vec::new()
+}
+
 /// Downloads `url` to `path`, piece by piece (the ffmpeg archive is large).
 async fn fetch(url: &str, path: &Path) -> Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -302,8 +322,10 @@ fn quality_args(quality: Quality) -> Vec<&'static str> {
             "5",
         ],
         Quality::BestVideo => vec![
+            // Highest resolution the source has, any codec, muxed into mp4 so it
+            // plays everywhere. Prefers mp4/m4a when available for a clean mux.
             "-f",
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
             "--merge-output-format",
             "mp4",
         ],
@@ -419,6 +441,9 @@ pub async fn download(
         "--no-warnings".into(),
         "--newline".into(),
         "--progress".into(),
+        // Pull DASH/HLS fragments in parallel so downloads finish faster.
+        "--concurrent-fragments".into(),
+        "4".into(),
         "--embed-metadata".into(),
         "--write-thumbnail".into(),
         "--convert-thumbnails".into(),
@@ -441,6 +466,9 @@ pub async fn download(
     for a in quality_args(quality) {
         args.push(a.into());
     }
+    // Hand yt-dlp a JavaScript runtime when the computer has one; newer YouTube
+    // extraction needs it, and without it some downloads fail.
+    args.extend(js_runtime_args().await);
     args.push("--".into()); // what follows is an address, never an option
     args.push(url.into());
 

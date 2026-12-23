@@ -67,7 +67,7 @@ describe("native feel", () => {
     img.remove();
   });
 
-  it("hides the browser menu except in text fields", () => {
+  it("hides the browser menu everywhere, text fields included", () => {
     const stop = installNativeFeel(document, true);
     const div = document.createElement("div");
     const input = document.createElement("input");
@@ -78,7 +78,7 @@ describe("native feel", () => {
       return !e.defaultPrevented;
     };
     expect(open(div)).toBe(false);
-    expect(open(input)).toBe(true);
+    expect(open(input)).toBe(false);
     stop();
     expect(open(div)).toBe(true);
     div.remove();
