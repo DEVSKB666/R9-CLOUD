@@ -607,12 +607,14 @@ async fn pull(
     let mut done = 0usize;
     let mut pages = 0usize;
     loop {
-        let mut query = url::form_urlencoded::Serializer::new(String::new());
-        query.append_pair("cursor", &cursor);
-        if pages == 0 {
-            query.append_pair("total", "1");
-        }
-        let query = query.finish();
+        let query = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("cursor", &cursor);
+            if pages == 0 {
+                query.append_pair("total", "1");
+            }
+            query.finish()
+        };
         // This endpoint and its SSE companion expose published metadata publicly.
         // Catalog paging must not wait for Keychain/session access on every page.
         let settings=state.library.settings()?;
