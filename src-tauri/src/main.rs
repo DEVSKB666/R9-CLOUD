@@ -900,6 +900,7 @@ fn main() {
             downloader::commands::downloader_tidal_poll,
             downloader::commands::downloader_remove_creds,
             downloader::commands::downloader_set_cf_clearance,
+            downloader::commands::downloader_lucida_auth,
             downloader::commands::downloader_list_extensions,
             downloader::commands::downloader_install_extension,
             downloader::commands::downloader_install_extension_dialog,

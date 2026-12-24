@@ -136,6 +136,7 @@ fn main() {
             "downloader_install_extension_dialog",
             "downloader_quality_info",
             "downloader_set_cf_clearance",
+            "downloader_lucida_auth",
         ]),
     ))
     .expect("Tauri build failed");

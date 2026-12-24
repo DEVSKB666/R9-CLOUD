@@ -403,6 +403,68 @@ pub async fn downloader_remove_creds(
 
 // ── Lucida ──
 
+/// Automatically obtain Cloudflare clearance for Lucida by opening a hidden
+/// webview that navigates to lucida.to.  The webview's browser engine solves
+/// the Cloudflare challenge natively; we then extract the cf_clearance cookie
+/// and store it for all subsequent Lucida API calls.
+#[tauri::command]
+pub async fn downloader_lucida_auth(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<bool> {
+
+    let state_arc = state.inner().clone();
+
+    // Already have a valid cf_clearance? Skip.
+    if state.cf_clearance.read().await.is_some() {
+        return Ok(true);
+    }
+
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        "lucida-auth",
+        tauri::WebviewUrl::External("https://lucida.to/".parse().unwrap()),
+    )
+    .title("Connecting to Lucida…")
+    .inner_size(1.0, 1.0)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("cannot open auth window: {e}"))?;
+
+    // Inject a script that polls document.cookie for cf_clearance and emits
+    // the value back via a Tauri event the Rust side listens for.
+    let poll_js = r#"
+        (function() {
+            var iv = setInterval(function() {
+                var m = document.cookie.match(/cf_clearance=([^;]+)/);
+                if (m) {
+                    clearInterval(iv);
+                    window.__TAURI_INTERNALS__.invoke('downloader_set_cf_clearance', { cfClearance: m[1] });
+                }
+            }, 1000);
+            setTimeout(function() { clearInterval(iv); }, 30000);
+        })();
+    "#;
+
+    let win = window.clone();
+    // Inject the polling script after the page loads
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let _ = win.eval(poll_js);
+    });
+
+    // Wait up to 35 seconds for cf_clearance to be set
+    for _ in 0..35 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if state_arc.cf_clearance.read().await.is_some() {
+            let _ = window.close();
+            return Ok(true);
+        }
+    }
+    let _ = window.close();
+    Ok(false)
+}
+
 /// Set Cloudflare clearance cookie for Lucida (obtained via webview).
 #[tauri::command]
 pub async fn downloader_set_cf_clearance(

@@ -147,6 +147,7 @@
     "allow-downloader-install-extension",
     "allow-downloader-install-extension-dialog",
     "allow-downloader-quality-info",
-    "allow-downloader-set-cf-clearance"
+    "allow-downloader-set-cf-clearance",
+    "allow-downloader-lucida-auth"
   ]
 }

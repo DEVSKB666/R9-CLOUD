@@ -199,6 +199,11 @@ impl DownloadManager {
 
         // Try Lucida for streaming service links (FLAC lossless, no credentials).
         if lucida::lucida_supports(&job.url) {
+            // Auto-obtain Cloudflare clearance if not yet available.
+            if self.cf_clearance.read().await.is_none() {
+                tracing::info!("Attempting automatic Lucida Cloudflare auth");
+                self.auto_lucida_auth(app).await;
+            }
             if let Some(result) = self.try_lucida(id, app, &job, &download_dir).await {
                 self.stops.lock().await.remove(id);
                 match result {
@@ -214,7 +219,7 @@ impl DownloadManager {
         }
 
         // Try anonymous Deezer download (no credentials needed).
-        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via Odesli.
+        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via metadata search.
         if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
             self.stops.lock().await.remove(id);
             match result {
@@ -257,7 +262,22 @@ impl DownloadManager {
             }
         }
 
-        // yt-dlp fallback
+        // For streaming services (Spotify/Apple/Tidal/Qobuz/Deezer): do NOT
+        // fall back to yt-dlp. These must be downloaded from their native source.
+        if lucida::lucida_supports(&job.url) || resolver::needs_resolution(&job.url) || job.service == Service::Deezer {
+            self.stops.lock().await.remove(id);
+            let msg = "ไม่สามารถโหลดจาก streaming service ได้ — Lucida อาจถูก Cloudflare บล็อก หรือไม่พบเพลงใน Deezer";
+            tracing::warn!(id, url = %job.url, msg);
+            self.update(id, app, |j| {
+                j.status = DownloadStatus::Failed;
+                (j.speed, j.eta_secs) = (None, None);
+                j.error = Some(msg.to_string());
+            })
+            .await;
+            return;
+        }
+
+        // yt-dlp fallback — only for YouTube, SoundCloud, Bandcamp, etc.
         let work = self.app_data.join("download-work").join(id);
         let result = match self.attempt(&job, &work, &stop, app).await {
             Err(e) if may_pass(&e.to_string()) && !stop.is_cancelled() => {
@@ -349,6 +369,54 @@ impl DownloadManager {
     }
 
     // ── Lucida (FLAC lossless from streaming services) ──
+
+    async fn auto_lucida_auth(&self, app: &tauri::AppHandle) {
+        let window = match tauri::WebviewWindowBuilder::new(
+            app,
+            "lucida-auth",
+            tauri::WebviewUrl::External("https://lucida.to/".parse().unwrap()),
+        )
+        .title("Connecting…")
+        .inner_size(1.0, 1.0)
+        .visible(false)
+        .build()
+        {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!(%e, "Cannot open Lucida auth webview");
+                return;
+            }
+        };
+
+        let poll_js = r#"
+            (function() {
+                var iv = setInterval(function() {
+                    var m = document.cookie.match(/cf_clearance=([^;]+)/);
+                    if (m) {
+                        clearInterval(iv);
+                        window.__TAURI_INTERNALS__.invoke('downloader_set_cf_clearance', { cfClearance: m[1] });
+                    }
+                }, 1000);
+                setTimeout(function() { clearInterval(iv); }, 25000);
+            })();
+        "#;
+
+        // Wait for page to start loading, then inject
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let _ = window.eval(poll_js);
+
+        // Wait up to 30 seconds for cf_clearance
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if self.cf_clearance.read().await.is_some() {
+                tracing::info!("Lucida Cloudflare auth succeeded");
+                let _ = window.close();
+                return;
+            }
+        }
+        tracing::warn!("Lucida Cloudflare auth timed out");
+        let _ = window.close();
+    }
 
     async fn try_lucida(
         &self,
