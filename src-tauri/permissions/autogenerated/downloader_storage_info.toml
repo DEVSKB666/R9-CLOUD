@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-storage-info"
+description = "Enables the downloader_storage_info command without any pre-configured scope."
+commands.allow = ["downloader_storage_info"]
+
+[[permission]]
+identifier = "deny-downloader-storage-info"
+description = "Denies the downloader_storage_info command without any pre-configured scope."
+commands.deny = ["downloader_storage_info"]

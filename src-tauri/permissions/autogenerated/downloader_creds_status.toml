@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-creds-status"
+description = "Enables the downloader_creds_status command without any pre-configured scope."
+commands.allow = ["downloader_creds_status"]
+
+[[permission]]
+identifier = "deny-downloader-creds-status"
+description = "Denies the downloader_creds_status command without any pre-configured scope."
+commands.deny = ["downloader_creds_status"]

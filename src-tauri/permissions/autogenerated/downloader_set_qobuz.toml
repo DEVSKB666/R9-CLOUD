@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-set-qobuz"
+description = "Enables the downloader_set_qobuz command without any pre-configured scope."
+commands.allow = ["downloader_set_qobuz"]
+
+[[permission]]
+identifier = "deny-downloader-set-qobuz"
+description = "Denies the downloader_set_qobuz command without any pre-configured scope."
+commands.deny = ["downloader_set_qobuz"]

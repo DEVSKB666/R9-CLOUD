@@ -910,6 +910,12 @@ fn main() {
             downloader::commands::downloader_clear_history,
             downloader::commands::downloader_delete_history,
             downloader::commands::downloader_storage_info,
+            downloader::commands::downloader_creds_status,
+            downloader::commands::downloader_set_deezer_arl,
+            downloader::commands::downloader_set_qobuz,
+            downloader::commands::downloader_tidal_start_login,
+            downloader::commands::downloader_tidal_poll,
+            downloader::commands::downloader_remove_creds,
         ])
         .build(tauri::generate_context!())
         .expect("R9-CLOUD failed to launch")

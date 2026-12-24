@@ -1,7 +1,9 @@
 //! Download manager: queue, progress events, history and the download folder.
 
+use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::ytdlp::{self, Tools};
+use crate::downloader::{deezer, qobuz, tidal, ytdlp};
+use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -30,14 +32,16 @@ pub struct DownloadManager {
     tools: Mutex<Option<Tools>>,
     /// One writer at a time, or entries would be lost.
     history_lock: Mutex<()>,
+    /// Streaming service credentials.
+    pub creds: RwLock<StreamingCredentials>,
 }
 
 impl DownloadManager {
     /// `default_dir` is used until the user picks a folder.
     pub fn new(app_data: PathBuf, default_dir: PathBuf) -> Self {
-        // Pieces of downloads that were running when the app closed.
         std::fs::remove_dir_all(app_data.join("download-work")).ok();
         let chosen = std::fs::read_to_string(app_data.join("download-folder.txt")).ok().map(PathBuf::from);
+        let creds = credentials::load_credentials().unwrap_or_default();
         Self {
             download_dir: RwLock::new(chosen.filter(|d| d.is_dir()).unwrap_or(default_dir)),
             app_data,
@@ -48,7 +52,18 @@ impl DownloadManager {
             order: AtomicU64::new(0),
             tools: Mutex::default(),
             history_lock: Mutex::default(),
+            creds: RwLock::new(creds),
         }
+    }
+
+    pub async fn get_credentials(&self) -> StreamingCredentials {
+        self.creds.read().await.clone()
+    }
+
+    pub async fn set_credentials(&self, creds: StreamingCredentials) -> Result<()> {
+        credentials::save_credentials(&creds)?;
+        *self.creds.write().await = creds;
+        Ok(())
     }
 
     /// Changes the download folder and remembers it.
@@ -75,7 +90,6 @@ impl DownloadManager {
         );
         let js_runtime = js_runtime.inspect_err(|e| tracing::warn!(%e, "No JavaScript runtime")).ok();
         let tools = Tools { ytdlp: ytdlp?, ffmpeg: ffmpeg?, js_runtime };
-        // Without a runtime YouTube often fails: look for one again next time.
         if tools.js_runtime.is_some() {
             *known = Some(tools.clone());
         }
@@ -126,7 +140,7 @@ impl DownloadManager {
 
     /// The next job, when there is one and a place is free.
     async fn try_dequeue(&self) -> Option<String> {
-        let mut queue = self.queue.lock().await; // also guards `active` going up
+        let mut queue = self.queue.lock().await;
         if self.active.load(Ordering::SeqCst) >= MAX_CONCURRENT {
             return None;
         }
@@ -153,6 +167,65 @@ impl DownloadManager {
     async fn run_download(&self, id: &str, app: &tauri::AppHandle) {
         let Some(stop) = self.stops.lock().await.get(id).cloned() else { return };
         let Some(job) = self.update(id, app, |j| j.status = DownloadStatus::Downloading).await else { return };
+
+        // Try native downloader for services with credentials.
+        let creds = self.creds.read().await.clone();
+        let download_dir = self.download_dir.read().await.clone();
+        tokio::fs::create_dir_all(&download_dir).await.ok();
+
+        let native_result = match job.service {
+            Service::Deezer if creds.has_deezer() => {
+                self.run_native_deezer(id, app, &job.url, job.quality, &download_dir, &creds).await
+            }
+            Service::Qobuz if creds.has_qobuz() => {
+                self.run_native_qobuz(id, app, &job.url, job.quality, &download_dir, &creds).await
+            }
+            Service::Tidal if creds.has_tidal() => {
+                self.run_native_tidal(id, app, &job.url, job.quality, &download_dir, &creds).await
+            }
+            _ => None,
+        };
+
+        if let Some(native) = native_result {
+            self.stops.lock().await.remove(id);
+            match native {
+                Ok((file, _cover)) => {
+                    let file_size = tokio::fs::metadata(&file).await.map_or(0, |m| m.len());
+                    let entry = HistoryEntry {
+                        id: job.id.clone(),
+                        title: job.title.clone(),
+                        artist: job.artist.clone(),
+                        album: job.album.clone(),
+                        service: job.service,
+                        quality: job.quality,
+                        format: ytdlp::format_extension(job.quality).into(),
+                        file_path: file.to_string_lossy().into_owned(),
+                        file_size,
+                        thumbnail: job.thumbnail.clone(),
+                        source_url: job.url.clone(),
+                        downloaded_at: chrono::Utc::now().to_rfc3339(),
+                    };
+                    {
+                        let _one = self.history_lock.lock().await;
+                        if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
+                            tracing::warn!(%e, "Failed to save history entry");
+                        }
+                    }
+                    self.update(id, app, |j| {
+                        j.status = DownloadStatus::Done;
+                        j.progress = 1.0;
+                        (j.speed, j.eta_secs) = (None, None);
+                        j.output_path = Some(entry.file_path.clone());
+                    }).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(service = %job.service, %e, "Native download failed, falling back to yt-dlp");
+                }
+            }
+        }
+
+        // yt-dlp fallback
         let work = self.app_data.join("download-work").join(id);
         let result = match self.attempt(&job, &work, &stop, app).await {
             Err(e) if may_pass(&e.to_string()) && !stop.is_cancelled() => {
@@ -220,8 +293,6 @@ impl DownloadManager {
             _ = stop.cancelled() => anyhow::bail!(ytdlp::CANCELLED),
         };
         let folder = self.download_dir.read().await.clone();
-        // Progress goes straight to the window; the finished state follows only
-        // after the last of it, so nothing arrives late.
         let mut seen = job.clone();
         ytdlp::download(&tools, &job.url, &folder, work, job.quality, stop, |p| {
             seen.status = if p.converting { DownloadStatus::Converting } else { DownloadStatus::Downloading };
@@ -232,6 +303,89 @@ impl DownloadManager {
             let _ = app.emit("downloader:job", &seen);
         })
         .await
+    }
+
+    // ── Native downloaders ──
+
+    /// Native Deezer download (Blowfish CBC decryption).
+    async fn run_native_deezer(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        url: &str,
+        quality: Quality,
+        out_dir: &Path,
+        creds: &StreamingCredentials,
+    ) -> Option<Result<(PathBuf, Option<PathBuf>)>> {
+        let track_id = deezer::extract_track_id(url)?;
+        let client = match deezer::build_client(&creds.deezer_arl) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            deezer::download(&client, &track_id, quality, out_dir, |pct| {
+                let _ = app2.emit("downloader:job", serde_json::json!({
+                    "id": jid, "progress": pct, "status": "downloading",
+                }));
+            })
+            .await,
+        )
+    }
+
+    /// Native Qobuz download (signed URL, no DRM).
+    async fn run_native_qobuz(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        url: &str,
+        quality: Quality,
+        out_dir: &Path,
+        creds: &StreamingCredentials,
+    ) -> Option<Result<(PathBuf, Option<PathBuf>)>> {
+        let track_id = qobuz::extract_track_id(url)?;
+        let client = match qobuz::build_client(&creds.qobuz_token, &creds.qobuz_app_id) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            qobuz::download(&client, &creds.qobuz_app_id, "", &track_id, quality, out_dir, |pct| {
+                let _ = app2.emit("downloader:job", serde_json::json!({
+                    "id": jid, "progress": pct, "status": "downloading",
+                }));
+            })
+            .await,
+        )
+    }
+
+    /// Native Tidal download (OAuth2, DASH manifest).
+    async fn run_native_tidal(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        url: &str,
+        quality: Quality,
+        out_dir: &Path,
+        creds: &StreamingCredentials,
+    ) -> Option<Result<(PathBuf, Option<PathBuf>)>> {
+        let track_id = tidal::extract_track_id(url)?;
+        let client = match tidal::build_client(&creds.tidal_access_token) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            tidal::download(&client, &creds.tidal_country_code, &track_id, quality, out_dir, |pct| {
+                let _ = app2.emit("downloader:job", serde_json::json!({
+                    "id": jid, "progress": pct, "status": "downloading",
+                }));
+            })
+            .await,
+        )
     }
 
     /// Changes a job and tells the window.
@@ -265,7 +419,6 @@ impl DownloadManager {
         };
         let stop = self.stops.lock().await.get(id).cloned();
         match stop {
-            // The running task removes the job once yt-dlp is gone.
             Some(stop) if !waiting => stop.cancel(),
             _ => {
                 self.stops.lock().await.remove(id);
@@ -308,10 +461,8 @@ impl DownloadManager {
         let path = Self::history_path(app_data);
         let mut history = Self::load_history_inner(&path).await;
         history.insert(0, entry.clone());
-        // Keep last 500 entries.
         history.truncate(500);
         let json = serde_json::to_string_pretty(&history)?;
-        // Whole or not at all: a half-written file would lose the history.
         let new = path.with_extension("json.new");
         tokio::fs::write(&new, json).await?;
         tokio::fs::rename(&new, &path).await?;

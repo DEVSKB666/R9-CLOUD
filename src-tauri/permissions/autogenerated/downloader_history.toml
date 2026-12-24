@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-history"
+description = "Enables the downloader_history command without any pre-configured scope."
+commands.allow = ["downloader_history"]
+
+[[permission]]
+identifier = "deny-downloader-history"
+description = "Denies the downloader_history command without any pre-configured scope."
+commands.deny = ["downloader_history"]

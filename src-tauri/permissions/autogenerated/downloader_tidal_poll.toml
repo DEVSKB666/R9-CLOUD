@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-tidal-poll"
+description = "Enables the downloader_tidal_poll command without any pre-configured scope."
+commands.allow = ["downloader_tidal_poll"]
+
+[[permission]]
+identifier = "deny-downloader-tidal-poll"
+description = "Denies the downloader_tidal_poll command without any pre-configured scope."
+commands.deny = ["downloader_tidal_poll"]

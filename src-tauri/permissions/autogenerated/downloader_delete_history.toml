@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-delete-history"
+description = "Enables the downloader_delete_history command without any pre-configured scope."
+commands.allow = ["downloader_delete_history"]
+
+[[permission]]
+identifier = "deny-downloader-delete-history"
+description = "Denies the downloader_delete_history command without any pre-configured scope."
+commands.deny = ["downloader_delete_history"]

@@ -196,3 +196,100 @@ pub async fn downloader_storage_info(
 ) -> Res<StorageInfo> {
     Ok(state.storage_info().await)
 }
+
+// ── Streaming Credentials ──
+
+/// Get current streaming service credential status (which services are configured).
+#[tauri::command]
+pub async fn downloader_creds_status(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<serde_json::Value> {
+    let creds = state.get_credentials().await;
+    Ok(serde_json::json!({
+        "deezer": creds.has_deezer(),
+        "tidal": creds.has_tidal(),
+        "qobuz": creds.has_qobuz(),
+    }))
+}
+
+/// Set Deezer ARL cookie.
+#[tauri::command]
+pub async fn downloader_set_deezer_arl(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    arl: String,
+) -> Res<()> {
+    let mut creds = state.get_credentials().await;
+    creds.deezer_arl = arl;
+    state.set_credentials(creds).await.map_err(err)
+}
+
+/// Set Qobuz credentials.
+#[tauri::command]
+pub async fn downloader_set_qobuz(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    token: String,
+    app_id: String,
+) -> Res<()> {
+    let mut creds = state.get_credentials().await;
+    creds.qobuz_token = token;
+    creds.qobuz_app_id = app_id;
+    state.set_credentials(creds).await.map_err(err)
+}
+
+/// Start Tidal OAuth device login flow.
+#[tauri::command]
+pub async fn downloader_tidal_start_login() -> Res<serde_json::Value> {
+    let (device_code, user_code, uri) =
+        crate::downloader::tidal::start_device_login().await.map_err(err)?;
+    Ok(serde_json::json!({
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": uri,
+    }))
+}
+
+/// Poll Tidal OAuth for token (after user has authorized).
+#[tauri::command]
+pub async fn downloader_tidal_poll(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    device_code: String,
+) -> Res<bool> {
+    match crate::downloader::tidal::poll_for_token(&device_code).await {
+        Ok((access, refresh, uid, cc, expiry)) => {
+            let mut creds = state.get_credentials().await;
+            creds.tidal_access_token = access;
+            creds.tidal_refresh_token = refresh;
+            creds.tidal_user_id = uid;
+            creds.tidal_country_code = cc;
+            creds.tidal_token_expiry = expiry;
+            state.set_credentials(creds).await.map_err(err)?;
+            Ok(true)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// Remove credentials for a streaming service.
+#[tauri::command]
+pub async fn downloader_remove_creds(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    service: String,
+) -> Res<()> {
+    let mut creds = state.get_credentials().await;
+    match service.as_str() {
+        "deezer" => creds.deezer_arl.clear(),
+        "tidal" => {
+            creds.tidal_access_token.clear();
+            creds.tidal_refresh_token.clear();
+            creds.tidal_user_id.clear();
+            creds.tidal_country_code.clear();
+            creds.tidal_token_expiry = 0;
+        }
+        "qobuz" => {
+            creds.qobuz_token.clear();
+            creds.qobuz_app_id.clear();
+        }
+        _ => return Err(format!("Unknown service: {service}")),
+    }
+    state.set_credentials(creds).await.map_err(err)
+}

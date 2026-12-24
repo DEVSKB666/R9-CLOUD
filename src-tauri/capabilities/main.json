@@ -136,6 +136,12 @@
     "allow-downloader-history",
     "allow-downloader-clear-history",
     "allow-downloader-delete-history",
-    "allow-downloader-storage-info"
+    "allow-downloader-storage-info",
+    "allow-downloader-creds-status",
+    "allow-downloader-set-deezer-arl",
+    "allow-downloader-set-qobuz",
+    "allow-downloader-tidal-start-login",
+    "allow-downloader-tidal-poll",
+    "allow-downloader-remove-creds"
   ]
 }

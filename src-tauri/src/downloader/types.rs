@@ -25,6 +25,57 @@ pub enum Service {
     Other,
 }
 
+impl std::fmt::Display for Service {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl Service {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Youtube => "YouTube",
+            Self::YoutubeMusic => "YouTube Music",
+            Self::Soundcloud => "SoundCloud",
+            Self::Bandcamp => "Bandcamp",
+            Self::Spotify => "Spotify",
+            Self::AppleMusic => "Apple Music",
+            Self::Tidal => "Tidal",
+            Self::Qobuz => "Qobuz",
+            Self::Deezer => "Deezer",
+            Self::Tiktok => "TikTok",
+            Self::Instagram => "Instagram",
+            Self::Twitter => "Twitter/X",
+            Self::Facebook => "Facebook",
+            Self::Reddit => "Reddit",
+            Self::Twitch => "Twitch",
+            Self::Vimeo => "Vimeo",
+            Self::Dailymotion => "Dailymotion",
+            Self::Bilibili => "Bilibili",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn is_video_platform(self) -> bool {
+        matches!(
+            self,
+            Self::Tiktok
+                | Self::Instagram
+                | Self::Twitter
+                | Self::Facebook
+                | Self::Reddit
+                | Self::Twitch
+                | Self::Vimeo
+                | Self::Dailymotion
+                | Self::Bilibili
+        )
+    }
+
+    pub fn is_music_platform(self) -> bool {
+        !self.is_video_platform() && self != Self::Other
+    }
+}
+
 /// Download mode — audio only or full video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

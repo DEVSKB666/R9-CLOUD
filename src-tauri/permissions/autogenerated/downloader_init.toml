@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-downloader-init"
+description = "Enables the downloader_init command without any pre-configured scope."
+commands.allow = ["downloader_init"]
+
+[[permission]]
+identifier = "deny-downloader-init"
+description = "Denies the downloader_init command without any pre-configured scope."
+commands.deny = ["downloader_init"]
