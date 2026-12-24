@@ -46,16 +46,14 @@ export function CatalogFilters({ w }: { w: Workspace }) {
         if (
           active &&
           v &&
-          Array.isArray(v.instruments) &&
-          Array.isArray(v.genres) &&
-          Array.isArray(v.tags)
+          (v.smart || (Array.isArray(v.instruments) && Array.isArray(v.genres) && Array.isArray(v.tags)))
         )
-          setFacets(v);
+          setFacets({ ...v, instruments: v.instruments ?? [], genres: v.genres ?? [], tags: v.tags ?? [] });
       })
       .catch(() => {
         if (active && attempt < 3) timer = window.setTimeout(() => load(attempt + 1), 2000 * (attempt + 1));
       });
-    timer = window.setTimeout(() => load(0), 150);
+    timer = window.setTimeout(() => load(0), 60);
     return () => {
       active = false;
       window.clearTimeout(timer);
@@ -64,13 +62,15 @@ export function CatalogFilters({ w }: { w: Workspace }) {
   const smart = facets.smart;
   const types = w.query.types ?? [];
   const excluded = w.query.excludeTypes ?? [];
-  const toggleType = (value: string, exclude = false) => {
+  // A plain click switches to that type, which is what its count promises.
+  // With ⌘/Ctrl it is added: only sounds that are both remain.
+  const toggleType = (value: string, exclude = false, add = false) => {
     const inc = types.filter((t) => t !== value);
     const exc = excluded.filter((t) => t !== value);
     const wasInc = types.includes(value);
     const wasExc = excluded.includes(value);
     if (exclude) patch({ types: inc, excludeTypes: wasExc ? exc : [...exc, value] });
-    else patch({ types: wasInc || wasExc ? inc : [...inc, value], excludeTypes: exc });
+    else patch({ types: wasInc || wasExc ? inc : add ? [...inc, value] : [value], excludeTypes: exc });
   };
   const patch = (value: Partial<Query>) =>
     w.setQuery((q) => ({ ...q, ...value, offset: 0 }));
@@ -93,7 +93,8 @@ export function CatalogFilters({ w }: { w: Workspace }) {
       key={id}
       label={label}
       open={open === id}
-      onOpenChange={(value) => setOpen(value ? id : "")}
+      // A menu that is closing must not close the one opened in its place.
+      onOpenChange={(value) => setOpen((now) => (value ? id : now === id ? "" : now))}
       className="catalog-filter-popover"
       trigger={
         <button
@@ -209,7 +210,7 @@ export function CatalogFilters({ w }: { w: Workspace }) {
               <div key={group.value} className="instrument-group">
                 <button
                   aria-pressed={w.query.instrument === group.value && !types.length}
-                  onClick={() => { patch({ instrument: group.value, types: [] }); setOpen(""); }}
+                  onClick={() => { patch({ instrument: group.value, types: [], excludeTypes: [] }); setOpen(""); }}
                 >
                   {t(group.value)}
                   <small className="filter-count-badge">{group.count.toLocaleString()}</small>
@@ -409,12 +410,15 @@ export function CatalogFilters({ w }: { w: Workspace }) {
       {smart ? (
         smart.chips.length > 0 && (
           <div className="catalog-tags tag-cloud" aria-label={t("Sound types")}>
-            {smart.chips.map((chip) => (
+            {smart.chips.map((found) => {
+              // The choice shows at once; counts follow when the library answers.
+              const chip = { ...found, state: excluded.includes(found.value) ? "exclude" : types.includes(found.value) ? "include" : "" };
+              return (
               <span key={chip.value} className={`tag-chip ${chip.state ? `is-${chip.state}` : ""}`}>
                 <button
                   aria-pressed={chip.state === "include"}
-                  title={t("Click to include, ⌥-click to exclude")}
-                  onClick={(e) => toggleType(chip.value, e.altKey)}
+                  title={t("Click to choose, Ctrl/⌘-click to add, Alt/⌥-click to exclude")}
+                  onClick={(e) => toggleType(chip.value, e.altKey, e.metaKey || e.ctrlKey)}
                 >
                   {chip.state === "exclude" && <Minus size={12} aria-hidden="true" />}
                   {typeLabel(chip.value)}
@@ -426,7 +430,8 @@ export function CatalogFilters({ w }: { w: Workspace }) {
                   </button>
                 )}
               </span>
-            ))}
+              );
+            })}
           </div>
         )
       ) : facets.tags.length > 0 && (

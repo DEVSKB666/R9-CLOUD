@@ -971,7 +971,8 @@
   "closest": "ใกล้สไตล์ที่สุด",
   "Ranked by how close the pack sounds to the reference sounds (audio analysis)": "จัดอันดับจากความใกล้เคียงของเสียงในแพ็กกับเสียงอ้างอิง (วิเคราะห์จากเสียงจริง)",
   "Sound types": "ประเภทเสียง",
-  "Click to include, ⌥-click to exclude": "คลิกเพื่อเลือก, ⌥-คลิกเพื่อตัดออก",
+  "Click to choose, Ctrl/⌘-click to add, Alt/⌥-click to exclude": "คลิกเพื่อเลือก, Ctrl/⌘-คลิกเพื่อเลือกเพิ่ม, Alt/⌥-คลิกเพื่อตัดออก",
+  "Could not load more. Try again": "โหลดเพิ่มไม่สำเร็จ ลองอีกครั้ง",
   "Exclude": "ตัดออก",
   "No genres detected for these sounds yet": "ยังตรวจไม่พบแนวเพลงของเสียงชุดนี้",
   "Strings": "เครื่องสาย",
@@ -1527,6 +1528,7 @@
   "Too many requests. Try again shortly.": "มีการเรียกถี่เกินไป รอสักครู่แล้วลองใหม่",
   "Browse and preview without an account. Sign in to drag sounds into your DAW.": "ดูและฟังตัวอย่างได้เลยโดยไม่ต้องเข้าสู่ระบบ เข้าสู่ระบบเมื่อต้องการลากเสียงเข้า DAW",
   "Loading library": "กำลังโหลดคลังเสียง",
+  "You can listen while the rest arrives": "ฟังเสียงที่มาแล้วได้เลย ที่เหลือกำลังตามมา",
   "Library completed": "เติมคลังเสียงให้ครบแล้ว",
   "Sign in to open projects": "เข้าสู่ระบบเพื่อเปิดคลังโปรเจกต์",
   "Full FL Studio projects are for members. Browsing and previewing sounds needs no account.": "โปรเจกต์ FL Studio เต็มไฟล์สำหรับสมาชิก ส่วนการดูและฟังเสียงไม่ต้องเข้าสู่ระบบ",
@@ -1620,5 +1622,9 @@
   "This site is not supported.": "ยังไม่รองรับเว็บนี้",
   "The download did not work. Try again, or pick another result.": "โหลดไม่สำเร็จ ลองใหม่ หรือเลือกรายการอื่น",
   "Search": "ค้นหา",
-  "Smaller files, faster to download": "ไฟล์เล็กกว่า โหลดไวกว่า"
+  "Smaller files, faster to download": "ไฟล์เล็กกว่า โหลดไวกว่า",
+  "Tools": "เครื่องมือ",
+  "View all packs": "ดูแพ็กทั้งหมด",
+  "More packs": "แพ็กถัดไป",
+  "Previous packs": "แพ็กก่อนหน้า"
 }

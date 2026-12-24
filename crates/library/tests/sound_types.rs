@@ -274,3 +274,71 @@ fn desktop_can_search_while_catalog_sync_holds_the_write_lock() {
     assert_eq!(lib.classify_pending().unwrap(), 4);
     assert_eq!(lib.search(&q(None, &["kick"], &[])).unwrap().total, 1);
 }
+
+/// Every number in the filter menus equals the list that opens after a click,
+/// and that list can be read to its end page by page.
+#[test]
+fn counts_match_the_list_and_every_page_can_be_read() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    // "KSHMR 808" is filed under Bass, "Drum 808" under Drums; many equal names.
+    let mut rows: Vec<Row> = (0..1000).map(|i| catalog()[i % 88]).collect();
+    rows.extend(vec![("808 Hit", "Drums", "P", "", "One-shot"); 30]);
+    insert(&lib, 0, &rows);
+    let count = |query: &SearchQuery| lib.search(query).unwrap().total;
+    let f = lib.smart_facets(&q(None, &[], &[])).unwrap();
+    for i in &f.instruments {
+        assert_eq!(count(&q(Some(&i.value), &[], &[])), i.count, "{}", i.value);
+        for t in &i.types {
+            assert_eq!(count(&q(Some(&i.value), &[&t.value], &[])), t.count, "{} / {}", i.value, t.value);
+        }
+    }
+    let without = lib.smart_facets(&q(Some("Drums"), &[], &["kick"])).unwrap();
+    for c in without.chips.iter().filter(|c| c.state.is_empty()) {
+        assert_eq!(count(&q(Some("Drums"), &[&c.value], &["kick"])), c.count, "{}", c.value);
+    }
+    for sort in [None, Some("name"), Some("bpm"), Some("duration")] {
+        let mut seen = std::collections::HashSet::new();
+        let mut offset = 0;
+        loop {
+            let page = lib.search(&SearchQuery { sort: sort.map(Into::into), offset, limit: Some(100), ..Default::default() }).unwrap();
+            assert_eq!(page.total, 1030);
+            if page.samples.is_empty() {
+                break;
+            }
+            offset += page.samples.len() as u32;
+            seen.extend(page.samples.into_iter().map(|s| s.id));
+        }
+        assert_eq!(seen.len(), 1030, "sorted by {sort:?}: nothing missing, nothing twice");
+    }
+}
+
+/// Manual check on a copy of a real library:
+/// `R9_REAL_LIBRARY=<folder with data/library.sqlite> cargo test --test sound_types -- --ignored --nocapture real_library`
+#[test]
+#[ignore = "needs a copy of a real library"]
+fn real_library_filters_are_complete_and_quick() {
+    let root = std::path::PathBuf::from(std::env::var("R9_REAL_LIBRARY").unwrap());
+    let lib = Library::open(LibraryConfig { data_dir: root.join("data"), music_dir: root.join("music"), min_free_bytes: 0 }).unwrap();
+    lib.classify_pending().unwrap();
+    let f = lib.smart_facets(&q(None, &[], &[])).unwrap();
+    for i in &f.instruments {
+        let started = Instant::now();
+        let facets = lib.smart_facets(&q(Some(&i.value), &[], &[])).unwrap();
+        let counted = started.elapsed();
+        let started = Instant::now();
+        let total = lib.search(&q(Some(&i.value), &[], &[])).unwrap().total;
+        let first = started.elapsed();
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let query = SearchQuery { offset: seen.len() as u32, limit: Some(500), ..q(Some(&i.value), &[], &[]) };
+            let page = lib.search(&query).unwrap();
+            if page.samples.is_empty() {
+                break;
+            }
+            seen.extend(page.samples.into_iter().map(|s| s.id));
+        }
+        println!("{:<12} menu {:>6} list {total:>6} read {:>6} | filters {counted:?} first page {first:?} chips {}", i.value, i.count, seen.len(), facets.chips.len());
+        assert_eq!((i.count, i.count as usize), (total, seen.len()), "{}", i.value);
+    }
+}

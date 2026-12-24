@@ -814,3 +814,29 @@ async fn project_media_falls_back_to_the_preview_bucket() {
     let url = crate::storage::presign_project(&config, "GET", "projects/a/b.wav", 60).unwrap();
     assert!(url.starts_with("https://main.r2.cloudflarestorage.com/originals/"), "{url}");
 }
+
+/// Here so that CI also runs the snapshot queries on PostgreSQL.
+#[tokio::test]
+async fn catalog_snapshot_lists_published_sounds_then_their_waveforms() {
+    let (_dir, s) = setup().await;
+    let sound: String = sqlx::query_scalar("SELECT s.id FROM samples s JOIN packs p ON p.id=s.pack_id WHERE s.status='published' AND p.status='published' ORDER BY s.id LIMIT 1")
+        .fetch_one(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO waveform_peak_cache(content_key,peaks,duration,coverage,rate,channels) VALUES('snapshot-key','AAAA',1.5,1.5,44100,2)").execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO waveform_details(content_key,frames,bins,lanes,overview,detail) VALUES('snapshot-key',66150,2,1,'AAAA','AAAA')").execute(&s.db).await.unwrap();
+    sqlx::query("DELETE FROM sample_waveforms WHERE sample_id=$1").bind(&sound).execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO sample_waveforms(sample_id,content_key) VALUES($1,'snapshot-key')").bind(&sound).execute(&s.db).await.unwrap();
+
+    let (status, page) = call(&s, "GET", "/v1/catalog/snapshot?total=1", CUSTOMER, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["cursor"].is_string());
+    assert_eq!(page["samples"].as_array().unwrap().len() as i64, page["total"].as_i64().unwrap());
+    let entry = page["samples"].as_array().unwrap().iter().find(|v| v["id"] == sound.as_str()).unwrap();
+    assert!(entry["packName"].is_string() && entry.get("waveformV3").is_none(), "{entry}");
+
+    let (status, waves) = call(&s, "GET", "/v1/catalog/snapshot?fields=waveforms", CUSTOMER, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{waves}");
+    let wave = waves["waveforms"].as_array().unwrap().iter().find(|v| v["id"] == sound.as_str()).unwrap();
+    assert_eq!((&wave["waveformV3"]["frames"], &wave["waveformV3"]["version"], &wave["duration"]), (&json!(66150), &json!("snapshot-key"), &json!(1.5)));
+    let long = "x".repeat(101);
+    assert_eq!(call(&s, "GET", &format!("/v1/catalog/snapshot?after={long}"), CUSTOMER, Value::Null).await.0, StatusCode::BAD_REQUEST);
+}

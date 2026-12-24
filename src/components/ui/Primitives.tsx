@@ -113,6 +113,11 @@ export function GlassPopover({
           sideOffset={10}
           collisionPadding={12}
           align="end"
+          // Closed because another menu was opened: leave the focus there.
+          // Taking it back would close the new menu at once.
+          onCloseAutoFocus={(event) => {
+            if (document.activeElement?.closest('[role="dialog"], [role="menu"]')) event.preventDefault();
+          }}
         >
           <div className="popover-heading">
             <h2>{t(label)}</h2>

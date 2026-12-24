@@ -397,11 +397,17 @@ a {
   min-height: 0;
   padding: 18px 12px 12px;
 }
-/* Every main page stays visible without scrolling: the nav keeps its natural
- * height, and the Recent packs list below takes the leftover space and scrolls
- * instead. The footer (connection, Admin Web, settings, profile) is pinned. */
-.primary-nav {
-  flex: 0 0 auto;
+/* Rows shrink with the window so every page fits; below that this part scrolls.
+ * Nothing under it can be cut off: the footer is pinned. */
+.sidebar-content { --row: clamp(30px, calc((100dvh - 312px) / 11), 39px); }
+.sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 0 6px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .brand {
   display: flex;
@@ -449,7 +455,7 @@ a {
   gap: 11px;
   width: 100%;
   min-width: 0;
-  height: 39px;
+  height: var(--row, 39px);
   padding: 0 12px;
   margin: 2px 0;
   border-radius: 9px;
@@ -484,12 +490,7 @@ a {
   font-weight: 600;
 }
 .sidebar-recents {
-  margin-top: 20px;
-  flex: 1 1 auto;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  min-height: 0;
+  margin-top: 12px;
 }
 .pack-nav-item .pack-art.small {
   width: 24px;
@@ -502,16 +503,9 @@ a {
 }
 .sidebar-footer {
   margin-top: auto;
-  padding-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
   flex-shrink: 0;
-}
-.library-connection {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 12px 11px 17px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 10px;
 }
 .connection-icon {
   color: var(--muted);
@@ -522,25 +516,6 @@ a {
 .connection-icon.offline,
 .connection-icon.unavailable {
   color: var(--danger);
-}
-.library-connection strong {
-  display: block;
-  font-size: calc(12px * var(--font-scale));
-  font-weight: 500;
-}
-.library-connection small {
-  font-size: calc(12px * var(--font-scale));
-  color: var(--dim);
-}
-.profile {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  gap: 10px;
-  padding: 14px 9px 4px;
-  margin-top: 10px;
-  border-top: 1px solid var(--border);
-  text-align: left;
 }
 .avatar {
   width: 32px;
@@ -555,24 +530,61 @@ a {
   font-weight: 600;
   box-shadow: inset 0 1px 0 #fff3;
 }
-.profile > span:last-child {
-  min-width: 0;
+/* Account: top right of every page, whatever the window size. */
+.account-trigger {
+  flex: none;
+  margin-left: 8px;
+  padding: 2px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--glass-border);
+  transition: box-shadow 180ms var(--ease);
 }
-.profile strong {
-  display: block;
-  max-width: 145px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.account-trigger:hover, .account-trigger[data-state="open"] { box-shadow: 0 0 0 2px var(--signal); }
+.account-trigger .avatar, .account-who .avatar { display: grid; overflow: hidden; }
+.account-trigger img, .account-who img { width: 100%; height: 100%; object-fit: cover; }
+.account-sign-in {
+  flex: none;
+  min-height: 34px;
+  margin-left: 8px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--signal);
+  color: var(--primary-ink);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
   white-space: nowrap;
-  font-size: calc(12px * var(--font-scale));
-  font-weight: 550;
 }
-.profile small {
-  display: block;
-  color: var(--muted);
-  font-size: calc(12px * var(--font-scale));
-  margin-top: 2px;
+/* The open menu itself is not a control: its items show the focus. */
+.account-menu:focus-visible { outline: none !important; }
+.account-menu {
+  width: 290px;
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  animation: account-open 260ms var(--ease-out-back);
 }
+.account-menu[data-state="closed"] { animation: account-close 120ms var(--ease) forwards; }
+@keyframes account-open { from { opacity: 0; transform: scale(0.82) translateY(-10px); } }
+@keyframes account-close { to { opacity: 0; transform: scale(0.94) translateY(-6px); } }
+.account-who { display: flex; align-items: center; gap: 12px; padding: 10px 10px 12px; }
+.account-who > div { display: grid; gap: 1px; min-width: 0; }
+.account-who strong, .account-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-who strong { font-size: calc(14px * var(--font-scale)); font-weight: 600; }
+.account-who small { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
+.account-library {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 0 4px 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--field);
+  font-size: calc(12.5px * var(--font-scale));
+}
+.account-library .connection-icon { display: grid; }
+.account-library small { flex-basis: 100%; padding-left: 27px; color: var(--dim); font-size: calc(12px * var(--font-scale)); }
+.account-menu .menu-item { font-size: calc(13px * var(--font-scale)); min-height: 38px; }
+.menu-item-end { margin-left: auto; }
+@media (prefers-reduced-motion: reduce) { .account-menu, .account-menu[data-state="closed"] { animation: none; } }
 /* Workspace */
 .main-column {
   grid-column: 2;
@@ -812,10 +824,6 @@ a {
   margin: 3px 0 18px;
   flex-shrink: 0;
 }
-.pack-strip {
-  flex-shrink: 0;
-  margin-bottom: 20px;
-}
 .section-caption {
   display: flex;
   justify-content: space-between;
@@ -830,11 +838,6 @@ a {
 .section-caption .text-button {
   font-size: calc(12px * var(--font-scale));
   min-height: 20px;
-}
-.pack-strip-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
 }
 .pack-card {
   min-width: 0;
@@ -1181,6 +1184,19 @@ a {
 .virtual-rows {
   position: relative;
   width: 100%;
+  transition: opacity 0.15s ease;
+}
+/* First sync: how much of the library has arrived. */
+.sync-bar { flex: none; position: relative; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin: 0 28px 8px; padding: 9px 14px 12px; border-radius: 12px; background: var(--field); border: 1px solid var(--border); overflow: hidden; font-size: calc(13px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.sync-bar strong { font-weight: 600; }
+.sync-bar small { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
+.sync-bar-track { position: absolute; inset: auto 0 0; height: 3px; background: var(--border); }
+.sync-bar-track i { display: block; height: 100%; background: var(--signal); transform-origin: left; transition: transform 600ms var(--ease); }
+@media (max-width: 759px) { .sync-bar { margin: 0 14px 6px; } .sync-bar small { display: none; } }
+/* A new filter is being read: the old rows step back until the answer is here. */
+.sample-table[aria-busy="true"] .virtual-rows {
+  opacity: 0.45;
+  transition-delay: 0.12s;
 }
 .virtual-row {
   position: absolute;
@@ -2754,9 +2770,6 @@ a {
       45px 80px 30px 108px;
     gap: 18px;
   }
-  .pack-strip-grid {
-    gap: 14px;
-  }
 }
 @media (min-width: 1024px) and (max-width: 1439px) {
   .app {
@@ -2774,20 +2787,12 @@ a {
 .app[data-sidebar-collapsed="true"] .sidebar-section-label,
 .app[data-sidebar-collapsed="true"] .nav-item > span,
 .app[data-sidebar-collapsed="true"] .nav-item em,
-.app[data-sidebar-collapsed="true"] .sidebar-recents,
-.app[data-sidebar-collapsed="true"] .library-connection,
-.app[data-sidebar-collapsed="true"] .profile > span:last-child {
+.app[data-sidebar-collapsed="true"] .sidebar-recents {
   display: none;
 }
 .app[data-sidebar-collapsed="true"] .nav-item {
   justify-content: center;
   padding: 0;
-  height: 40px;
-}
-.app[data-sidebar-collapsed="true"] .profile {
-  justify-content: center;
-  padding-left: 0;
-  padding-right: 0;
 }
 @media (min-width: 760px) and (max-width: 1023px) {
   .app {
@@ -2804,20 +2809,12 @@ a {
   .sidebar .sidebar-section-label,
   .sidebar .nav-item > span,
   .sidebar .nav-item em,
-  .sidebar .sidebar-recents,
-  .sidebar .library-connection,
-  .sidebar .profile > span:last-child {
+  .sidebar .sidebar-recents {
     display: none;
   }
   .sidebar .nav-item {
     justify-content: center;
     padding: 0;
-    height: 40px;
-  }
-  .sidebar .profile {
-    justify-content: center;
-    padding-left: 0;
-    padding-right: 0;
   }
   .library-view {
     padding-left: 20px;
@@ -2833,12 +2830,6 @@ a {
   }
 }
 @media (max-width: 1199px) {
-  .pack-strip-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .pack-strip-grid > .pack-card:nth-child(4) {
-    display: none;
-  }
   .player {
     gap: 12px;
     padding-left: 13px;
@@ -2933,9 +2924,6 @@ a {
   }
   .heading-count span {
     font-size: calc(12px * var(--font-scale));
-  }
-  .pack-strip {
-    display: none;
   }
   .library-toolbar {
     padding-bottom: 12px;
@@ -3258,14 +3246,8 @@ a {
   }
 }
 @media (max-height: 700px) {
-  .pack-strip {
-    display: none;
-  }
   .sidebar-recents {
     margin-top: 10px;
-  }
-  .library-connection {
-    display: none;
   }
   .brand {
     padding-bottom: 14px;
@@ -3273,13 +3255,6 @@ a {
   }
   .sidebar-content {
     padding-top: 8px;
-  }
-  .sidebar-footer {
-    padding-top: 8px;
-  }
-  .profile {
-    padding-top: 10px;
-    margin-top: 5px;
   }
   .library-heading {
     margin-bottom: 12px;
@@ -3636,9 +3611,12 @@ a {
   .catalog-filter-area {gap:6px;margin-bottom:8px;}
   .catalog-filter {min-height:30px;padding:4px 9px;}
 }
-@media (max-width:759px) {
-  .catalog-filter-bar {flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:thin;}
+/* Filters stay on one row; it scrolls sideways. */
+@media (max-width:1023px) {
+  .catalog-filter-bar {flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:none;}
   .catalog-filter-bar > button {flex-shrink:0;}
+}
+@media (max-width:759px) {
   .catalog-filter-area .active-filters {flex-wrap:nowrap;overflow-x:auto;margin-bottom:0;padding-bottom:3px;}
   .catalog-filter-area .active-filters button {flex-shrink:0;}
 }
