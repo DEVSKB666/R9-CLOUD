@@ -8,6 +8,7 @@ pub mod flacora;
 pub mod links;
 pub mod manager;
 pub mod qobuz;
+pub mod resolver;
 pub mod tidal;
 pub mod types;
 pub mod ytdlp;

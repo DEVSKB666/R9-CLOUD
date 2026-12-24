@@ -26,6 +26,7 @@ tauri = { version = "2", features = ["macos-private-api"] }
 rfd = "0.15"
 urlencoding = "2"
 blowfish = "0.9"
+byteorder = "1"
 cbc = "0.1"
 md-5 = "0.10"
 aes = "0.8"
