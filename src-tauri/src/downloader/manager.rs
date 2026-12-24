@@ -389,15 +389,15 @@ impl DownloadManager {
         let track_id = if job.service == Service::Deezer {
             deezer::extract_track_id(&job.url)?
         } else if resolver::needs_resolution(&job.url) {
-            // Resolve Spotify/Apple/Tidal → Deezer track ID via Odesli.
+            // Resolve Spotify/Apple/Tidal → Deezer track ID via metadata + Deezer search.
             match resolver::resolve_to_deezer(&job.url).await {
                 Ok(Some(id)) => {
-                    tracing::info!(source = %job.url, deezer_id = %id, "Resolved to Deezer via Odesli");
+                    tracing::info!(source = %job.url, deezer_id = %id, "Resolved to Deezer via metadata search");
                     id
                 }
                 Ok(None) => return None,
                 Err(e) => {
-                    tracing::warn!(%e, "Odesli resolution failed");
+                    tracing::warn!(%e, "Cross-platform resolution failed");
                     return None;
                 }
             }
