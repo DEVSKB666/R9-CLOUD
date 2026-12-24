@@ -588,6 +588,24 @@ async fn find_newest_file(dir: &Path) -> Option<PathBuf> {
 const FEXT_HEADER: &[u8; 5] = b"FEXT\x01";
 const FEXT_KEY: &[u8; 32] = b"Flacora extension package key v1";
 
+fn is_valid_extension_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn is_safe_relative_path(value: &str) -> bool {
+    if value.is_empty() || value.starts_with('/') || value.starts_with('\\') || value.contains(':') || value.contains('\0') {
+        return false;
+    }
+    let mut components = Path::new(value).components();
+    let Some(first) = components.next() else { return false };
+    matches!(first, std::path::Component::Normal(_))
+        && components.all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+const MAX_UNPACK_BYTES: u64 = 256 * 1024 * 1024;
+
 pub fn install_fext(package_path: &Path, target_dir: &Path) -> Result<Installed> {
     std::fs::create_dir_all(target_dir)
         .context("Failed to create extensions directory")?;
@@ -605,17 +623,25 @@ pub fn install_fext(package_path: &Path, target_dir: &Path) -> Result<Installed>
     let manifest: Manifest =
         serde_json::from_str(&json).context("Invalid extension.json")?;
 
-    if manifest.id.is_empty() || manifest.id.len() > 48 {
-        bail!("Invalid extension id");
+    if !is_valid_extension_id(&manifest.id) {
+        bail!("Invalid extension id: must be lowercase alphanumeric, hyphens, underscores only");
     }
 
     let exe_rel = manifest
         .executable
         .get(platform())
         .context("No build for this platform")?;
+    if !is_safe_relative_path(exe_rel) {
+        bail!("Extension executable path must stay inside the extension");
+    }
     let exe_path = staging.path().join(exe_rel);
-    if !exe_path.is_file() {
-        bail!("Extension executable missing: {}", exe_rel);
+    let staging_root = staging.path().canonicalize().context("Failed to resolve staging dir")?;
+    if !exe_path.is_file() || !exe_path.canonicalize().map_or(false, |p| p.starts_with(&staging_root)) {
+        bail!("Extension executable missing or escapes package: {}", exe_rel);
+    }
+
+    if let Some(checksums) = &manifest.sha256 {
+        verify_checksums(staging.path(), &staging_root, checksums, exe_rel)?;
     }
 
     #[cfg(unix)]
@@ -636,6 +662,31 @@ pub fn install_fext(package_path: &Path, target_dir: &Path) -> Result<Installed>
     let _ = staging.into_path();
 
     Ok(Installed { manifest, dir: dest })
+}
+
+fn verify_checksums(dir: &Path, root: &Path, checksums: &BTreeMap<String, String>, exe_rel: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let normalized_exe = exe_rel.replace('\\', "/");
+    if !checksums.contains_key(&normalized_exe) {
+        bail!("The executable has no SHA-256 checksum");
+    }
+    for (name, expected) in checksums {
+        if !is_safe_relative_path(name) {
+            bail!("Unsafe path in checksum list");
+        }
+        let path = dir.join(name);
+        if !path.is_file() || !path.canonicalize().map_or(false, |p| p.starts_with(root)) {
+            bail!("Missing or unsafe file in checksum list");
+        }
+        let mut file = std::fs::File::open(&path)?;
+        let mut digest = Sha256::new();
+        std::io::copy(&mut file, &mut digest)?;
+        let actual = format!("{:x}", digest.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            bail!("SHA-256 mismatch for {name}");
+        }
+    }
+    Ok(())
 }
 
 fn unpack_fext(archive: &Path, target: &Path) -> Result<()> {
@@ -682,6 +733,7 @@ fn unpack_zip(input: impl Read + Seek, target: &Path) -> Result<()> {
     }
 
     std::fs::create_dir_all(target)?;
+    let mut total_bytes = 0u64;
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -697,6 +749,9 @@ fn unpack_zip(input: impl Read + Seek, target: &Path) -> Result<()> {
             }
             bail!("Package contains unsafe path");
         }
+        if !relative.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            bail!("Package contains unsafe path");
+        }
 
         let dest = target.join(&relative);
         if entry.is_dir() {
@@ -706,8 +761,16 @@ fn unpack_zip(input: impl Read + Seek, target: &Path) -> Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let remaining = MAX_UNPACK_BYTES.saturating_sub(total_bytes);
+        if entry.size() > remaining {
+            bail!("Package exceeds the maximum allowed size");
+        }
         let mut out = std::fs::File::create_new(&dest)?;
-        std::io::copy(&mut entry, &mut out)?;
+        let written = std::io::copy(&mut (&mut entry).take(remaining.saturating_add(1)), &mut out)?;
+        if written > remaining {
+            bail!("Package exceeds the maximum allowed size");
+        }
+        total_bytes += written;
 
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
@@ -769,6 +832,30 @@ mod tests {
         assert!(host_matches(&hosts, "listen.tidal.com"));
         assert!(host_matches(&hosts, "tidal.com"));
         assert!(!host_matches(&hosts, "example.com"));
+    }
+
+    #[test]
+    fn id_validation_blocks_path_traversal() {
+        assert!(is_valid_extension_id("apollo"));
+        assert!(is_valid_extension_id("deezer-web"));
+        assert!(is_valid_extension_id("my_ext_123"));
+        assert!(!is_valid_extension_id(""));
+        assert!(!is_valid_extension_id("../etc"));
+        assert!(!is_valid_extension_id("/tmp/evil"));
+        assert!(!is_valid_extension_id("UPPER"));
+        assert!(!is_valid_extension_id("has space"));
+        assert!(!is_valid_extension_id("has.dot"));
+    }
+
+    #[test]
+    fn safe_relative_path_blocks_escapes() {
+        assert!(is_safe_relative_path("bin/apollo"));
+        assert!(is_safe_relative_path("apollo.exe"));
+        assert!(!is_safe_relative_path(""));
+        assert!(!is_safe_relative_path("/usr/bin/evil"));
+        assert!(!is_safe_relative_path("../escape"));
+        assert!(!is_safe_relative_path("bin/../../../etc/passwd"));
+        assert!(!is_safe_relative_path("C:\\evil"));
     }
 
     #[test]
