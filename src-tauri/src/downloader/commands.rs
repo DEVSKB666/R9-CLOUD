@@ -197,6 +197,113 @@ pub async fn downloader_storage_info(
     Ok(state.storage_info().await)
 }
 
+/// Get quality capabilities per streaming service.
+/// Shows what quality is available based on current credentials and anonymous paths.
+#[tauri::command]
+pub async fn downloader_quality_info(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<serde_json::Value> {
+    let creds = state.get_credentials().await;
+    let extensions = crate::downloader::flacora::discover_extensions(&state.app_data());
+    let ext_services = crate::downloader::flacora::available_services(&extensions);
+
+    let service_info = |service: &str, max_quality: &str, formats: &[&str], source: &str| {
+        serde_json::json!({
+            "service": service,
+            "max_quality": max_quality,
+            "formats": formats,
+            "source": source,
+            "available": true,
+        })
+    };
+
+    let mut services = Vec::new();
+
+    // Deezer
+    if creds.has_deezer() {
+        services.push(service_info("deezer", "FLAC 16-bit 44.1kHz", &["flac", "mp3"], "native (ARL)"));
+    } else {
+        services.push(serde_json::json!({
+            "service": "deezer",
+            "max_quality": "FLAC / MP3 320kbps",
+            "formats": ["flac", "mp3"],
+            "source": "anonymous CDN",
+            "available": true,
+            "note": "FLAC available on most tracks via legacy CDN",
+        }));
+    }
+
+    // Qobuz
+    if creds.has_qobuz() {
+        services.push(service_info("qobuz", "Hi-Res FLAC 24-bit 192kHz", &["flac"], "native (token)"));
+    } else {
+        services.push(serde_json::json!({
+            "service": "qobuz",
+            "max_quality": "Hi-Res FLAC 24-bit 192kHz",
+            "formats": ["flac"],
+            "source": "requires credentials",
+            "available": false,
+            "setup": "qobuz_token",
+        }));
+    }
+
+    // Tidal
+    if creds.has_tidal() {
+        services.push(service_info("tidal", "FLAC / Dolby Atmos / Sony 360RA", &["flac", "m4a", "mp4"], "native (OAuth)"));
+    } else {
+        services.push(serde_json::json!({
+            "service": "tidal",
+            "max_quality": "FLAC / Dolby Atmos",
+            "formats": ["flac", "m4a"],
+            "source": "requires login",
+            "available": false,
+            "setup": "tidal_oauth",
+        }));
+    }
+
+    // Spotify → resolved to Deezer
+    services.push(serde_json::json!({
+        "service": "spotify",
+        "max_quality": if creds.has_deezer() { "FLAC via Deezer" } else { "FLAC / MP3 320 via Deezer" },
+        "formats": ["flac", "mp3"],
+        "source": "Odesli → Deezer",
+        "available": true,
+        "note": "Spotify links resolved to Deezer tracks",
+    }));
+
+    // Apple Music → resolved to Deezer
+    services.push(serde_json::json!({
+        "service": "apple_music",
+        "max_quality": if creds.has_deezer() { "FLAC via Deezer" } else { "FLAC / MP3 320 via Deezer" },
+        "formats": ["flac", "mp3"],
+        "source": "Odesli → Deezer",
+        "available": true,
+        "note": "Apple Music links resolved to Deezer tracks",
+    }));
+
+    // Flacora extension services
+    for svc in &ext_services {
+        let svc_lower = svc.to_lowercase();
+        if !["deezer", "qobuz", "tidal", "spotify", "apple_music"].contains(&svc_lower.as_str()) {
+            services.push(service_info(svc, "FLAC (via extension)", &["flac", "mp3"], "Flacora extension"));
+        }
+    }
+
+    // YouTube / SoundCloud / Bandcamp — via yt-dlp
+    for (svc, max_q) in [("youtube", "OPUS 251kbps / AAC 256kbps"), ("soundcloud", "MP3 128kbps"), ("bandcamp", "FLAC lossless")] {
+        services.push(service_info(svc, max_q, &["opus", "mp3", "flac"], "yt-dlp"));
+    }
+
+    Ok(serde_json::json!({
+        "services": services,
+        "credentials": {
+            "deezer": creds.has_deezer(),
+            "tidal": creds.has_tidal(),
+            "qobuz": creds.has_qobuz(),
+        },
+    }))
+}
+
 // ── Streaming Credentials ──
 
 /// Get current streaming service credential status (which services are configured).
@@ -292,6 +399,18 @@ pub async fn downloader_remove_creds(
         _ => return Err(format!("Unknown service: {service}")),
     }
     state.set_credentials(creds).await.map_err(err)
+}
+
+// ── Lucida ──
+
+/// Set Cloudflare clearance cookie for Lucida (obtained via webview).
+#[tauri::command]
+pub async fn downloader_set_cf_clearance(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    cf_clearance: Option<String>,
+) -> Res<()> {
+    *state.cf_clearance.write().await = cf_clearance.filter(|s| !s.is_empty());
+    Ok(())
 }
 
 // ── Flacora Extensions ──

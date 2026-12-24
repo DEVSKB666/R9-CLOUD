@@ -2,7 +2,7 @@
 
 use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::{deezer, flacora, qobuz, resolver, tidal, ytdlp};
+use crate::downloader::{deezer, flacora, lucida, qobuz, resolver, tidal, ytdlp};
 use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
@@ -34,6 +34,8 @@ pub struct DownloadManager {
     history_lock: Mutex<()>,
     /// Streaming service credentials.
     pub creds: RwLock<StreamingCredentials>,
+    /// Cloudflare clearance cookie for Lucida.
+    pub cf_clearance: RwLock<Option<String>>,
 }
 
 impl DownloadManager {
@@ -53,6 +55,7 @@ impl DownloadManager {
             tools: Mutex::default(),
             history_lock: Mutex::default(),
             creds: RwLock::new(creds),
+            cf_clearance: RwLock::new(None),
         }
     }
 
@@ -194,6 +197,22 @@ impl DownloadManager {
             }
         }
 
+        // Try Lucida for streaming service links (FLAC lossless, no credentials).
+        if lucida::lucida_supports(&job.url) {
+            if let Some(result) = self.try_lucida(id, app, &job, &download_dir).await {
+                self.stops.lock().await.remove(id);
+                match result {
+                    Ok((file, _cover)) => {
+                        self.finish_success(id, app, &job, &file).await;
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!(service = %job.service, %e, "Lucida failed, trying Deezer/native/yt-dlp");
+                    }
+                }
+            }
+        }
+
         // Try anonymous Deezer download (no credentials needed).
         // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via Odesli.
         if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
@@ -329,6 +348,34 @@ impl DownloadManager {
         )
     }
 
+    // ── Lucida (FLAC lossless from streaming services) ──
+
+    async fn try_lucida(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        job: &DownloadJob,
+        out_dir: &Path,
+    ) -> Option<Result<(PathBuf, Option<PathBuf>)>> {
+        let cf = self.cf_clearance.read().await.clone();
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            lucida::download_via_lucida(
+                &job.url,
+                job.quality,
+                out_dir,
+                cf.as_deref(),
+                move |pct| {
+                    let _ = app2.emit("downloader:job", serde_json::json!({
+                        "id": jid, "progress": pct, "status": "downloading",
+                    }));
+                },
+            )
+            .await,
+        )
+    }
+
     // ── Anonymous Deezer (no credentials) ──
 
     async fn try_anonymous_deezer(
@@ -361,7 +408,7 @@ impl DownloadManager {
         let jid = job_id.to_string();
         let app2 = app.clone();
         Some(
-            deezer::download_anonymous(&track_id, out_dir, |pct| {
+            deezer::download_anonymous(&track_id, job.quality, out_dir, |pct| {
                 let _ = app2.emit("downloader:job", serde_json::json!({
                     "id": jid, "progress": pct, "status": "downloading",
                 }));

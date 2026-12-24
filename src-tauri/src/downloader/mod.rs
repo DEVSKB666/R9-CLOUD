@@ -6,6 +6,7 @@ pub mod credentials;
 pub mod deezer;
 pub mod flacora;
 pub mod links;
+pub mod lucida;
 pub mod manager;
 pub mod qobuz;
 pub mod resolver;

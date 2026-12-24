@@ -389,7 +389,7 @@ pub async fn anonymous_token(client: &Client) -> Result<String> {
 }
 
 /// Build the legacy CDN URL from MD5_ORIGIN, format code, track ID, media version.
-/// Format 1 = MP3 128kbps.
+/// Format codes: 1 = MP3 128, 3 = MP3 320, 9 = FLAC.
 fn build_cdn_url(md5_origin: &str, format: u8, track_id: &str, media_version: &str) -> String {
     use md5::Digest;
     let step1 = format!("{md5_origin}\u{a4}{format}\u{a4}{track_id}\u{a4}{media_version}");
@@ -412,10 +412,16 @@ fn build_cdn_url(md5_origin: &str, format: u8, track_id: &str, media_version: &s
     format!("https://e-cdns-proxy-{}.dzcdn.net/mobile/1/{hex}", &md5_origin[..1])
 }
 
-/// Download a Deezer track anonymously (MP3 128kbps, no login required).
+/// Deezer CDN format codes.
+const CDN_FLAC: u8 = 9;
+const CDN_MP3_320: u8 = 3;
+const CDN_MP3_128: u8 = 1;
+
+/// Download a Deezer track anonymously — tries FLAC → MP3 320 → MP3 128.
 /// Returns (audio_path, cover_path).
 pub async fn download_anonymous(
     track_id: &str,
+    quality: super::types::Quality,
     out_dir: &Path,
     on_progress: impl Fn(f64),
 ) -> Result<(PathBuf, Option<PathBuf>)> {
@@ -434,30 +440,50 @@ pub async fn download_anonymous(
         .filter(|s| !s.is_empty())
         .unwrap_or("1");
 
-    let stream_url = build_cdn_url(md5_origin, 1, &track.id, media_version);
-    let bf_key = derive_bf_key(&track.id);
-
-    let safe_title = sanitize_filename(&track.title);
-    let safe_artist = sanitize_filename(&track.artist);
-    let filename = format!("{safe_artist} - {safe_title}.mp3");
-    let out_path = out_dir.join(&filename);
-
-    download_and_decrypt(&client, &stream_url, &bf_key, &out_path, &on_progress).await?;
-
-    let cover_path = if let Some(ref hash) = track.cover_hash {
-        let cover_url = format!("https://e-cdns-images.dzcdn.net/images/cover/{hash}/1200x1200-000000-80-0-0.jpg");
-        let cp = out_dir.join(format!("{safe_artist} - {safe_title}.jpg"));
-        if let Ok(bytes) = client.get(&cover_url).send().await?.bytes().await {
-            tokio::fs::write(&cp, &bytes).await.ok();
-            Some(cp)
-        } else {
-            None
-        }
-    } else {
-        None
+    let formats: &[(u8, &str)] = match quality {
+        super::types::Quality::Lossless => &[(CDN_FLAC, "flac"), (CDN_MP3_320, "mp3"), (CDN_MP3_128, "mp3")],
+        super::types::Quality::High => &[(CDN_MP3_320, "mp3"), (CDN_MP3_128, "mp3")],
+        _ => &[(CDN_MP3_128, "mp3")],
     };
 
-    Ok((out_path, cover_path))
+    let bf_key = derive_bf_key(&track.id);
+    let safe_title = sanitize_filename(&track.title);
+    let safe_artist = sanitize_filename(&track.artist);
+
+    let mut last_err = None;
+    for &(fmt, ext) in formats {
+        let stream_url = build_cdn_url(md5_origin, fmt, &track.id, media_version);
+        let filename = format!("{safe_artist} - {safe_title}.{ext}");
+        let out_path = out_dir.join(&filename);
+
+        match download_and_decrypt(&client, &stream_url, &bf_key, &out_path, &on_progress).await {
+            Ok(()) => {
+                let cover_path = download_cover(&client, &track, &safe_artist, &safe_title, out_dir).await;
+                return Ok((out_path, cover_path));
+            }
+            Err(e) => {
+                tracing::debug!(format = fmt, %e, "CDN format unavailable, trying next");
+                last_err = Some(e);
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No formats available")))
+}
+
+async fn download_cover(
+    client: &Client,
+    track: &GwTrack,
+    safe_artist: &str,
+    safe_title: &str,
+    out_dir: &Path,
+) -> Option<PathBuf> {
+    let hash = track.cover_hash.as_deref()?;
+    let cover_url = format!("https://e-cdns-images.dzcdn.net/images/cover/{hash}/1200x1200-000000-80-0-0.jpg");
+    let cp = out_dir.join(format!("{safe_artist} - {safe_title}.jpg"));
+    let bytes = client.get(&cover_url).send().await.ok()?.bytes().await.ok()?;
+    tokio::fs::write(&cp, &bytes).await.ok()?;
+    Some(cp)
 }
 
 #[cfg(test)]
