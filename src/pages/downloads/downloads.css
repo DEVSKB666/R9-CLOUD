@@ -65,6 +65,45 @@
 .dl-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 18px; }
 .dl-source { margin-left: auto; }
 .dl-quality { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--dim); }
+
+/* ---------- Platform selector ---------------------------------------------- */
+.dl-platform-row { position: relative; margin-left: auto; }
+.dl-platform-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px;
+  border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text);
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+}
+.dl-platform-toggle:hover { background: var(--hover); border-color: var(--glass-border); }
+.dl-direct-badge, .dl-yt-badge { font-style: normal; font-size: calc(11px * var(--font-scale)); padding: 1px 7px; border-radius: 6px; white-space: nowrap; }
+.dl-direct-badge { display: inline-flex; align-items: center; gap: 3px; background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+.dl-yt-badge { background: color-mix(in srgb, var(--warning, #f59e0b) 15%, transparent); color: var(--warning, #f59e0b); }
+.dl-platform-grid {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 2px; padding: 8px; min-width: 320px; border: 1px solid var(--glass-border); border-radius: 16px;
+  background: var(--panel); box-shadow: 0 12px 36px #0006; animation: dl-pop-in 180ms var(--ease);
+}
+@keyframes dl-pop-in { from { opacity: 0; transform: translateY(-8px) scale(0.96); } }
+.dl-platform-item {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 0; border-radius: 10px;
+  background: none; color: var(--muted); transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.dl-platform-item:hover { background: var(--hover); color: var(--text); }
+.dl-platform-item[data-active="true"] { background: var(--signal-soft); color: var(--signal); }
+.dl-platform-item span { flex: 1; text-align: left; white-space: nowrap; font-size: calc(13px * var(--font-scale)); }
+.dl-platform-item small { font-size: calc(10px * var(--font-scale)); color: var(--dim); opacity: 0.6; }
+.dl-platform-item .dl-zap { color: var(--success); }
+.dl-platform-item[data-direct="true"] { border-left: 2px solid color-mix(in srgb, var(--success) 40%, transparent); }
+.dl-platform-ext {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 12px; margin-top: 4px;
+  border: 1px dashed var(--border); border-radius: 10px; background: none; color: var(--dim);
+  font-size: calc(12px * var(--font-scale)); transition: color 160ms var(--ease), border-color 160ms var(--ease);
+}
+.dl-platform-ext:hover { color: var(--signal); border-color: var(--signal); }
+
+/* ---------- Direct info banners -------------------------------------------- */
+.dl-direct-info { background: color-mix(in srgb, var(--success) 8%, var(--field)); }
+.dl-direct-info svg { color: var(--success); }
+.dl-ext-hint { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: var(--field); color: var(--dim); font-size: calc(13px * var(--font-scale)); }
 .dl-quality select {
   min-height: 38px; padding: 0 10px; border: 1px solid var(--border); border-radius: 11px;
   background: var(--surface); color: var(--text); font: inherit;

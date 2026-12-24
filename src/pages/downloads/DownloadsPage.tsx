@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, ArrowDownToLine, Check, FolderOpen, Loader2, Music, RotateCcw, Search, Video, X } from "lucide-react";
+import { AlertCircle, ArrowDownToLine, Check, FolderOpen, Loader2, Music, Puzzle, RotateCcw, Search, Sparkles, Video, X, Zap } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentLanguage, t } from "../../lib/i18n";
@@ -16,10 +16,13 @@ import {
   linkService,
   LOGIN_SERVICES,
   MATCHED_SERVICES,
+  MUSIC_SERVICES,
   SERVICES,
+  YT_SEARCHABLE,
   type DownloadJob,
   type DownloadMode,
   type DownloadQuality,
+  type ExtensionInfo,
   type HistoryEntry,
   type SearchResult,
   type StorageInfo,
@@ -38,7 +41,6 @@ const QUALITIES: Record<DownloadMode, { value: DownloadQuality; label: string; d
     { value: "standard_video", label: "720p", detail: "Smaller files, faster to download" },
   ],
 };
-const SEARCHABLE: StreamingService[] = ["youtube", "soundcloud"];
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? "";
 
 export default function DownloadsPage({ notify }: { notify: (msg: string, error?: boolean) => void }) {
@@ -54,6 +56,8 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   const [ready, setReady] = useState<boolean | null>(null);
   const [installing, setInstalling] = useState(false);
   const [folder, setFolder] = useState("");
+  const [extInfo, setExtInfo] = useState<ExtensionInfo | null>(null);
+  const [showPlatforms, setShowPlatforms] = useState(false);
   const latest = useRef(0);
 
   const loadJobs = useCallback(() => invoke<DownloadJob[]>("downloader_list_jobs").then(setJobs).catch(() => {}), []);
@@ -61,6 +65,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   useEffect(() => {
     invoke<{ ready: boolean }>("downloader_status").then((s) => setReady(s.ready)).catch(() => setReady(false));
     invoke<string>("downloader_get_dir").then(setFolder).catch(() => {});
+    invoke<ExtensionInfo>("downloader_list_extensions").then(setExtInfo).catch(() => {});
     const stops = [
       listen<DownloadJob>("downloader:job", ({ payload }) =>
         setJobs((all) =>
@@ -76,6 +81,9 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   }, [loadJobs]);
 
   const link = linkService(query);
+  const hasExtensions = (extInfo?.extensions.length ?? 0) > 0;
+  const directServices = new Set(extInfo?.services ?? []);
+  const isDirectService = (svc: StreamingService) => directServices.has(svc) || YT_SEARCHABLE.includes(svc) || svc === "bandcamp";
 
   const find = useCallback(
     async (text: string) => {
@@ -255,12 +263,61 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
                 <small>{t(QUALITIES[mode].find((q) => q.value === quality)?.detail ?? "")}</small>
               </label>
               {mode === "audio" && !link && (
-                <div className="dl-switch dl-source" role="group" aria-label={t("Search in")}>
-                  {SEARCHABLE.map((id) => (
-                    <Choice key={id} group="source" on={source === id} onClick={() => setSource(id)}>
-                      <ServiceIcon service={id} size={16} /> {getServiceMeta(id).label}
-                    </Choice>
-                  ))}
+                <div className="dl-platform-row">
+                  <button
+                    type="button"
+                    className="dl-platform-toggle"
+                    onClick={() => setShowPlatforms(!showPlatforms)}
+                    aria-expanded={showPlatforms}
+                    title={t("Choose platform")}
+                  >
+                    <ServiceIcon service={source} size={18} />
+                    <span>{getServiceMeta(source).label}</span>
+                    {isDirectService(source) ? (
+                      <em className="dl-direct-badge"><Zap size={11} /> {t("Direct")}</em>
+                    ) : (
+                      <em className="dl-yt-badge">{t("via YouTube")}</em>
+                    )}
+                  </button>
+                  {showPlatforms && (
+                    <div className="dl-platform-grid" role="listbox" aria-label={t("Search in")}>
+                      {MUSIC_SERVICES.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          role="option"
+                          aria-selected={source === s.id}
+                          className="dl-platform-item"
+                          data-active={source === s.id}
+                          data-direct={isDirectService(s.id)}
+                          onClick={() => { setSource(s.id); setShowPlatforms(false); }}
+                        >
+                          <ServiceIcon service={s.id} size={22} />
+                          <span>{s.label}</span>
+                          {isDirectService(s.id) ? (
+                            <Zap size={10} className="dl-zap" />
+                          ) : (
+                            <small>{t("YT")}</small>
+                          )}
+                        </button>
+                      ))}
+                      {!hasExtensions && (
+                        <button
+                          type="button"
+                          className="dl-platform-ext"
+                          onClick={() => {
+                            setShowPlatforms(false);
+                            invoke("downloader_install_extension_dialog").then(() => {
+                              invoke<ExtensionInfo>("downloader_list_extensions").then(setExtInfo).catch(() => {});
+                            }).catch((e) => notify(String(e), true));
+                          }}
+                        >
+                          <Puzzle size={16} />
+                          <span>{t("Install extensions for direct streaming downloads")}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -279,12 +336,21 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
               <Problem raw={problem} onRetry={() => void find(query)} />
             ) : results ? (
               <section className="dl-results">
-                {matched && (
+                {matched && !isDirectService(matched) && (
                   <p className="dl-matched">
                     <ServiceIcon service={matched} size={20} />
                     <span>
                       <strong>{t("Matched from")} {getServiceMeta(matched).label}</strong>{" "}
                       {t("Closest first. Check the artist and length before downloading.")}
+                    </span>
+                  </p>
+                )}
+                {matched && isDirectService(matched) && (
+                  <p className="dl-matched dl-direct-info">
+                    <Sparkles size={18} />
+                    <span>
+                      <strong>{t("Direct from")} {getServiceMeta(matched).label}</strong>{" "}
+                      {t("Original quality, straight from the streaming service.")}
                     </span>
                   </p>
                 )}
@@ -314,7 +380,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
                 ))}
               </section>
             ) : (
-              jobs.length === 0 && <Start />
+              jobs.length === 0 && <Start hasExtensions={hasExtensions} directServices={directServices} />
             )}
 
             {jobs.length > 0 && (
@@ -468,24 +534,47 @@ function Stack() {
   );
 }
 
-function Start() {
-  const icons = (ids: StreamingService[]) => (
+function Start({ hasExtensions, directServices }: { hasExtensions: boolean; directServices: Set<string> }) {
+  const icons = (ids: StreamingService[], badge?: React.ReactNode) => (
     <ul>
       {ids.map((id) => (
-        <li key={id}><ServiceIcon service={id} size={22} /> {getServiceMeta(id).label}</li>
+        <li key={id}><ServiceIcon service={id} size={22} /> {getServiceMeta(id).label} {badge}</li>
       ))}
     </ul>
   );
+  const directList = SERVICES.map((s) => s.id).filter((id) =>
+    !MATCHED_SERVICES.includes(id) && !LOGIN_SERVICES.includes(id) && (directServices.has(id) || YT_SEARCHABLE.includes(id) || id === "bandcamp"),
+  );
+  const resolvedList = hasExtensions ? MATCHED_SERVICES : [];
+  const fallbackList = hasExtensions ? [] : MATCHED_SERVICES;
+
   return (
     <section className="dl-start">
       <Stack />
       <div>
         <h2>{t("Find a song or paste a link")}</h2>
         <p>{t("Paste a link and it opens straight away.")}</p>
-        <h3>{t("Downloads directly from")}</h3>
-        {icons(SERVICES.map((s) => s.id).filter((id) => !MATCHED_SERVICES.includes(id) && !LOGIN_SERVICES.includes(id)))}
-        <h3>{t("Finds the same song on YouTube for links from")}</h3>
-        {icons(MATCHED_SERVICES)}
+
+        <h3><Zap size={13} /> {t("Downloads directly from")}</h3>
+        {icons(directList)}
+
+        {hasExtensions && resolvedList.length > 0 && (
+          <>
+            <h3><Sparkles size={13} /> {t("Finds the best quality via extensions")}</h3>
+            {icons(resolvedList)}
+          </>
+        )}
+
+        {!hasExtensions && fallbackList.length > 0 && (
+          <>
+            <h3>{t("Finds the same song on YouTube for links from")}</h3>
+            {icons(fallbackList)}
+            <p className="dl-ext-hint">
+              <Puzzle size={14} />
+              <span>{t("Install Flacora extensions for direct streaming quality instead of YouTube.")}</span>
+            </p>
+          </>
+        )}
       </div>
     </section>
   );

@@ -135,8 +135,21 @@ export const SERVICES: ServiceMeta[] = [
 export const MUSIC_SERVICES = SERVICES.filter((s) => s.category === "music");
 export const VIDEO_SERVICES = SERVICES.filter((s) => s.category === "video");
 
-/** Services whose link only names the song; the song itself comes from YouTube. */
+/** Services that fall back to YouTube when no extension is installed. */
 export const MATCHED_SERVICES: StreamingService[] = ["spotify", "apple_music", "tidal", "qobuz", "deezer"];
+
+/** Services that can be searched directly (yt-dlp search). */
+export const YT_SEARCHABLE: StreamingService[] = ["youtube", "soundcloud"];
+
+/** All music services that support direct search when extensions are present. */
+export const ALL_MUSIC_SOURCES: StreamingService[] = ["youtube", "youtube_music", "soundcloud", "bandcamp", "spotify", "apple_music", "tidal", "qobuz", "deezer"];
+
+/** Extension info returned by the backend. */
+export interface ExtensionInfo {
+  extensions: { id: string; name: string; version: string; kind: string; services: string[]; has_executable: boolean }[];
+  services: string[];
+  flacora_home: string;
+}
 
 /** Sites that ask for a login before showing a post. */
 export const LOGIN_SERVICES: StreamingService[] = ["reddit", "vimeo"];
