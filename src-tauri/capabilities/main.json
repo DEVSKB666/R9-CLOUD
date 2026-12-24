@@ -142,6 +142,9 @@
     "allow-downloader-set-qobuz",
     "allow-downloader-tidal-start-login",
     "allow-downloader-tidal-poll",
-    "allow-downloader-remove-creds"
+    "allow-downloader-remove-creds",
+    "allow-downloader-list-extensions",
+    "allow-downloader-install-extension",
+    "allow-downloader-install-extension-dialog"
   ]
 }

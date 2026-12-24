@@ -293,3 +293,86 @@ pub async fn downloader_remove_creds(
     }
     state.set_credentials(creds).await.map_err(err)
 }
+
+// ── Flacora Extensions ──
+
+/// List installed Flacora extensions and their supported services.
+#[tauri::command]
+pub async fn downloader_list_extensions(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<serde_json::Value> {
+    let extensions = crate::downloader::flacora::discover_extensions(&state.app_data());
+    let list: Vec<serde_json::Value> = extensions
+        .iter()
+        .filter(|e| e.manifest.package_format >= 3)
+        .map(|ext| {
+            serde_json::json!({
+                "id": ext.manifest.id,
+                "name": ext.manifest.name,
+                "version": ext.manifest.version,
+                "kind": format!("{:?}", ext.manifest.kind),
+                "services": ext.manifest.services,
+                "has_executable": ext.executable().is_some(),
+            })
+        })
+        .collect();
+    let services = crate::downloader::flacora::available_services(&extensions);
+    Ok(serde_json::json!({
+        "extensions": list,
+        "services": services,
+        "flacora_home": crate::downloader::flacora::flacora_home().to_string_lossy(),
+    }))
+}
+
+/// Install a .fext extension package.
+#[tauri::command]
+pub async fn downloader_install_extension(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+    path: String,
+) -> Res<serde_json::Value> {
+    let package = std::path::PathBuf::from(&path);
+    let target = crate::downloader::flacora::r9_extensions_dir(&state.app_data());
+    let installed = tokio::task::spawn_blocking(move || {
+        crate::downloader::flacora::install_fext(&package, &target)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    Ok(serde_json::json!({
+        "id": installed.manifest.id,
+        "name": installed.manifest.name,
+        "version": installed.manifest.version,
+        "services": installed.manifest.services,
+    }))
+}
+
+/// Pick and install a .fext extension via file dialog.
+#[tauri::command]
+pub async fn downloader_install_extension_dialog(
+    state: tauri::State<'_, Arc<DownloadManager>>,
+) -> Res<Option<serde_json::Value>> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Install extension package")
+        .add_filter("Flacora Extension", &["fext", "zip"])
+        .pick_file()
+        .await;
+    match file {
+        Some(f) => {
+            let package = f.path().to_path_buf();
+            let target = crate::downloader::flacora::r9_extensions_dir(&state.app_data());
+            let installed = tokio::task::spawn_blocking(move || {
+                crate::downloader::flacora::install_fext(&package, &target)
+            })
+            .await
+            .map_err(err)?
+            .map_err(err)?;
+            Ok(Some(serde_json::json!({
+                "id": installed.manifest.id,
+                "name": installed.manifest.name,
+                "version": installed.manifest.version,
+                "services": installed.manifest.services,
+            })))
+        }
+        None => Ok(None),
+    }
+}

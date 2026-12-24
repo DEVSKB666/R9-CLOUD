@@ -2,7 +2,7 @@
 
 use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::{deezer, qobuz, tidal, ytdlp};
+use crate::downloader::{deezer, flacora, qobuz, tidal, ytdlp};
 use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
@@ -54,6 +54,10 @@ impl DownloadManager {
             history_lock: Mutex::default(),
             creds: RwLock::new(creds),
         }
+    }
+
+    pub fn app_data(&self) -> &Path {
+        &self.app_data
     }
 
     pub async fn get_credentials(&self) -> StreamingCredentials {
@@ -168,10 +172,30 @@ impl DownloadManager {
         let Some(stop) = self.stops.lock().await.get(id).cloned() else { return };
         let Some(job) = self.update(id, app, |j| j.status = DownloadStatus::Downloading).await else { return };
 
-        // Try native downloader for services with credentials.
-        let creds = self.creds.read().await.clone();
         let download_dir = self.download_dir.read().await.clone();
         tokio::fs::create_dir_all(&download_dir).await.ok();
+
+        // Try Flacora extensions first (direct streaming download).
+        if let Some(file) = self.try_flacora(id, app, &job, &download_dir, &stop).await {
+            self.stops.lock().await.remove(id);
+            match file {
+                Ok(path) => {
+                    self.finish_success(id, app, &job, &path).await;
+                    return;
+                }
+                Err(e) if e.to_string() == "cancelled" => {
+                    self.jobs.write().await.remove(id);
+                    let _ = app.emit("downloader:removed", id);
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(service = %job.service, %e, "Flacora extension failed, trying native/yt-dlp");
+                }
+            }
+        }
+
+        // Try native downloader for services with credentials.
+        let creds = self.creds.read().await.clone();
 
         let native_result = match job.service {
             Service::Deezer if creds.has_deezer() => {
@@ -190,33 +214,7 @@ impl DownloadManager {
             self.stops.lock().await.remove(id);
             match native {
                 Ok((file, _cover)) => {
-                    let file_size = tokio::fs::metadata(&file).await.map_or(0, |m| m.len());
-                    let entry = HistoryEntry {
-                        id: job.id.clone(),
-                        title: job.title.clone(),
-                        artist: job.artist.clone(),
-                        album: job.album.clone(),
-                        service: job.service,
-                        quality: job.quality,
-                        format: ytdlp::format_extension(job.quality).into(),
-                        file_path: file.to_string_lossy().into_owned(),
-                        file_size,
-                        thumbnail: job.thumbnail.clone(),
-                        source_url: job.url.clone(),
-                        downloaded_at: chrono::Utc::now().to_rfc3339(),
-                    };
-                    {
-                        let _one = self.history_lock.lock().await;
-                        if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
-                            tracing::warn!(%e, "Failed to save history entry");
-                        }
-                    }
-                    self.update(id, app, |j| {
-                        j.status = DownloadStatus::Done;
-                        j.progress = 1.0;
-                        (j.speed, j.eta_secs) = (None, None);
-                        j.output_path = Some(entry.file_path.clone());
-                    }).await;
+                    self.finish_success(id, app, &job, &file).await;
                     return;
                 }
                 Err(e) => {
@@ -242,34 +240,7 @@ impl DownloadManager {
 
         match result {
             Ok(file) => {
-                let file_size = tokio::fs::metadata(&file).await.map_or(0, |m| m.len());
-                let entry = HistoryEntry {
-                    id: job.id.clone(),
-                    title: job.title.clone(),
-                    artist: job.artist.clone(),
-                    album: job.album.clone(),
-                    service: job.service,
-                    quality: job.quality,
-                    format: ytdlp::format_extension(job.quality).into(),
-                    file_path: file.to_string_lossy().into_owned(),
-                    file_size,
-                    thumbnail: job.thumbnail.clone(),
-                    source_url: job.url.clone(),
-                    downloaded_at: chrono::Utc::now().to_rfc3339(),
-                };
-                {
-                    let _one = self.history_lock.lock().await;
-                    if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
-                        tracing::warn!(%e, "Failed to save history entry");
-                    }
-                }
-                self.update(id, app, |j| {
-                    j.status = DownloadStatus::Done;
-                    j.progress = 1.0;
-                    (j.speed, j.eta_secs) = (None, None);
-                    j.output_path = Some(entry.file_path.clone());
-                })
-                .await;
+                self.finish_success(id, app, &job, &file).await;
             }
             Err(e) if e.to_string() == ytdlp::CANCELLED => {
                 self.jobs.write().await.remove(id);
@@ -303,6 +274,79 @@ impl DownloadManager {
             let _ = app.emit("downloader:job", &seen);
         })
         .await
+    }
+
+    // ── Flacora extension runner ──
+
+    async fn try_flacora(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        job: &DownloadJob,
+        out_dir: &Path,
+        stop: &CancellationToken,
+    ) -> Option<Result<PathBuf>> {
+        let extensions = flacora::discover_extensions(&self.app_data);
+        let ext = flacora::find_downloader(&extensions, &job.url)?;
+        tracing::info!(
+            extension = %ext.manifest.name,
+            url = %job.url,
+            "Using Flacora extension"
+        );
+
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            flacora::run_extension(ext, &job.url, out_dir, stop, move |p| {
+                let progress = p.progress;
+                let status = if progress >= 1.0 { "done" } else { "downloading" };
+                let _ = app2.emit(
+                    "downloader:job",
+                    serde_json::json!({
+                        "id": jid,
+                        "progress": progress,
+                        "status": status,
+                        "stage": p.stage,
+                    }),
+                );
+            })
+            .await,
+        )
+    }
+
+    async fn finish_success(&self, id: &str, app: &tauri::AppHandle, job: &DownloadJob, file: &Path) {
+        let file_size = tokio::fs::metadata(file).await.map_or(0, |m| m.len());
+        let format = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_else(|| ytdlp::format_extension(job.quality).into());
+        let entry = HistoryEntry {
+            id: job.id.clone(),
+            title: job.title.clone(),
+            artist: job.artist.clone(),
+            album: job.album.clone(),
+            service: job.service,
+            quality: job.quality,
+            format,
+            file_path: file.to_string_lossy().into_owned(),
+            file_size,
+            thumbnail: job.thumbnail.clone(),
+            source_url: job.url.clone(),
+            downloaded_at: chrono::Utc::now().to_rfc3339(),
+        };
+        {
+            let _one = self.history_lock.lock().await;
+            if let Err(e) = Self::save_history_entry(&self.app_data, &entry).await {
+                tracing::warn!(%e, "Failed to save history entry");
+            }
+        }
+        self.update(id, app, |j| {
+            j.status = DownloadStatus::Done;
+            j.progress = 1.0;
+            (j.speed, j.eta_secs) = (None, None);
+            j.output_path = Some(entry.file_path.clone());
+        })
+        .await;
     }
 
     // ── Native downloaders ──

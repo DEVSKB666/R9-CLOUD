@@ -131,6 +131,9 @@ fn main() {
             "downloader_tidal_start_login",
             "downloader_tidal_poll",
             "downloader_remove_creds",
+            "downloader_list_extensions",
+            "downloader_install_extension",
+            "downloader_install_extension_dialog",
         ]),
     ))
     .expect("Tauri build failed");
