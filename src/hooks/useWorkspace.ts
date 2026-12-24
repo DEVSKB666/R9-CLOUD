@@ -57,6 +57,9 @@ const emptyStats: Stats = {
   vaultPath: "",
   demoSamples: 0,
 };
+/** Rows per library request; the library returns at most this many at once. */
+const PAGE = 100;
+const MAX_PAGE = 500;
 const emptySession: Session = {
   authenticated: false,
   isOwner: false,
@@ -80,6 +83,8 @@ export function useWorkspace() {
     [selected, setSelected] = useState<Sample | null>(null),
     [session, setSession] = useState(emptySession),
     [loading, setLoading] = useState(true),
+    [loadingMore, setLoadingMore] = useState(false),
+    [moreFailed, setMoreFailed] = useState(false),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [notifications, setNotifications] = useState<Notification[]>([]),
@@ -92,10 +97,13 @@ export function useWorkspace() {
   const request = useRef(0),
     playRequest = useRef(0),
     searchContext = useRef(""),
+    rows = useRef<Sample[]>([]),
+    growing = useRef(0),
     selection = useRef(selected),
     tracks = useRef(new Map<string, Sample>()),
     mounted = useRef(true);
   selection.current = selected;
+  rows.current = samples;
   // Fetch the selected sound's original ahead of a drag (into the library's
   // transfer folder), so dragging it into a DAW starts at once instead of
   // needing a second try while the download runs.
@@ -147,21 +155,16 @@ export function useWorkspace() {
       );
     } catch {}
   }, [markAnnouncementsRead]);
-  const refresh = useCallback(async () => {
-    const n = ++request.current;
-    const context = JSON.stringify([
-      query,
-      search,
-      pack,
-      page,
-      preferences?.showDemoSounds,
-    ]);
-    if (searchContext.current !== context) {
-      setLoading(true);
-      searchContext.current = context;
-    }
-    setError("");
-    try {
+  // What the list shows: filters, search, pack and page, without the paging.
+  const listKey = JSON.stringify([
+    { ...query, offset: 0, limit: 0 },
+    search,
+    pack,
+    page,
+    preferences?.showDemoSounds,
+  ]);
+  const fetchRows = useCallback(
+    async (offset: number, limit: number): Promise<SearchResult> => {
       // "dark 808 140 bpm F minor" → text "dark 808" + tempo/key filters.
       // Explicit filter choices always win over what was parsed from the text.
       const smart = parseSmartQuery(search);
@@ -175,40 +178,96 @@ export function useWorkspace() {
           pack,
           hideDemo: preferences?.showDemoSounds === false,
           favorites: page === "favorites",
+          offset,
+          limit,
         },
       });
-      if (n !== request.current || !mounted.current) return;
-      r.samples = r.samples.map((sample) => ({
-        ...sample,
-        pack: displayPackName(sample.pack),
-      }));
-      setSamples(r.samples);
-      setTotal(r.total);
-      r.samples.forEach((s) => tracks.current.set(s.id, s));
-      for (const id of tracks.current.keys()) {
-        if (tracks.current.size <= 300) break;
-        if (id !== selection.current?.id && id !== getPlayback().sampleId)
-          tracks.current.delete(id);
-      }
-      const updated =
-        selection.current &&
-        r.samples.find((s) => s.id === selection.current?.id);
+      return { ...r, samples: r.samples.map((sample) => ({ ...sample, pack: displayPackName(sample.pack) })) };
+    },
+    // `listKey` covers every value read above; object identity alone never refetches.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [listKey],
+  );
+  const remember = useCallback((list: Sample[]) => {
+    list.forEach((s) => tracks.current.set(s.id, s));
+    for (const id of tracks.current.keys()) {
+      if (tracks.current.size <= 300) break;
+      if (id !== selection.current?.id && id !== getPlayback().sampleId)
+        tracks.current.delete(id);
+    }
+  }, []);
+  const refresh = useCallback(async () => {
+    const n = ++request.current;
+    // A new list starts at the first page. The same list (the library changed)
+    // is read again as far as it was open, so the view keeps its place.
+    let wanted = Math.max(PAGE, rows.current.length);
+    if (searchContext.current !== listKey) {
+      setLoading(true);
+      searchContext.current = listKey;
+      rows.current = [];
+      wanted = PAGE;
+    }
+    setError("");
+    setMoreFailed(false);
+    try {
+      const found = new Map<string, Sample>();
+      let read = 0, count = 0;
+      do {
+        const r = await fetchRows(read, Math.min(MAX_PAGE, wanted - read));
+        if (n !== request.current || !mounted.current) return;
+        r.samples.forEach((s) => found.set(s.id, s));
+        read += r.samples.length;
+        count = r.total;
+        if (!r.samples.length) break;
+      } while (read < wanted && read < count);
+      const list = [...found.values()];
+      rows.current = list;
+      setSamples(list);
+      setTotal(count);
+      remember(list);
+      const updated = selection.current && found.get(selection.current.id);
       if (updated) setSelected(updated);
     } catch (e) {
-      if (n === request.current && mounted.current) setError(errorMessage(e));
+      if (n === request.current && mounted.current) {
+        searchContext.current = "";
+        setError(errorMessage(e));
+      }
     } finally {
       if (n === request.current && mounted.current) setLoading(false);
     }
-  }, [query, search, pack, page, preferences?.showDemoSounds]);
+  }, [listKey, fetchRows, remember]);
   const refreshAll = useCallback(async () => {
     await Promise.all([refresh(), refreshStats()]);
   }, [refresh, refreshStats]);
-  // Infinite scroll: widen the window (offset stays 0) instead of paging, so
-  // earlier rows never refetch or jump — the list only grows at the end, and a
-  // "library-changed" refresh re-reads the same window without duplicating.
-  const loadMore = useCallback(() => {
-    setQuery((q) => ((q.limit ?? 100) < total ? { ...q, limit: (q.limit ?? 100) + 100 } : q));
-  }, [total]);
+  // Infinite scroll: read only the next page and add it at the end, so earlier
+  // rows never refetch or jump. A page that belongs to an older list is dropped.
+  const loadMore = useCallback(async () => {
+    const n = request.current;
+    if (growing.current === n || searchContext.current !== listKey) return;
+    growing.current = n;
+    setLoadingMore(true);
+    setMoreFailed(false);
+    try {
+      const r = await fetchRows(rows.current.length, PAGE);
+      if (n !== request.current || !mounted.current) return;
+      const known = new Set(rows.current.map((s) => s.id));
+      const added = r.samples.filter((s) => !known.has(s.id));
+      const list = [...rows.current, ...added];
+      rows.current = list;
+      setSamples(list);
+      // Nothing new although more was promised: the library changed meanwhile.
+      // End here; its own change event reads the list again.
+      setTotal(added.length ? r.total : list.length);
+      remember(added);
+    } catch {
+      if (n === request.current && mounted.current) setMoreFailed(true);
+    } finally {
+      if (growing.current === n) {
+        growing.current = 0;
+        if (mounted.current) setLoadingMore(false);
+      }
+    }
+  }, [listKey, fetchRows, remember]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
   useEffect(() => {
@@ -229,21 +288,6 @@ export function useWorkspace() {
     const timer = setTimeout(() => void refresh(), search ? 160 : 0);
     return () => clearTimeout(timer);
   }, [refresh, search]);
-  // A different result set (new search, filters, pack, sort or page) starts at
-  // the first window again, so growth from a previous view never carries over.
-  const listKey = JSON.stringify([
-    { ...query, offset: 0, limit: 0 },
-    search,
-    pack,
-    page,
-    preferences?.showDemoSounds,
-  ]);
-  const listKeyRef = useRef(listKey);
-  useEffect(() => {
-    if (listKeyRef.current === listKey) return;
-    listKeyRef.current = listKey;
-    setQuery((q) => (q.offset === 0 && q.limit === 100 ? q : { ...q, offset: 0, limit: 100 }));
-  }, [listKey]);
   useEffect(() => {
     void refreshStats();
     void refreshSession();
@@ -431,6 +475,9 @@ export function useWorkspace() {
     query,
     setQuery,
     loadMore,
+    loadingMore,
+    moreFailed,
+    listKey,
     pack,
     setPack,
     samples,

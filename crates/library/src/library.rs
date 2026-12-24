@@ -1131,7 +1131,9 @@ impl Library {
                         && exclude.iter().all(|v| v.is_none_or(|v| !index.types[i].contains(&v)))))
         };
         let mut instrument_counts: HashMap<u16, u64> = HashMap::new();
-        let mut parent_type_counts: HashMap<u16, u64> = HashMap::new();
+        // Counted per instrument: picking a type in the menu also picks its
+        // instrument, so an 808 filed under Drums must not count under Bass.
+        let mut parent_type_counts: HashMap<(u16, u16), u64> = HashMap::new();
         let mut genre_counts: HashMap<u16, u64> = HashMap::new();
         let mut chip_counts: HashMap<u16, u64> = HashMap::new();
         let mut total = 0u64;
@@ -1140,9 +1142,9 @@ impl Library {
             if passes(i, by_parent) {
                 if let Some(v) = index.instrument[i] {
                     *instrument_counts.entry(v).or_default() += 1;
-                }
-                for &t in &index.types[i] {
-                    *parent_type_counts.entry(t).or_default() += 1;
+                    for &t in &index.types[i] {
+                        *parent_type_counts.entry((v, t)).or_default() += 1;
+                    }
                 }
             }
             if passes(i, Skip { genre: true, ..Skip::default() }) {
@@ -1150,7 +1152,9 @@ impl Library {
                     *genre_counts.entry(g).or_default() += 1;
                 }
             }
-            if passes(i, Skip { types: true, ..Skip::default() }) {
+            // Choosing a chip replaces the chosen ones but keeps what is excluded.
+            let kept = exclude.iter().all(|v| v.is_none_or(|v| !index.types[i].contains(&v)));
+            if kept && passes(i, Skip { types: true, ..Skip::default() }) {
                 total += 1;
                 for &t in &index.types[i] {
                     *chip_counts.entry(t).or_default() += 1;
@@ -1158,14 +1162,15 @@ impl Library {
             }
         }
         let named = |m: HashMap<u16, u64>| -> Vec<(String, u64)> { m.into_iter().map(|(k, n)| (index.values[k as usize].clone(), n)).collect() };
-        let all_types = named(parent_type_counts);
-        let mut instruments: Vec<InstrumentFacet> = named(instrument_counts)
+        let mut instruments: Vec<InstrumentFacet> = instrument_counts
             .into_iter()
-            .map(|(value, count)| {
-                let mut types: Vec<FacetValue> = all_types
+            .map(|(id, count)| {
+                let value = index.values[id as usize].clone();
+                let mut types: Vec<FacetValue> = parent_type_counts
                     .iter()
-                    .filter(|(t, _)| crate::sound_types::parent_of(t).is_some_and(|p| p.eq_ignore_ascii_case(&value)))
-                    .map(|(t, n)| FacetValue { value: t.clone(), count: *n })
+                    .filter(|((parent, _), _)| *parent == id)
+                    .map(|((_, t), n)| FacetValue { value: index.values[*t as usize].clone(), count: *n })
+                    .filter(|t| crate::sound_types::parent_of(&t.value).is_some_and(|p| p.eq_ignore_ascii_case(&value)))
                     .collect();
                 types.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
                 InstrumentFacet { value, count, types }
@@ -1208,6 +1213,8 @@ impl Library {
         Ok(SmartFacets { total, instruments, genres, chips })
     }
 
+    /// One page of results (at most [`MAX_PAGE`] rows) and the full count.
+    /// Callers read a longer list page by page with `offset`.
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
         let db = self.connect()?;
         self.ensure_facets(&db)?;
@@ -1232,7 +1239,7 @@ impl Library {
             _ => "sample_recent_idx",
         };
         values.push(Value::Integer(
-            query.limit.unwrap_or(100).clamp(1, 200) as i64
+            query.limit.unwrap_or(100).clamp(1, MAX_PAGE) as i64
         ));
         values.push(Value::Integer(query.offset.min(10_000_000) as i64));
         let mut stmt = db.prepare(&format!("SELECT s.payload,s.source_path,s.vault_path FROM samples s INDEXED BY {index} WHERE {where_sql} ORDER BY {sort} LIMIT ? OFFSET ?"))?;
@@ -1984,6 +1991,8 @@ impl Library {
 }
 
 /// Alias names must not collide with samples.id (SQLite resolves GROUP BY to the source column).
+/// The most rows one search returns; the UI pages with the same number.
+pub const MAX_PAGE: u32 = 500;
 pub const PACK_LIST_SQL: &str = "SELECT COALESCE(NULLIF(json_extract(payload,'$.packId'),''),json_extract(payload,'$.pack')) AS pack_identity,MAX(COALESCE(NULLIF(json_extract(payload,'$.packSeriesName'),''),json_extract(payload,'$.pack'))) AS pack_name,json_extract(payload,'$.color') AS color,count(*) AS n,json_extract(payload,'$.genre') AS genre,MAX(json_extract(payload,'$.coverAssetId')) AS cover FROM samples WHERE COALESCE(json_extract(payload,'$.ownerHidden'),0)=0 AND NOT(json_extract(payload,'$.cloudState')='removed' AND vault_path IS NULL) AND (?1 OR json_extract(payload,'$.source')!='demo') GROUP BY pack_identity ORDER BY max(json_extract(payload,'$.createdAt')) DESC LIMIT 1000";
 
 #[cfg(test)]

@@ -73,6 +73,8 @@ type EffectsContextValue = {
   /** What the user picked in Settings. */
   choice: EffectsChoice;
   setChoice: (choice: EffectsChoice) => void;
+  /** Icons may move briefly. Cheap, so a computer with little memory keeps it. */
+  iconMotion: boolean;
   /** True when WebGL scenes may render. */
   webgl: boolean;
   /** True while the window is visible. Scenes pause when hidden. */
@@ -83,6 +85,7 @@ const EffectsContext = createContext<EffectsContextValue>({
   level: "off",
   choice: "auto",
   setChoice: () => {},
+  iconMotion: false,
   webgl: false,
   visible: true,
 });
@@ -154,13 +157,15 @@ export function EffectsProvider({ children }: { children: ReactNode }) {
         ? "reduced"
         : "full";
 
+  const iconMotion = !reduced && !appReduced && (choice === "auto" || choice === "full");
+
   useEffect(() => {
     document.documentElement.dataset.effects = level;
   }, [level]);
 
   const value = useMemo(
-    () => ({ level, choice, setChoice, webgl, visible }),
-    [level, choice, setChoice, webgl, visible],
+    () => ({ level, choice, setChoice, iconMotion, webgl, visible }),
+    [level, choice, setChoice, iconMotion, webgl, visible],
   );
   return <EffectsContext.Provider value={value}>{children}</EffectsContext.Provider>;
 }

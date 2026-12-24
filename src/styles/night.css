@@ -534,6 +534,12 @@ h1, h2, h3,
   color: var(--muted);
 }
 .rb-dock-item.is-active { color: var(--signal); }
+/* Companion: every page stays on screen, without sideways scrolling. */
+@media (max-width: 759px) {
+  .rb-dock { width: calc(100vw - 16px); gap: 4px; padding: 6px; border-radius: 18px; }
+  .rb-dock-item { flex: 1 1 0; width: auto !important; min-width: 0; height: 40px !important; border-radius: 11px; }
+  .rb-dock-item svg { width: 18px; height: 18px; }
+}
 .rb-dock-led {
   position: absolute;
   bottom: 3px;
@@ -964,7 +970,7 @@ textarea:focus-visible {
 .pack-genre-missing { color: var(--warning, #ffb23f); }
 
 /* ---- New R9CLOUD logo in the sidebar ---- */
-.brand.brand-logo { display: grid; gap: 4px; justify-items: start; padding-bottom: 18px; position: relative; overflow: hidden; }
+.brand.brand-logo { display: grid; gap: 4px; justify-items: start; flex-shrink: 0; padding-bottom: 12px; position: relative; overflow: hidden; }
 .brand-wordmark { width: min(100%, 178px); height: auto; filter: drop-shadow(0 4px 14px #ff7a3c33); }
 .brand-r9 { display: none; width: 48px; height: auto; }
 .brand.brand-logo small { color: var(--dim); font-size: 11px; padding-left: 4px; }
@@ -978,6 +984,10 @@ textarea:focus-visible {
 .app[data-sidebar-collapsed="true"] .brand-wordmark,
 .app[data-sidebar-collapsed="true"] .brand.brand-logo small { display: none; }
 .app[data-sidebar-collapsed="true"] .brand-r9 { display: block; }
+@media (min-width: 760px) and (max-width: 1023px) {
+  .sidebar .brand-wordmark, .sidebar .brand.brand-logo small { display: none; }
+  .sidebar .brand-r9 { display: block; width: 36px; }
+}
 @media (prefers-reduced-motion: reduce) { .brand.brand-logo:hover::after { animation: none; } }
 
 /* ---- New logo on the launch screen ---- */

@@ -1,7 +1,7 @@
 import { PackPrepare } from "./PackPrepare";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDownUp, ArrowUpRight, Check, CheckCircle2, ChevronLeft, Cloud, GripVertical, Heart, LoaderCircle, Play, Pause, SlidersHorizontal, X } from "lucide-react";
 import { currentLanguage, t } from "../../lib/i18n";
 import { time, remote } from "../../lib/api";
 import { readCached } from "../../lib/remoteCache";
@@ -18,7 +18,7 @@ import { PackMediaTabs } from "../media/MediaCatalog";
 import { BlurText, CountUp } from "../../components/reactbits";
 import { EmptyCrate, EqBars, SearchWave, UnpluggedCable } from "../../components/art";
 import { parseSmartQuery } from "../../lib/search/smartQuery";
-import { PackCard } from "../packs/PackCard";
+import { HomeShelf } from "./HomeShelf";
 import { AiBadge, AiSearchChips } from "../../app/shell/AiSearch";
 import { FeaturedChip, FeaturedCollections } from "./FeaturedCollections";
 import { usePackInfo } from "../../hooks/usePackInfo";
@@ -214,7 +214,7 @@ export function LibraryView({
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const [checked,setChecked]=useState<string[]>([]);
-  useEffect(()=>setChecked([]),[w.pack,w.search,w.page]);
+  useEffect(()=>setChecked([]),[w.listKey]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [folder, setFolder] = useState("");
   const virtual = useVirtualizer({
@@ -229,7 +229,7 @@ export function LibraryView({
   }, [w.preferences?.density, w.preferences?.textScale, virtual]);
   useEffect(() => {
     virtual.scrollToOffset(0);
-  }, [w.query.offset, w.query.sort, w.pack, w.search, virtual]);
+  }, [w.listKey, virtual]);
   const visible = virtual.getVirtualItems();
   const waveformDemand = visible.flatMap(row => {
     const sample = w.samples[row.index];
@@ -245,8 +245,8 @@ export function LibraryView({
   const lastVisible = visible.length ? visible[visible.length - 1].index : 0;
   const hasMore = w.samples.length < w.total;
   useEffect(() => {
-    if (hasMore && !w.loading && lastVisible >= w.samples.length - 12) w.loadMore();
-  }, [hasMore, w.loading, lastVisible, w.samples.length, w.loadMore]);
+    if (hasMore && !w.loading && !w.loadingMore && !w.moreFailed && lastVisible >= w.samples.length - 12) void w.loadMore();
+  }, [hasMore, w.loading, w.loadingMore, w.moreFailed, lastVisible, w.samples.length, w.loadMore]);
   const filters = [
     w.query.categoryId,
     w.query.instrument,
@@ -268,6 +268,7 @@ export function LibraryView({
   useEffect(() => {setFolder(""); w.setQuery(q => ({...q,folderPath:undefined,offset:0}));}, [w.pack]);
   const navigateFolder = (path: string) => {setFolder(path); w.setQuery(q => ({...q, folderPath:path || undefined,offset:0}));};
   const filtered = Boolean(w.search || w.pack || filters.length);
+  const home = w.page === "library" && !filtered && w.packs.length > 0;
   const title =
     pack?.name ?? t(w.page === "favorites" ? "Favorites" : "Your sounds");
   const pendingFocus = useRef<string | null>(null);
@@ -292,7 +293,7 @@ export function LibraryView({
   return (
     <section className="library-view" aria-label={t("Sample library")}>
       <PackMediaTabs w={w} />
-      <div className="page-heading library-heading">
+      {home ? <HomeShelf w={w} /> : <div className="page-heading library-heading">
         <div>
           <div className="eyebrow">
             {t(
@@ -304,7 +305,7 @@ export function LibraryView({
         <span className="heading-count">
           <CountUp to={w.total} duration={0.9} /> <span>{t("sounds")}</span>
         </span>
-      </div>
+      </div>}
       {pack && (
         <div className="pack-detail-hero">
           <PackArt
@@ -383,27 +384,6 @@ export function LibraryView({
       )}
       <CatalogFilters w={w} />
       {w.page === "library" && !filtered && !w.search && <FeaturedCollections w={w} />}
-      {w.page === "library" && !filtered && w.packs.length > 0 && (
-        <section className="pack-strip" aria-label={t("Your sample packs")}>
-          <div className="section-caption">
-            <h2>{t("Your packs")}</h2>
-            <button className="text-button" onClick={() => w.navigate("packs")}>
-              {t("View all")}
-              <ChevronRight size={14} />
-            </button>
-          </div>
-          <div className="pack-strip-grid">
-            {w.packs.slice(0, 4).map((p) => (
-              <PackCard
-                pack={p}
-                key={p.id}
-                compact
-                onOpen={() => w.openPack(p.id)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
       {checked.length>0&&<div className="batch-prepare-toolbar"><PackPrepare ids={checked}/><button className="text-button" onClick={()=>setChecked([])}>ยกเลิกการเลือก</button></div>}
       <SmartSearchHint search={w.search} />
       <AiSearchChips w={w} />
@@ -630,14 +610,14 @@ export function LibraryView({
         </span>
         {hasMore ? (
           <div className="library-loadmore" aria-live="polite">
-            {w.loading ? (
+            {w.loading || w.loadingMore ? (
               <span className="loadmore-status">
                 <LoaderCircle size={13} className="spin" />
                 {t("Loading more sounds…")}
               </span>
             ) : (
-              <button type="button" className="loadmore-button" onClick={() => w.loadMore()}>
-                {t("Load more")}
+              <button type="button" className="loadmore-button" onClick={() => void w.loadMore()}>
+                {t(w.moreFailed ? "Could not load more. Try again" : "Load more")}
               </button>
             )}
             <span className="loadmore-count">

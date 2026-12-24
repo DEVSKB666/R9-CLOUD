@@ -971,7 +971,8 @@
   "closest": "ใกล้สไตล์ที่สุด",
   "Ranked by how close the pack sounds to the reference sounds (audio analysis)": "จัดอันดับจากความใกล้เคียงของเสียงในแพ็กกับเสียงอ้างอิง (วิเคราะห์จากเสียงจริง)",
   "Sound types": "ประเภทเสียง",
-  "Click to include, ⌥-click to exclude": "คลิกเพื่อเลือก, ⌥-คลิกเพื่อตัดออก",
+  "Click to choose, Ctrl/⌘-click to add, Alt/⌥-click to exclude": "คลิกเพื่อเลือก, Ctrl/⌘-คลิกเพื่อเลือกเพิ่ม, Alt/⌥-คลิกเพื่อตัดออก",
+  "Could not load more. Try again": "โหลดเพิ่มไม่สำเร็จ ลองอีกครั้ง",
   "Exclude": "ตัดออก",
   "No genres detected for these sounds yet": "ยังตรวจไม่พบแนวเพลงของเสียงชุดนี้",
   "Strings": "เครื่องสาย",
@@ -1620,5 +1621,9 @@
   "This site is not supported.": "ยังไม่รองรับเว็บนี้",
   "The download did not work. Try again, or pick another result.": "โหลดไม่สำเร็จ ลองใหม่ หรือเลือกรายการอื่น",
   "Search": "ค้นหา",
-  "Smaller files, faster to download": "ไฟล์เล็กกว่า โหลดไวกว่า"
+  "Smaller files, faster to download": "ไฟล์เล็กกว่า โหลดไวกว่า",
+  "Tools": "เครื่องมือ",
+  "View all packs": "ดูแพ็กทั้งหมด",
+  "More packs": "แพ็กถัดไป",
+  "Previous packs": "แพ็กก่อนหน้า"
 }

@@ -149,26 +149,7 @@ async fn library_facets(state: tauri::State<'_, State>, query: Option<SearchQuer
         let started = std::time::Instant::now();
         let smart = library.smart_facets(&query.unwrap_or_default())?;
         tracing::debug!(ms = started.elapsed().as_millis() as u64, "Smart facets");
-        let db=library.connect()?;
-        let demo=library.settings()?.show_demo_sounds;
-        let mut result=json!({});
-        for (name,field) in [("instruments","instrument"),("genres","genre")] {
-            let mut query=db.prepare(&format!("SELECT DISTINCT json_extract(payload,'$.{field}') FROM samples WHERE (?1 OR json_extract(payload,'$.source')!='demo') AND json_extract(payload,'$.cloudState')!='removed' AND lower(trim(COALESCE(json_extract(payload,'$.{field}'),''))) NOT IN ('','unknown','uncategorized','other') GROUP BY lower(trim(json_extract(payload,'$.{field}'))) ORDER BY 1 LIMIT 100"))?;
-            result[name]=json!(query.query_map([demo],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?);
-        }
-        let mut query=db.prepare("SELECT t.value,count(*) AS n FROM samples s,json_each(s.payload,'$.tags') t WHERE (?1 OR json_extract(s.payload,'$.source')!='demo') AND json_extract(s.payload,'$.cloudState')!='removed' AND length(t.value) BETWEEN 2 AND 32 AND t.value NOT LIKE '%/%' GROUP BY lower(t.value) ORDER BY n DESC LIMIT 24")?;
-        result["tags"]=json!(query.query_map([demo],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?);
-        // Live counts per option (lower-cased keys) so the UI can show "Bass 1,204"
-        // and hide options that would return nothing.
-        let mut counts=serde_json::Map::new();
-        for field in ["instrument","genre","kind"] {
-            let mut query=db.prepare(&format!("SELECT lower(trim(json_extract(payload,'$.{field}'))),count(*) FROM samples WHERE (?1 OR json_extract(payload,'$.source')!='demo') AND json_extract(payload,'$.cloudState')!='removed' AND json_extract(payload,'$.{field}') IS NOT NULL GROUP BY 1"))?;
-            let map:serde_json::Map<String,Value>=query.query_map([demo],|r|Ok((r.get::<_,String>(0)?,json!(r.get::<_,i64>(1)?))))?.collect::<Result<_,_>>()?;
-            counts.insert(field.into(),Value::Object(map));
-        }
-        result["counts"]=Value::Object(counts);
-        result["smart"]=serde_json::to_value(&smart)?;
-        Ok(result)
+        Ok(json!({ "smart": smart }))
     }).await.inspect_err(|error| tracing::warn!(%error, "Category filters could not be read"))
 }
 #[tauri::command(async)]
