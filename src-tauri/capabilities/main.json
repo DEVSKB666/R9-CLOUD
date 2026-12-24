@@ -145,6 +145,8 @@
     "allow-downloader-remove-creds",
     "allow-downloader-list-extensions",
     "allow-downloader-install-extension",
-    "allow-downloader-install-extension-dialog"
+    "allow-downloader-install-extension-dialog",
+    "allow-downloader-quality-info",
+    "allow-downloader-set-cf-clearance"
   ]
 }

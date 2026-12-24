@@ -134,6 +134,8 @@ fn main() {
             "downloader_list_extensions",
             "downloader_install_extension",
             "downloader_install_extension_dialog",
+            "downloader_quality_info",
+            "downloader_set_cf_clearance",
         ]),
     ))
     .expect("Tauri build failed");
