@@ -365,3 +365,123 @@ fn sanitize_filename(s: &str) -> String {
         .trim()
         .to_string()
 }
+
+// ── Anonymous (no-ARL) download ──
+
+/// Build a client with no ARL — anonymous session, MP3 128kbps only.
+pub fn anonymous_client() -> Result<Client> {
+    Client::builder()
+        .cookie_store(true)
+        .build()
+        .context("build anonymous deezer client")
+}
+
+/// Get an anonymous API token. Visits deezer.com to get a session cookie,
+/// then calls getUserData to get a checkForm token.
+pub async fn anonymous_token(client: &Client) -> Result<String> {
+    client
+        .get("https://www.deezer.com/")
+        .send()
+        .await
+        .context("deezer homepage")?;
+
+    get_api_token(client).await
+}
+
+/// Build the legacy CDN URL from MD5_ORIGIN, format code, track ID, media version.
+/// Format 1 = MP3 128kbps.
+fn build_cdn_url(md5_origin: &str, format: u8, track_id: &str, media_version: &str) -> String {
+    use md5::Digest;
+    let step1 = format!("{md5_origin}\u{a4}{format}\u{a4}{track_id}\u{a4}{media_version}");
+    let hash = format!("{:x}", md5::Md5::digest(step1.as_bytes()));
+    let step2 = format!("{hash}\u{a4}{step1}\u{a4}");
+    let padded_len = (step2.len() + 15) / 16 * 16;
+    let mut padded = step2.into_bytes();
+    padded.resize(padded_len, 0);
+
+    use blowfish::cipher::{BlockEncryptMut, KeyInit};
+    let mut cipher: blowfish::Blowfish<byteorder::BE> =
+        blowfish::Blowfish::new_from_slice(b"jo6aey6haid2Teih").unwrap();
+    for chunk in padded.chunks_mut(8) {
+        if chunk.len() == 8 {
+            let block = blowfish::cipher::generic_array::GenericArray::from_mut_slice(chunk);
+            cipher.encrypt_block_mut(block);
+        }
+    }
+    let hex: String = padded.iter().map(|b| format!("{b:02x}")).collect();
+    format!("https://e-cdns-proxy-{}.dzcdn.net/mobile/1/{hex}", &md5_origin[..1])
+}
+
+/// Download a Deezer track anonymously (MP3 128kbps, no login required).
+/// Returns (audio_path, cover_path).
+pub async fn download_anonymous(
+    track_id: &str,
+    out_dir: &Path,
+    on_progress: impl Fn(f64),
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    let client = anonymous_client()?;
+    let api_token = anonymous_token(&client).await?;
+    let track = get_track_info(&client, &api_token, track_id).await?;
+
+    let md5_origin = track
+        .md5_origin
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Track has no MD5_ORIGIN — may be region-locked"))?;
+    let media_version = track
+        .media_version
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1");
+
+    let stream_url = build_cdn_url(md5_origin, 1, &track.id, media_version);
+    let bf_key = derive_bf_key(&track.id);
+
+    let safe_title = sanitize_filename(&track.title);
+    let safe_artist = sanitize_filename(&track.artist);
+    let filename = format!("{safe_artist} - {safe_title}.mp3");
+    let out_path = out_dir.join(&filename);
+
+    download_and_decrypt(&client, &stream_url, &bf_key, &out_path, &on_progress).await?;
+
+    let cover_path = if let Some(ref hash) = track.cover_hash {
+        let cover_url = format!("https://e-cdns-images.dzcdn.net/images/cover/{hash}/1200x1200-000000-80-0-0.jpg");
+        let cp = out_dir.join(format!("{safe_artist} - {safe_title}.jpg"));
+        if let Ok(bytes) = client.get(&cover_url).send().await?.bytes().await {
+            tokio::fs::write(&cp, &bytes).await.ok();
+            Some(cp)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok((out_path, cover_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bf_key_derivation_is_deterministic() {
+        let key1 = derive_bf_key("1234567");
+        let key2 = derive_bf_key("1234567");
+        assert_eq!(key1, key2);
+        assert_eq!(key1.len(), 16);
+    }
+
+    #[test]
+    fn cdn_url_has_correct_host() {
+        let url = build_cdn_url("ab1234567890abcd", 1, "12345", "1");
+        assert!(url.starts_with("https://e-cdns-proxy-a.dzcdn.net/mobile/1/"));
+    }
+
+    #[test]
+    fn extract_track_id_from_various_urls() {
+        assert_eq!(extract_track_id("https://www.deezer.com/track/12345"), Some("12345".into()));
+        assert_eq!(extract_track_id("https://www.deezer.com/en/track/9876543"), Some("9876543".into()));
+        assert_eq!(extract_track_id("https://example.com/nothing"), None);
+    }
+}

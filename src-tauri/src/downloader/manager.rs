@@ -2,7 +2,7 @@
 
 use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::{deezer, flacora, qobuz, tidal, ytdlp};
+use crate::downloader::{deezer, flacora, qobuz, resolver, tidal, ytdlp};
 use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
@@ -194,6 +194,21 @@ impl DownloadManager {
             }
         }
 
+        // Try anonymous Deezer download (no credentials needed).
+        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via Odesli.
+        if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
+            self.stops.lock().await.remove(id);
+            match result {
+                Ok((file, _cover)) => {
+                    self.finish_success(id, app, &job, &file).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(service = %job.service, %e, "Anonymous Deezer failed, trying native/yt-dlp");
+                }
+            }
+        }
+
         // Try native downloader for services with credentials.
         let creds = self.creds.read().await.clone();
 
@@ -309,6 +324,47 @@ impl DownloadManager {
                         "stage": p.stage,
                     }),
                 );
+            })
+            .await,
+        )
+    }
+
+    // ── Anonymous Deezer (no credentials) ──
+
+    async fn try_anonymous_deezer(
+        &self,
+        job_id: &str,
+        app: &tauri::AppHandle,
+        job: &DownloadJob,
+        out_dir: &Path,
+    ) -> Option<Result<(PathBuf, Option<PathBuf>)>> {
+        // Direct Deezer URL — extract track ID.
+        let track_id = if job.service == Service::Deezer {
+            deezer::extract_track_id(&job.url)?
+        } else if resolver::needs_resolution(&job.url) {
+            // Resolve Spotify/Apple/Tidal → Deezer track ID via Odesli.
+            match resolver::resolve_to_deezer(&job.url).await {
+                Ok(Some(id)) => {
+                    tracing::info!(source = %job.url, deezer_id = %id, "Resolved to Deezer via Odesli");
+                    id
+                }
+                Ok(None) => return None,
+                Err(e) => {
+                    tracing::warn!(%e, "Odesli resolution failed");
+                    return None;
+                }
+            }
+        } else {
+            return None;
+        };
+
+        let jid = job_id.to_string();
+        let app2 = app.clone();
+        Some(
+            deezer::download_anonymous(&track_id, out_dir, |pct| {
+                let _ = app2.emit("downloader:job", serde_json::json!({
+                    "id": jid, "progress": pct, "status": "downloading",
+                }));
             })
             .await,
         )
