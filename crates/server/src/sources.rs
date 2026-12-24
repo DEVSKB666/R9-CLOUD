@@ -1152,6 +1152,76 @@ pub async fn changes(
     }
     routes::catalog_response(page, &headers)
 }
+/// Sounds per page of `/v1/catalog/snapshot`.
+const SNAPSHOT_PAGE: usize = 1000;
+#[derive(Deserialize, Default)]
+pub struct SnapshotQuery {
+    /// The last sound ID of the page before; empty for the first page.
+    #[serde(default)]
+    pub after: String,
+    /// `waveforms`: only the overview waveform of each sound.
+    #[serde(default)]
+    pub fields: String,
+    #[serde(default)]
+    pub total: u8,
+}
+/// Every published sound, for a library that starts from nothing. Paging the
+/// sounds themselves is a primary-key range; reading the same from the change
+/// feed has to skip every superseded event first. Waveforms are four fifths of
+/// the bytes, so they are a second pass and names, packs and covers come first.
+///
+/// `cursor` is where the change feed stood before the page was read. A client
+/// follows the feed from the first page's cursor once it has every page, so a
+/// change made meanwhile is not lost.
+pub async fn snapshot(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SnapshotQuery>,
+) -> ApiResult<Response> {
+    if q.after.len() > 100 {
+        return Err(ApiError::bad("Invalid catalog position"));
+    }
+    if q.fields == "waveforms" {
+        let rows = sqlx::query(&format!(
+            "SELECT s.id,w.coverage,w.duration,w.rate,d.overview,d.frames,d.lanes,d.content_key FROM samples s JOIN packs p ON p.id=s.pack_id AND p.status='published' JOIN sample_waveforms sw ON sw.sample_id=s.id JOIN waveform_peak_cache w ON w.content_key=sw.content_key JOIN waveform_details d ON d.content_key=sw.content_key WHERE s.status='published' AND s.id>$1 ORDER BY s.id LIMIT {SNAPSHOT_PAGE}"
+        )).bind(&q.after).fetch_all(&s.db).await?;
+        let mut after = q.after;
+        let mut waveforms = Vec::with_capacity(rows.len());
+        for row in &rows {
+            after = row.try_get("id")?;
+            waveforms.push(json!({"id":after,"waveformDuration":row.try_get::<f64,_>("coverage")?,"duration":row.try_get::<f64,_>("duration")?,
+                "waveformV3":{"peaks":row.try_get::<String,_>("overview")?,"frames":row.try_get::<i64,_>("frames")?,
+                    "rate":row.try_get::<i64,_>("rate")?,"lanes":row.try_get::<i64,_>("lanes")?,"version":row.try_get::<String,_>("content_key")?}}));
+        }
+        return routes::catalog_response(json!({"after":after,"hasMore":rows.len()==SNAPSHOT_PAGE,"waveforms":waveforms}), &headers);
+    }
+    let cursor: String = sqlx::query_scalar("SELECT COALESCE(max(id),'') FROM catalog_events").fetch_one(&s.db).await?;
+    let columns = routes::CATALOG_SAMPLE_COLUMNS.replace("s.waveform,", "CAST('[]' AS TEXT) AS waveform,");
+    let rows = sqlx::query(&format!(
+        "SELECT {columns},m.payload,p.title AS pack_name FROM samples s JOIN packs p ON p.id=s.pack_id AND p.status='published' LEFT JOIN asset_metadata_effective m ON m.asset_id=s.id WHERE s.status='published' AND s.id>$1 ORDER BY s.id LIMIT {SNAPSHOT_PAGE}"
+    )).bind(&q.after).fetch_all(&s.db).await?;
+    let mut after = q.after;
+    let mut samples = Vec::with_capacity(rows.len());
+    for row in &rows {
+        after = row.try_get("id")?;
+        let mut sample = routes::sample_json(row)?;
+        sample["packName"] = json!(row.try_get::<String, _>("pack_name")?);
+        if let Some(sample) = sample.as_object_mut() {
+            // Not used by a library, or part of the second pass.
+            for key in ["waveform", "waveformDuration", "waveformStatus", "previewStatus", "sha256", "creditCost", "status"] {
+                sample.remove(key);
+            }
+        }
+        samples.push(sample);
+    }
+    let mut page = json!({"cursor":cursor,"after":after,"hasMore":rows.len()==SNAPSHOT_PAGE,"samples":samples});
+    if q.total == 1 {
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM samples s JOIN packs p ON p.id=s.pack_id WHERE s.status='published' AND p.status='published'")
+            .fetch_one(&s.db).await?;
+        page["total"] = json!(total);
+    }
+    routes::catalog_response(page, &headers)
+}
 #[derive(Deserialize)]
 pub struct MediaQuery {
     pub expires: i64,

@@ -90,7 +90,7 @@ export function useWorkspace() {
     [notifications, setNotifications] = useState<Notification[]>([]),
     [catalogRevision, setCatalogRevision] = useState(0),
     [syncing, setSyncing] = useState(false),
-    [syncProgress, setSyncProgress] = useState<{ done: number; total: number | null } | null>(null),
+    [syncProgress, setSyncProgress] = useState<{ done: number; total: number | null } | null>(() => (isUiPreview && new URLSearchParams(location.search).has("syncing") ? { done: 15905, total: 34939 } : null)),
     [connection, setConnection] = useState<CatalogConnection | "local">(
       "local",
     );

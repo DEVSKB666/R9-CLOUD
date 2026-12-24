@@ -165,6 +165,7 @@ async fn refresh_catalog(app: tauri::AppHandle, state: tauri::State<'_, State>, 
     })?;
     drive::after_sync(&app, &state.library, &result).await;
     let _ = app.emit("library-changed", ());
+    tauri::async_runtime::spawn(drive::complete_library(Some(app.clone()), state.inner().clone()));
     Ok(result)
 }
 #[tauri::command(async)]
@@ -506,7 +507,7 @@ async fn save_settings(
             .library
             .connect()
             .map_err(err)?
-            .execute("DELETE FROM settings WHERE key IN('remote_catalog_cursor','catalog_full_cursor','catalog_full_counts')", [])
+            .execute("DELETE FROM settings WHERE key IN('remote_catalog_cursor','catalog_full_cursor','catalog_full_counts','catalog_snapshot','catalog_waveforms_after')", [])
             .map_err(err)?;
     }
     settings.vps_auth_issuer = if old.api_url == settings.api_url {

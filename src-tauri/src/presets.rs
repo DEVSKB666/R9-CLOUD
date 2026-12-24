@@ -435,36 +435,56 @@ pub async fn open_google_auth(state: tauri::State<'_, State>) -> Response<Value>
 }
 #[tauri::command]
 pub async fn cover_preview(state: tauri::State<'_, State>, id: String) -> Response<String> {
-    if !valid(&id) {
-        return Err("Invalid cover ID".into());
-    }
+    let data = cover(&state, &id).await.map_err(err)?;
+    Ok(crate::artwork::data_url("image/webp", &data))
+}
+
+fn covers_dir(state: &State) -> Result<std::path::PathBuf> {
     // Covers used to sit in the preview cache, which "clear cache" empties.
-    let dir = crate::artwork::dir(&state, "covers", Some(state.library.cache_dir().join("covers"))).map_err(err)?;
+    crate::artwork::dir(state, "covers", Some(state.library.cache_dir().join("covers")))
+}
+
+/// A pack cover: from this computer, or downloaded once and kept.
+async fn cover(state: &State, id: &str) -> Result<Vec<u8>> {
+    ensure!(valid(id), "Invalid cover ID");
+    let dir = covers_dir(state)?;
     let path = dir.join(format!("{id}.webp"));
     if path.is_file() && !path.is_symlink() {
-        let data = std::fs::read(&path).map_err(err)?;
+        let data = std::fs::read(&path)?;
         if data.len() <= 2 * 1024 * 1024 {
             crate::artwork::touch(&path);
-            return Ok(crate::artwork::data_url("image/webp", &data));
+            return Ok(data);
         }
     }
-    let (mut response, expected_hash) = cover_response(&state, &id).await.map_err(err)?;
+    let (mut response, expected_hash) = cover_response(state, id).await?;
     let mut data = vec![];
-    while let Some(chunk) = response.chunk().await.map_err(err)? {
-        if data.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err("Cover exceeds cache limit".into());
-        }
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(data.len() + chunk.len() <= 2 * 1024 * 1024, "Cover exceeds cache limit");
         data.extend_from_slice(&chunk);
     }
-    let hash = hex::encode(Sha256::digest(&data));
-    if hash != expected_hash {
-        return Err("Cover integrity check failed".into());
-    }
+    ensure!(hex::encode(Sha256::digest(&data)) == expected_hash, "Cover integrity check failed");
     let temp = dir.join(format!("{id}.{}.part", uuid::Uuid::new_v4()));
-    tokio::fs::write(&temp, &data).await.map_err(err)?;
-    tokio::fs::rename(temp, &path).await.map_err(err)?;
+    tokio::fs::write(&temp, &data).await?;
+    tokio::fs::rename(temp, &path).await?;
     crate::artwork::trim(&dir, 128 * 1024 * 1024, &path);
-    Ok(crate::artwork::data_url("image/webp", &data))
+    Ok(data)
+}
+
+/// Download the covers of every pack in the library that are not here yet, so
+/// each pack shows its picture when it is first opened, and offline.
+pub async fn keep_covers(state: &State) -> Result<usize> {
+    use futures_util::StreamExt;
+    let dir = covers_dir(state)?;
+    let missing: Vec<String> = state.library.cover_ids()?.into_iter()
+        .filter(|id| valid(id) && !dir.join(format!("{id}.webp")).is_file())
+        .collect();
+    let kept = futures_util::stream::iter(missing)
+        .map(|id| async move { cover(state, &id).await.inspect_err(|error| tracing::debug!(%error, "Cover not kept yet")).is_ok() })
+        .buffer_unordered(4)
+        .filter(|ok| std::future::ready(*ok))
+        .count()
+        .await;
+    Ok(kept)
 }
 
 fn valid_cover_url(url: &url::Url, id: &str, supabase: &str) -> bool {
@@ -491,12 +511,15 @@ async fn cover_response(state: &State, id: &str) -> Result<(reqwest::Response, S
         .timeout(TIMEOUT).send().await?;
     if manifest.status() == reqwest::StatusCode::NOT_FOUND {
         // Installations with covers stored on the API serve them through the
-        // authenticated image route, which also works in a packaged app.
-        let token = remote::access_token(&settings, &state.http)
-            .await?.context("Sign in to load artwork")?;
+        // image route. Published artwork is public; an owner-only server still
+        // wants the session, so it is sent when there is one.
+        let token = remote::access_token(&settings, &state.http).await.ok().flatten();
         let url = remote::api_url(&settings, &format!("{route}/image"))?;
-        let response = state.http.get(url).bearer_auth(token)
-            .timeout(TIMEOUT).send().await?.error_for_status()?;
+        let mut request = state.http.get(url);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.timeout(TIMEOUT).send().await?.error_for_status()?;
         ensure!(
             response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
                 == Some("image/webp"),

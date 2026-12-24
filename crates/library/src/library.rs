@@ -628,6 +628,14 @@ impl Library {
         Ok(n as u64)
     }
 
+    /// The pictures of every pack here, each once.
+    pub fn cover_ids(&self) -> Result<Vec<String>> {
+        let db = self.connect()?;
+        let mut query = db.prepare("SELECT DISTINCT json_extract(payload,'$.coverAssetId') FROM samples WHERE json_extract(payload,'$.coverAssetId') IS NOT NULL")?;
+        let ids = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     /// Mark cloud sounds that are not in `published` as removed. Downloaded
     /// files stay usable, as with any removed sound.
     pub fn retire_cloud_samples(&self, published: &std::collections::HashSet<String>) -> Result<usize> {

@@ -312,3 +312,33 @@ fn counts_match_the_list_and_every_page_can_be_read() {
         assert_eq!(seen.len(), 1030, "sorted by {sort:?}: nothing missing, nothing twice");
     }
 }
+
+/// Manual check on a copy of a real library:
+/// `R9_REAL_LIBRARY=<folder with data/library.sqlite> cargo test --test sound_types -- --ignored --nocapture real_library`
+#[test]
+#[ignore = "needs a copy of a real library"]
+fn real_library_filters_are_complete_and_quick() {
+    let root = std::path::PathBuf::from(std::env::var("R9_REAL_LIBRARY").unwrap());
+    let lib = Library::open(LibraryConfig { data_dir: root.join("data"), music_dir: root.join("music"), min_free_bytes: 0 }).unwrap();
+    lib.classify_pending().unwrap();
+    let f = lib.smart_facets(&q(None, &[], &[])).unwrap();
+    for i in &f.instruments {
+        let started = Instant::now();
+        let facets = lib.smart_facets(&q(Some(&i.value), &[], &[])).unwrap();
+        let counted = started.elapsed();
+        let started = Instant::now();
+        let total = lib.search(&q(Some(&i.value), &[], &[])).unwrap().total;
+        let first = started.elapsed();
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let query = SearchQuery { offset: seen.len() as u32, limit: Some(500), ..q(Some(&i.value), &[], &[]) };
+            let page = lib.search(&query).unwrap();
+            if page.samples.is_empty() {
+                break;
+            }
+            seen.extend(page.samples.into_iter().map(|s| s.id));
+        }
+        println!("{:<12} menu {:>6} list {total:>6} read {:>6} | filters {counted:?} first page {first:?} chips {}", i.value, i.count, seen.len(), facets.chips.len());
+        assert_eq!((i.count, i.count as usize), (total, seen.len()), "{}", i.value);
+    }
+}

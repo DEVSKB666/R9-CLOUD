@@ -621,6 +621,26 @@ async fn catalog_cursors_cannot_skip_events_created_in_the_same_millisecond() {
     let published: i64 = sqlx::query_scalar("SELECT count(*) FROM samples s JOIN packs p ON p.id=s.pack_id WHERE s.status='published' AND p.status='published'")
         .fetch_one(&s.db).await.unwrap();
     assert_eq!(counted["total"], published);
+    // A new library reads the sounds themselves, then follows the feed from there.
+    let (status, all) = request(&s, "GET", "/v1/catalog/snapshot?total=1", None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!((all["cursor"].as_str().unwrap(), &all["total"], &all["hasMore"]), (last.as_str(), &json!(published), &json!(false)));
+    let samples = all["samples"].as_array().unwrap();
+    assert_eq!(samples.len() as i64, published);
+    let sound = samples.iter().find(|v| v["id"] == SOUND).unwrap();
+    let event = &first["events"][0]["sample"];
+    for key in ["name", "packId", "packName", "filename", "coverAssetId", "tags", "bytes", "analysisState", "createdAt"] {
+        assert_eq!(sound[key], event[key], "{key}");
+    }
+    assert!(sound.get("waveform").is_none() && sound.get("sha256").is_none(), "{sound}");
+    let (_, rest) = request(&s, "GET", &format!("/v1/catalog/snapshot?after={}", all["after"].as_str().unwrap()), None, Value::Null).await;
+    assert!(rest["samples"].as_array().unwrap().is_empty());
+    let (status, waves) = request(&s, "GET", "/v1/catalog/snapshot?fields=waveforms", None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{waves}");
+    assert_eq!(waves["hasMore"], false);
+    sqlx::query("UPDATE samples SET status='draft' WHERE id=$1").bind(SOUND).execute(&s.db).await.unwrap();
+    let (_, hidden) = request(&s, "GET", "/v1/catalog/snapshot", None, Value::Null).await;
+    assert!(!hidden["samples"].as_array().unwrap().iter().any(|v| v["id"] == SOUND), "only published sounds");
 }
 
 #[tokio::test]
@@ -4767,6 +4787,13 @@ async fn pilot_covers_recover_from_drive_and_require_the_owner() {
             .body(Body::empty()).unwrap();
         assert_eq!(crate::router(state.clone()).oneshot(image).await.unwrap().status(), expected);
     }
+    // A new install shows pack covers before anyone signs in; unpublished ones stay private.
+    let (status, _) = request(&state, "GET", &format!("/v1/admin/covers/{uploaded}/image"), None, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let open = |path: String| crate::router(state.clone()).oneshot(Request::get(path).body(Body::empty()).unwrap());
+    assert_eq!(open(format!("/v1/covers/{uploaded}/image")).await.unwrap().status(), StatusCode::OK);
+    sqlx::query("UPDATE packs SET status='draft' WHERE id=$1").bind(&pack).execute(&state.db).await.unwrap();
+    assert_eq!(open(format!("/v1/covers/{uploaded}/image")).await.unwrap().status(), StatusCode::NOT_FOUND);
     server.abort();
 }
 

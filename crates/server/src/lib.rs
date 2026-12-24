@@ -635,6 +635,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/drive/notifications", post(production::notification).layer(DefaultBodyLimit::max(0)))
         .route("/v1/admin/import-worker", get(production::status))
         .route("/v1/catalog/changes", get(sources::changes))
+        .route("/v1/catalog/snapshot", get(sources::snapshot))
         .route("/v1/events", get(sources::events))
         .route("/v1/media/{id}/{kind}", get(sources::media))
         .route("/v1/notifications", get(sources::notifications))

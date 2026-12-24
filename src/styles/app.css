@@ -1186,6 +1186,13 @@ a {
   width: 100%;
   transition: opacity 0.15s ease;
 }
+/* First sync: how much of the library has arrived. */
+.sync-bar { flex: none; position: relative; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin: 0 28px 8px; padding: 9px 14px 12px; border-radius: 12px; background: var(--field); border: 1px solid var(--border); overflow: hidden; font-size: calc(13px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.sync-bar strong { font-weight: 600; }
+.sync-bar small { color: var(--muted); font-size: calc(12px * var(--font-scale)); }
+.sync-bar-track { position: absolute; inset: auto 0 0; height: 3px; background: var(--border); }
+.sync-bar-track i { display: block; height: 100%; background: var(--signal); transform-origin: left; transition: transform 600ms var(--ease); }
+@media (max-width: 759px) { .sync-bar { margin: 0 14px 6px; } .sync-bar small { display: none; } }
 /* A new filter is being read: the old rows step back until the answer is here. */
 .sample-table[aria-busy="true"] .virtual-rows {
   opacity: 0.45;

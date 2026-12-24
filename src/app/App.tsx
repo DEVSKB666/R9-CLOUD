@@ -49,6 +49,7 @@ import { PackArt } from "../components/ui/Waveform";
 import { AnimatedIcon, type AnimatedIconName } from "../components/icons/AnimatedIcon";
 import { LibraryView } from "../pages/library/LibraryView";
 import { AccountMenu } from "./shell/AccountMenu";
+import { SyncBar } from "./shell/SyncBar";
 import { Player } from "./shell/Player";
 import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
@@ -255,12 +256,6 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
-            {w.syncProgress && (
-              <span className="muted-text" role="status">
-                {t("Loading library")} {w.syncProgress.done.toLocaleString()}
-                {w.syncProgress.total ? ` / ${Math.max(w.syncProgress.total, w.syncProgress.done).toLocaleString()}` : ""}
-              </span>
-            )}
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -359,6 +354,7 @@ export default function App() {
             <AccountMenu w={w} navigate={navigate} signIn={() => setSignIn(true)} />
           </div>
         </div>
+        <SyncBar progress={w.syncProgress} />
         <main
           className={`content ${soundsPage ? "content-library" : ""}`}
           id="main-content"
