@@ -583,9 +583,11 @@ async fn published_cover(s: &AppState, id: &str) -> ApiResult<sqlx::any::AnyRow>
         .bind(id).fetch_optional(&s.db).await?.ok_or_else(ApiError::not_found)
 }
 
+/// Artwork of published packs, open like the rest of the published catalog: a new
+/// install shows its pack covers before anyone signs in.
 pub async fn pilot_image(
     State(s): State<AppState>,
-    _: crate::auth::User,
+    _: crate::full_stream::Guest,
     Path(id): Path<String>,
 ) -> ApiResult<Response<Body>> {
     if !local_store(&s) || !r9_cloud_library::cloud::valid_sha(&id) {

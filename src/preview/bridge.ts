@@ -183,6 +183,8 @@ export async function previewCall(
               (!q.categoryId ||
                 s.categoryIds?.includes(String(q.categoryId))) &&
               (!q.instrument || q.instrument === s.instrument) &&
+              ((q.types as string[] | undefined) ?? []).every((x) => extractSoundWords(s.name).types.includes(x)) &&
+              !((q.excludeTypes as string[] | undefined) ?? []).some((x) => extractSoundWords(s.name).types.includes(x)) &&
               (!q.genre || q.genre === s.genre) &&
               (!q.kind || q.kind === s.kind) &&
               (!q.downloaded || s.ready) &&
@@ -204,7 +206,7 @@ export async function previewCall(
     );
     return {
       total: sorted.length,
-      samples: sorted.slice(Number(q.offset ?? 0), Number(q.offset ?? 0) + 100),
+      samples: sorted.slice(Number(q.offset ?? 0), Number(q.offset ?? 0) + Math.min(500, Number(q.limit ?? 100))),
     };
   }
   if (command === "library_stats")
@@ -235,7 +237,7 @@ export async function previewCall(
     const instruments = count(byParent.map((r) => r.s.instrument)).map((i) => ({
       ...i, types: count(byParent.filter((r) => r.s.instrument === i.value).flatMap((r) => r.types)),
     }));
-    const chipRows = rows.filter((r) => pass(r, "types"));
+    const chipRows = rows.filter((r) => pass(r, "types") && !(q.excludeTypes ?? []).some((t) => r.types.includes(t)));
     const active = [...(q.types ?? []).map((v) => [v, "include"]), ...(q.excludeTypes ?? []).map((v) => [v, "exclude"])] as [string, string][];
     const chips = [
       ...active.map(([value, state]) => ({ value, count: chipRows.filter((r) => r.types.includes(value)).length, state })),

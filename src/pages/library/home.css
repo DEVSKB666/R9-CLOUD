@@ -1,0 +1,54 @@
+/* The library's opening: a title and a shelf of real pack covers. */
+.home-shelf { display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr); align-items: center; gap: 28px; margin: 2px 0 14px; --cover: 116px; }
+.home-intro { display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.home-intro .page-title { font-size: calc(24px * var(--font-scale)); line-height: 1.25; }
+.home-intro p { margin: 0; color: var(--text); font-size: calc(17px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.home-intro p span:last-child { color: var(--muted); font-size: calc(13px * var(--font-scale)); }
+.home-intro .text-button { font-size: calc(13px * var(--font-scale)); }
+.home-rail { position: relative; min-width: 0; --fade-l: 0px; --fade-r: 0px; }
+.home-rail[data-left="true"] { --fade-l: 48px; }
+.home-rail[data-right="true"] { --fade-r: 48px; }
+.home-covers {
+  display: flex; gap: 14px; overflow-x: auto; padding: 8px 2px 4px; scroll-snap-type: x proximity; scrollbar-width: none;
+  mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.home-covers::-webkit-scrollbar { display: none; }
+.home-cover { flex: 0 0 var(--cover); display: grid; min-width: 0; text-align: left; scroll-snap-align: start; border-radius: 12px; animation: home-cover-in 420ms var(--ease) calc(var(--i) * 35ms) backwards; }
+.home-cover .pack-art { width: 100%; height: auto; aspect-ratio: 1; border-radius: 12px; transition: transform 260ms var(--ease), box-shadow 260ms var(--ease); }
+.home-cover:hover .pack-art { transform: translateY(-5px); box-shadow: 0 12px 24px #0006; }
+.home-cover:active .pack-art { transform: translateY(-1px); }
+.home-cover strong { margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--font-scale)); font-weight: 550; }
+.home-cover small { color: var(--dim); font-size: calc(12px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.home-cover:hover strong { color: var(--signal); }
+.home-rail .home-slide { position: absolute; top: calc(8px + var(--cover) / 2 - 17px); min-width: 34px; min-height: 34px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--panel-solid); border: 1px solid var(--glass-border); }
+.home-slide.is-left { left: 2px; }
+.home-slide.is-right { right: 2px; }
+@keyframes home-cover-in { from { opacity: 0; transform: translateX(26px); } }
+
+/* Short or narrow windows keep the shelf, smaller. */
+@media (max-height: 760px), (max-width: 1023px) {
+  .home-shelf { --cover: 78px; margin-bottom: 10px; }
+  .home-cover small { display: none; }
+  .home-cover strong { margin-top: 5px; font-size: calc(12px * var(--font-scale)); }
+}
+/* The drawn covers of packs without artwork: only the mark fits at this size. */
+.home-cover .art-label, .home-cover .art-number { display: none; }
+@media (max-height: 760px), (max-width: 1023px) { .home-cover .pack-art:not(.cover-art) strong { display: none; } }
+/* The smallest window: one slim row, so sounds stay in view. */
+@media (max-height: 620px) {
+  .home-shelf { --cover: 46px; margin: 0 0 6px; }
+  .home-intro { gap: 0; }
+  .home-intro .page-title { font-size: calc(18px * var(--font-scale)); }
+  .home-intro p { font-size: calc(14px * var(--font-scale)); }
+  .home-intro .text-button, .home-cover > strong { display: none; }
+  .home-covers { padding: 4px 2px; }
+  .home-cover, .home-cover .pack-art { border-radius: 9px; }
+}
+@media (max-width: 759px) {
+  .home-shelf { grid-template-columns: minmax(0, 1fr); gap: 4px; --cover: 64px; }
+  .home-intro { grid-template-columns: 1fr auto; align-items: baseline; width: 100%; }
+  .home-intro .page-title { font-size: calc(20px * var(--font-scale)); }
+  .home-intro .text-button { display: none; }
+}
+:root[data-effects="off"] .home-cover { animation: none; }
+@media (prefers-reduced-motion: reduce) { .home-cover { animation: none; } .home-cover .pack-art { transition: none; } }

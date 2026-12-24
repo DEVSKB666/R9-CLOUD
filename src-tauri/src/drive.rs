@@ -513,6 +513,11 @@ const VERSION_KEY: &str = "catalog_data_version";
 /// The counts (server/here) a full sync ended with. The same difference again is
 /// not repaired twice: reading everything did not close it.
 const COUNTS_KEY: &str = "catalog_full_counts";
+/// Where reading every sound stopped: `{cursor, after, done}`. Present only
+/// while a first or full sync is unfinished, so it goes on after a restart.
+const SNAPSHOT_KEY: &str = "catalog_snapshot";
+/// The last sound whose waveform was filled in. Present while some are missing.
+const WAVEFORMS_KEY: &str = "catalog_waveforms_after";
 
 /// What a run over the change feed did.
 #[derive(Default)]
@@ -550,10 +555,16 @@ pub async fn sync_catalog(state: &State, app: Option<&tauri::AppHandle>, full: b
     if full || outdated {
         return full_sync(state, app).await;
     }
-    let pulled = pull(state, app, cursor.unwrap_or_default(), CURSOR_KEY, initial, None).await;
     if initial {
+        let read = snapshot(state, app, &mut Default::default()).await;
         sync_progress(app, 0, None, false);
+        if let Some((pulled, _)) = read? {
+            snapshot_done(library, &pulled.cursor)?;
+            return finish_sync(state, pulled, Some("Library connected")).await;
+        }
     }
+    let pulled = pull(state, app, cursor.unwrap_or_default(), CURSOR_KEY, initial, None).await;
+    sync_progress(app, 0, None, false);
     let pulled = pulled?;
     // Compare only when nothing was arriving, so a pack being published right
     // now does not look like a gap.
@@ -570,8 +581,22 @@ pub async fn sync_catalog(state: &State, app: Option<&tauri::AppHandle>, full: b
 /// Read every sound again. Favorites and downloaded files stay as they are.
 async fn full_sync(state: &State, app: Option<&tauri::AppHandle>) -> Result<Value> {
     let library = &state.library;
-    let resumed = library.get_value(FULL_CURSOR_KEY)?.filter(|cursor| !cursor.is_empty());
     let mut seen = std::collections::HashSet::new();
+    let read = snapshot(state, app, &mut seen).await;
+    sync_progress(app, 0, None, false);
+    if let Some((mut pulled, complete)) = read? {
+        if complete && !seen.is_empty() {
+            pulled.changed += library.retire_cloud_samples(&seen)?;
+        }
+        let here = library.cloud_sample_count()?;
+        library.set_value(VERSION_KEY, CATALOG_DATA_VERSION)?;
+        if let Some(total) = pulled.total {
+            library.set_value(COUNTS_KEY, &format!("{total}/{here}"))?;
+        }
+        snapshot_done(library, &pulled.cursor)?;
+        return finish_sync(state, pulled, Some("Library completed")).await;
+    }
+    let resumed = library.get_value(FULL_CURSOR_KEY)?.filter(|cursor| !cursor.is_empty());
     let complete = resumed.is_none();
     let pulled = pull(state, app, resumed.unwrap_or_default(), FULL_CURSOR_KEY, true, Some(&mut seen)).await;
     sync_progress(app, 0, None, false);
@@ -590,6 +615,311 @@ async fn full_sync(state: &State, app: Option<&tauri::AppHandle>) -> Result<Valu
     finish_sync(state, pulled, Some("Library completed")).await
 }
 
+/// Write one published sound, keeping what belongs to this computer (favorite,
+/// downloaded file). `complete` is false for a snapshot entry, which has no
+/// waveform: the one already here stays. Returns whether the sound is new.
+fn save_sound(
+    library: &r9_cloud_library::Library,
+    tx: &rusqlite::Transaction<'_>,
+    product: &Value,
+    id: &str,
+    complete: bool,
+    arrived: &mut std::collections::BTreeMap<String, Arrival>,
+) -> Result<bool> {
+    // Most sounds of a first sync are new: skip the full lookup for those.
+    let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM samples WHERE id=?1)", [id], |r| r.get(0))?;
+    let existing = if known { library.record(id).ok() } else { None };
+    let fresh = existing.is_none();
+    let returned = existing.as_ref().is_some_and(|r| r.sample.cloud_state == "removed");
+    let mut sample = existing
+        .as_ref()
+        .map(|v| v.sample.clone())
+        .unwrap_or_else(|| Sample {
+            id: id.into(),
+            name: String::new(),
+            filename: String::new(),
+            pack: String::new(),
+            pack_id: String::new(),
+            pack_series_id: String::new(),
+            pack_series_name: String::new(),
+            pack_genre: String::new(),
+            pack_product: String::new(),
+            folder_path: String::new(),
+            cover_asset_id: None,
+            category_ids: vec![],
+            instrument: "Other".into(),
+            genre: "Uncategorized".into(),
+            kind: "Loop".into(),
+            bpm: None,
+            key: None,
+            duration: 0.,
+            sample_rate: 0,
+            channels: 0,
+            bytes: 0,
+            tags: vec![],
+            waveform: vec![],
+            waveform_envelope: None,
+            waveform_v3: None,
+            waveform_duration: None,
+            features: vec![],
+            favorite: false,
+            source: "cloud".into(),
+            local_available: false,
+            ready: false,
+            color: r9_cloud_library::library::color_for(id),
+            cloud_state: "online".into(),
+            analysis_state: "pending".into(),
+            // The whole catalog arrives in no particular order: its own
+                // dates put the newest packs first. News is dated as it comes.
+                created_at: product["createdAt"].as_i64().filter(|_| !complete)
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+        });
+    sample.name = product["name"].as_str().unwrap_or("Sound").into();
+    sample.filename = product["filename"].as_str().unwrap_or("sample.wav").into();
+    sample.pack = product["packName"]
+        .as_str()
+        .unwrap_or("Cloud library")
+        .into();
+    sample.pack_id = product["packId"].as_str().unwrap_or("").into();
+    sample.pack_series_id = product["packSeriesId"]
+        .as_str()
+        .unwrap_or(&sample.pack_id)
+        .into();
+    sample.pack_series_name = product["packSeriesName"]
+        .as_str()
+        .unwrap_or(&sample.pack)
+        .into();
+    sample.pack_product = product["packProduct"].as_str().unwrap_or("").into();
+    sample.folder_path = product["folderPath"].as_str().unwrap_or("").into();
+    sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
+    sample.cover_asset_id = product["coverAssetId"].as_str().map(str::to_owned);
+    sample.category_ids = product["categoryIds"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    sample.instrument = product["instrument"].as_str().unwrap_or("Other").into();
+    sample.genre = product["genre"].as_str().unwrap_or("Uncategorized").into();
+    sample.pack_genre = product["packGenre"].as_str().unwrap_or_default().into();
+    sample.kind = product["kind"].as_str().unwrap_or("Loop").into();
+    if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
+        sample.duration = product["duration"].as_f64().unwrap_or(0.);
+        sample.bpm = product["bpm"].as_f64();
+        sample.key = product["key"].as_str().map(str::to_owned);
+        if complete {
+            sample.waveform =
+                serde_json::from_value(product["waveform"].clone()).unwrap_or_default();
+            sample.waveform_duration = product["waveformDuration"].as_f64();
+        }
+    }
+    if complete {
+        sample.waveform_envelope = product["waveformEnvelope"].as_str().map(str::to_owned);
+        sample.waveform_v3 = serde_json::from_value(product["waveformV3"].clone()).unwrap_or_default();
+    }
+    if complete && sample.waveform_envelope.is_some() {
+        sample.waveform_duration = product["waveformDuration"].as_f64();
+    }
+    if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
+        sample.analysis_state = product["analysisState"]
+            .as_str()
+            .unwrap_or(if sample.waveform.is_empty() {
+                "pending"
+            } else {
+                "ready"
+            })
+            .into();
+    }
+    sample.bytes = product["bytes"].as_u64().unwrap_or(sample.bytes);
+    if sample.cloud_state == "removed" {
+        sample.cloud_state = "online".into();
+    }
+    sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
+    tx.execute("INSERT INTO samples VALUES(?1,?2,?3,'','cloud',NULL,?4,0) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",rusqlite::params![id,format!("remote:{id}"),serde_json::to_string(&sample)?,sample.bytes as i64])?;
+    if fresh || returned {
+        let entry = arrived.entry(sample.pack.clone()).or_default();
+        entry.count += 1;
+        entry.pack_id = sample.pack_id.clone();
+        if entry.cover_asset_id.is_none() {
+            entry.cover_asset_id = sample.cover_asset_id.clone();
+        }
+    }
+    Ok(fresh)
+}
+
+/// One page of catalog metadata. The catalog is public: paging must not wait for
+/// Keychain/session access. A page that fails in passing is asked for again, so
+/// a hiccup does not end a first sync halfway. `None`: the server has no such route.
+async fn catalog_page(state: &State, path: &str) -> Result<Option<Value>> {
+    let mut wait = [1u64, 3].into_iter();
+    loop {
+        let settings = state.library.settings()?;
+        let url = remote::api_url(&settings, path)?;
+        let sent = state.http.get(url).header(reqwest::header::ACCEPT_ENCODING, "gzip").send().await;
+        let passing = match &sent {
+            Ok(response) => response.status().is_server_error() || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS,
+            Err(_) => true,
+        };
+        let result = match sent {
+            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => return Ok(None),
+            Ok(response) => remote::response(response).await,
+            Err(error) => Err(anyhow::Error::from(error).context("Cannot refresh catalog metadata")),
+        };
+        match (result, passing.then(|| wait.next()).flatten()) {
+            (Err(error), Some(seconds)) => {
+                tracing::debug!(%error, "Catalog page failed; trying again");
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+            (result, _) => return result.map(Some),
+        }
+    }
+}
+
+/// Read every published sound, page by page, from where the last run stopped.
+/// `seen` is only complete when the run started from the beginning; the second
+/// value tells. `None`: the server is older and only has the change feed.
+async fn snapshot(
+    state: &State,
+    app: Option<&tauri::AppHandle>,
+    seen: &mut std::collections::HashSet<String>,
+) -> Result<Option<(Pulled, bool)>> {
+    let stored: Value = state.library.get_value(SNAPSHOT_KEY)?
+        .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let mut cursor = stored["cursor"].as_str().map(str::to_owned);
+    let mut after = stored["after"].as_str().unwrap_or_default().to_owned();
+    let mut done = stored["done"].as_u64().unwrap_or(0) as usize;
+    let from_start = after.is_empty();
+    let mut pulled = Pulled::default();
+    for page in 0usize.. {
+        let path = format!("/v1/catalog/snapshot?after={}{}",
+            url::form_urlencoded::byte_serialize(after.as_bytes()).collect::<String>(),
+            if page == 0 { "&total=1" } else { "" });
+        let Some(result) = catalog_page(state, &path).await? else {
+            return Ok(None);
+        };
+        let samples = result["samples"].as_array().context("Catalog list is missing")?;
+        let next = result["after"].as_str().context("Catalog position missing")?.to_owned();
+        let more = result["hasMore"] == true;
+        ensure!(!more || next > after, "Catalog list does not move forward");
+        // The feed is followed from before the first page.
+        let start = match &cursor {
+            Some(cursor) => cursor.clone(),
+            None => result["cursor"].as_str().context("Catalog cursor missing")?.to_owned(),
+        };
+        done += samples.len();
+        let mut db = state.library.connect()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for product in samples {
+            let Some(id) = product["id"].as_str().filter(|id| valid_id(id)) else {
+                tracing::warn!("Skipped a catalog entry without a valid ID");
+                continue;
+            };
+            seen.insert(id.to_owned());
+            pulled.added += usize::from(save_sound(&state.library, &tx, product, id, false, &mut pulled.arrived)?);
+            pulled.changed += 1;
+        }
+        tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [SNAPSHOT_KEY, &json!({"cursor":start,"after":next,"done":done}).to_string()])?;
+        tx.commit()?;
+        pulled.total = result["total"].as_u64().or(pulled.total);
+        cursor = Some(start);
+        after = next;
+        sync_progress(app, done, pulled.total, true);
+        // Sounds show up while the rest is still coming.
+        if let Some(app) = app.filter(|_| page % 6 == 0) {
+            let _ = app.emit("library-changed", ());
+        }
+        if !more {
+            break;
+        }
+    }
+    pulled.cursor = cursor.unwrap_or_default();
+    Ok(Some((pulled, from_start)))
+}
+
+/// Remember that the whole snapshot is in; only waveforms are left to fetch.
+fn snapshot_done(library: &r9_cloud_library::Library, cursor: &str) -> Result<()> {
+    library.set_value(CURSOR_KEY, cursor)?;
+    library.set_value(WAVEFORMS_KEY, "")?;
+    library.delete_value(SNAPSHOT_KEY)
+}
+
+/// The second half of a first sync, in the background: the waveform of every
+/// sound that has none yet, then the pack covers. Goes on where it stopped.
+pub async fn complete_library(app: Option<tauri::AppHandle>, state: State) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if app.is_some() && RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    // Covers first: they are what an opened pack lacks at a glance.
+    match crate::presets::keep_covers(&state).await {
+        Ok(kept) if kept > 0 => {
+            if let Some(app) = &app {
+                let _ = app.emit("library-changed", ());
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Pack covers were not kept"),
+    }
+    if let Err(error) = fill_waveforms(app.as_ref(), &state).await {
+        tracing::debug!(%error, "Waveforms go on after the next connection");
+    }
+    if app.is_some() {
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Save a page of waveforms with where it ends (`None`: that was the last one).
+fn save_waveforms(library: &r9_cloud_library::Library, page: &Value, next: Option<&str>) -> Result<()> {
+    let mut db = library.connect()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    {
+        // A sound the change feed brought meanwhile already has its waveform.
+        let mut save = tx.prepare("UPDATE samples SET payload=json_set(payload,'$.waveformV3',json(?2),'$.waveformDuration',?3,
+            '$.duration',CASE WHEN vault_path IS NULL THEN ?4 ELSE json_extract(payload,'$.duration') END)
+            WHERE id=?1 AND json_extract(payload,'$.waveformV3') IS NULL")?;
+        for item in page["waveforms"].as_array().context("Waveform list is missing")? {
+            // Checked as the type it is read back as: a bad one is left out.
+            let (Some(id), Ok(Some(waveform)), Some(coverage), Some(duration)) = (item["id"].as_str(),
+                serde_json::from_value::<Option<r9_cloud_library::WaveformSummary>>(item["waveformV3"].clone()),
+                item["waveformDuration"].as_f64(), item["duration"].as_f64()) else { continue };
+            save.execute(rusqlite::params![id, serde_json::to_string(&waveform)?, coverage, duration])?;
+        }
+    }
+    if let Some(next) = next {
+        tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [WAVEFORMS_KEY, next])?;
+    } else {
+        tx.execute("DELETE FROM settings WHERE key=?1", [WAVEFORMS_KEY])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+async fn fill_waveforms(app: Option<&tauri::AppHandle>, state: &State) -> Result<()> {
+    let library = &state.library;
+    let Some(mut after) = library.get_value(WAVEFORMS_KEY)? else { return Ok(()) };
+    for page in 0usize.. {
+        let path = format!("/v1/catalog/snapshot?fields=waveforms&after={}",
+            url::form_urlencoded::byte_serialize(after.as_bytes()).collect::<String>());
+        let Some(result) = catalog_page(state, &path).await? else { return Ok(()) };
+        let next = result["after"].as_str().context("Waveform position missing")?.to_owned();
+        let more = result["hasMore"] == true;
+        ensure!(!more || next > after, "Waveform list does not move forward");
+        save_waveforms(library, &result, more.then_some(next.as_str()))?;
+        after = next;
+        if let Some(app) = app.filter(|_| page % 8 == 0 || !more) {
+            refresh_facets(library).await;
+            let _ = app.emit("library-changed", ());
+        }
+        if !more {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Follow the change feed from `cursor` to its end, saving each page together
 /// with its cursor under `cursor_key`.
 async fn pull(
@@ -606,6 +936,8 @@ async fn pull(
     let mut total = None;
     let mut done = 0usize;
     let mut pages = 0usize;
+    let here = state.library.cloud_sample_count()?;
+    let mut everything = everything;
     loop {
         let query = {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -615,13 +947,8 @@ async fn pull(
             }
             query.finish()
         };
-        // This endpoint and its SSE companion expose published metadata publicly.
-        // Catalog paging must not wait for Keychain/session access on every page.
-        let settings=state.library.settings()?;
-        let url=remote::api_url(&settings,&format!("/v1/catalog/changes?{query}"))?;
-        let response = state.http.get(url).header(reqwest::header::ACCEPT_ENCODING, "gzip")
-            .send().await.context("Cannot refresh catalog metadata")?;
-        let result = remote::response(response).await?;
+        let result = catalog_page(state, &format!("/v1/catalog/changes?{query}")).await?
+            .context("The server has no catalog")?;
         let events = result["events"]
             .as_array()
             .context("Catalog change list is missing")?;
@@ -647,120 +974,7 @@ async fn pull(
             if let Some(seen) = seen.as_mut() {
                 seen.insert(id.to_owned());
             }
-            let existing = state.library.record(id).ok();
-            let fresh = existing.is_none();
-            let returned = existing.as_ref().is_some_and(|r| r.sample.cloud_state == "removed");
-            let mut sample = existing
-                .as_ref()
-                .map(|v| v.sample.clone())
-                .unwrap_or_else(|| Sample {
-                    id: id.into(),
-                    name: String::new(),
-                    filename: String::new(),
-                    pack: String::new(),
-                    pack_id: String::new(),
-                    pack_series_id: String::new(),
-                    pack_series_name: String::new(),
-                    pack_genre: String::new(),
-                    pack_product: String::new(),
-                    folder_path: String::new(),
-                    cover_asset_id: None,
-                    category_ids: vec![],
-                    instrument: "Other".into(),
-                    genre: "Uncategorized".into(),
-                    kind: "Loop".into(),
-                    bpm: None,
-                    key: None,
-                    duration: 0.,
-                    sample_rate: 0,
-                    channels: 0,
-                    bytes: 0,
-                    tags: vec![],
-                    waveform: vec![],
-                    waveform_envelope: None,
-                    waveform_v3: None,
-                    waveform_duration: None,
-                    features: vec![],
-                    favorite: false,
-                    source: "cloud".into(),
-                    local_available: false,
-                    ready: false,
-                    color: r9_cloud_library::library::color_for(id),
-                    cloud_state: "online".into(),
-                    analysis_state: "pending".into(),
-                    created_at: chrono::Utc::now().timestamp_millis(),
-                });
-            sample.name = product["name"].as_str().unwrap_or("Sound").into();
-            sample.filename = product["filename"].as_str().unwrap_or("sample.wav").into();
-            sample.pack = product["packName"]
-                .as_str()
-                .unwrap_or("Cloud library")
-                .into();
-            sample.pack_id = product["packId"].as_str().unwrap_or("").into();
-            sample.pack_series_id = product["packSeriesId"]
-                .as_str()
-                .unwrap_or(&sample.pack_id)
-                .into();
-            sample.pack_series_name = product["packSeriesName"]
-                .as_str()
-                .unwrap_or(&sample.pack)
-                .into();
-            sample.pack_product = product["packProduct"].as_str().unwrap_or("").into();
-            sample.folder_path = product["folderPath"].as_str().unwrap_or("").into();
-            sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
-            sample.cover_asset_id = product["coverAssetId"].as_str().map(str::to_owned);
-            sample.category_ids = product["categoryIds"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            sample.instrument = product["instrument"].as_str().unwrap_or("Other").into();
-            sample.genre = product["genre"].as_str().unwrap_or("Uncategorized").into();
-            sample.pack_genre = product["packGenre"].as_str().unwrap_or_default().into();
-            sample.kind = product["kind"].as_str().unwrap_or("Loop").into();
-            if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
-                sample.duration = product["duration"].as_f64().unwrap_or(0.);
-                sample.bpm = product["bpm"].as_f64();
-                sample.key = product["key"].as_str().map(str::to_owned);
-                sample.waveform =
-                    serde_json::from_value(product["waveform"].clone()).unwrap_or_default();
-                sample.waveform_duration = product["waveformDuration"].as_f64();
-            }
-            sample.waveform_envelope = product["waveformEnvelope"].as_str().map(str::to_owned);
-            sample.waveform_v3 = serde_json::from_value(product["waveformV3"].clone()).unwrap_or_default();
-            if sample.waveform_envelope.is_some() {
-                sample.waveform_duration = product["waveformDuration"].as_f64();
-            }
-            if existing.as_ref().is_none_or(|r| r.vault_path.is_none()) {
-                sample.analysis_state = product["analysisState"]
-                    .as_str()
-                    .unwrap_or(if sample.waveform.is_empty() {
-                        "pending"
-                    } else {
-                        "ready"
-                    })
-                    .into();
-            }
-            sample.bytes = product["bytes"].as_u64().unwrap_or(sample.bytes);
-            if sample.cloud_state == "removed" {
-                sample.cloud_state = "online".into();
-            }
-            sample.tags = serde_json::from_value(product["tags"].clone()).unwrap_or_default();
-            tx.execute("INSERT INTO samples VALUES(?1,?2,?3,'','cloud',NULL,?4,0) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",rusqlite::params![id,format!("remote:{id}"),serde_json::to_string(&sample)?,sample.bytes as i64])?;
-            if fresh {
-                added += 1;
-            }
-            if fresh || returned {
-                let entry = arrived.entry(sample.pack.clone()).or_default();
-                entry.count += 1;
-                entry.pack_id = sample.pack_id.clone();
-                if entry.cover_asset_id.is_none() {
-                    entry.cover_asset_id = sample.cover_asset_id.clone();
-                }
-            }
+            added += usize::from(save_sound(&state.library, &tx, product, id, true, &mut arrived)?);
             changed += 1;
         }
         cursor = result["cursor"]
@@ -770,6 +984,11 @@ async fn pull(
         tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[cursor_key, &cursor])?;
         tx.commit()?;
         total = result["total"].as_u64().or(total);
+        // A first sync an older version left halfway goes on here: show that.
+        if pages == 0 && !everything && total.is_some_and(|total| here + 500 < total) {
+            everything = true;
+            done = here as usize;
+        }
         done += events.len();
         if everything {
             sync_progress(app, done, total, true);
@@ -915,6 +1134,8 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
             }
             let initial = sync_catalog(&state, Some(&app), false).await?;
             after_sync(&app, &state.library, &initial).await;
+            // The rest comes in the background; new sounds need not wait for it.
+            tauri::async_runtime::spawn(complete_library(Some(app.clone()), state.clone()));
             let settings = state.library.settings()?;
             let url = remote::api_url(&settings, "/v1/events")?;
             let client = reqwest::Client::builder()
@@ -937,6 +1158,9 @@ pub async fn watch_catalog(app: tauri::AppHandle, state: State) {
                 if decoder.push(&chunk)? > 0 {
                     let result = sync_catalog(&state, Some(&app), false).await?;
                     after_sync(&app, &state.library, &result).await;
+                    if result["changed"].as_u64().unwrap_or(0) > 0 {
+                        tauri::async_runtime::spawn(complete_library(Some(app.clone()), state.clone()));
+                    }
                 }
             }
             Ok(())
@@ -1353,6 +1577,10 @@ pub(crate) mod transfer_tests {
         let t=tempfile::tempdir().unwrap();let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let state=state(&t,listener.local_addr().unwrap().port());
         let server=tokio::spawn(async move {
+            // An older server without the snapshot: the change feed is read instead.
+            let (mut socket,_)=listener.accept().await.unwrap();let mut bytes=vec![0;8192];let n=socket.read(&mut bytes).await.unwrap();
+            let request=String::from_utf8_lossy(&bytes[..n]);assert!(request.starts_with("GET /v1/catalog/snapshot?after="));assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();drop(socket);
             let (mut socket,_)=listener.accept().await.unwrap();let mut bytes=vec![0;8192];let n=socket.read(&mut bytes).await.unwrap();
             let request=String::from_utf8_lossy(&bytes[..n]);assert!(request.starts_with("GET /v1/catalog/changes?cursor="));assert!(!request.to_ascii_lowercase().contains("authorization:"));
             assert!(request.to_ascii_lowercase().contains("accept-encoding: gzip"));
@@ -1367,15 +1595,129 @@ pub(crate) mod transfer_tests {
         server.await.unwrap();
     }
 
-    /// One catalog page served for each sync, in order.
+    /// Answers by path until dropped; every request line is kept.
+    async fn site(answer: impl Fn(&str) -> (u16, Vec<u8>, &'static str) + Send + 'static) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut bytes = vec![0; 8192];
+                let n = socket.read(&mut bytes).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&bytes[..n]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                log.lock().unwrap().push(path.clone());
+                let (status, body, headers) = answer(&path);
+                let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n", body.len()).as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        (port, asked)
+    }
+
+    #[tokio::test]
+    async fn a_first_sync_that_was_cut_off_goes_on_where_it_stopped() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        fn id(c: char) -> String {
+            c.to_string().repeat(64)
+        }
+        let sound = |c: char, at: i64| json!({"id":id(c),"name":format!("Kick {c}"),"filename":"k.wav","packName":"P","packId":"p","duration":1.0,"analysisState":"ready","createdAt":at});
+        let wave = |c: char| json!({"id":id(c),"waveformDuration":2.0,"duration":2.0,"waveformV3":{"peaks":"AAAA","frames":88200,"rate":44100,"lanes":1,"version":"v"}});
+        let broken = std::sync::Arc::new(AtomicBool::new(true));
+        let down = broken.clone();
+        let (first, second) = (id('a'), id('b'));
+        let (port, asked) = site(move |path| {
+            let page = |v: Value| (200, v.to_string().into_bytes(), "Content-Type: application/json\r\n");
+            if path.contains("fields=waveforms") {
+                return if path.ends_with("after=") { page(json!({"after":first,"hasMore":true,"waveforms":[wave('a')]})) }
+                    else { page(json!({"after":second,"hasMore":false,"waveforms":[wave('b')]})) };
+            }
+            if path.starts_with("/v1/catalog/snapshot?after=&") {
+                return page(json!({"cursor":"10","total":2,"after":first,"hasMore":true,"samples":[sound('a',1_000)]}));
+            }
+            if path.starts_with("/v1/catalog/snapshot") {
+                return if down.load(Ordering::SeqCst) { (400, b"{}".to_vec(), "") }
+                    else { page(json!({"cursor":"99","total":2,"after":second,"hasMore":false,"samples":[sound('b',2_000)]})) };
+            }
+            (404, vec![], "")
+        }).await;
+        let t = tempfile::tempdir().unwrap();
+        let state = state(&t, port);
+        assert!(remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state, None, false)).await.is_err());
+        // What arrived is there, and the library does not count as complete.
+        assert_eq!(state.library.cloud_sample_count().unwrap(), 1);
+        assert_eq!(state.library.get_value(CURSOR_KEY).unwrap(), None);
+        state.library.favorite(&id('a')).unwrap();
+        broken.store(false, Ordering::SeqCst);
+        let result = remote::FORBID_AUTH_LOOKUP.scope(true, sync_catalog(&state, None, false)).await.unwrap();
+        assert_eq!((result["added"].as_u64(), result["packs"].clone()), (Some(1), json!([])));
+        assert_eq!(asked.lock().unwrap().iter().filter(|p| p.contains("after=&")).count(), 1, "the first page is not read twice");
+        // Changes are followed from before the first page, not from the last one.
+        assert_eq!(state.library.get_value(CURSOR_KEY).unwrap().as_deref(), Some("10"));
+        assert_eq!(state.library.get_value(SNAPSHOT_KEY).unwrap(), None);
+        // The newest sound of the catalog is first, whatever order it came in.
+        let recent = state.library.search(&Default::default()).unwrap().samples;
+        assert_eq!(recent.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Kick b", "Kick a"]);
+        assert!(recent[1].waveform_v3.is_none());
+
+        complete_library(None, state.clone()).await;
+        for c in ['a', 'b'] {
+            let sample = state.library.record(&id(c)).unwrap().sample;
+            assert_eq!(sample.waveform_v3.unwrap().frames, 88200);
+            assert_eq!(sample.duration, 2.0);
+            assert_eq!(sample.favorite, c == 'a');
+        }
+        assert_eq!(state.library.get_value(WAVEFORMS_KEY).unwrap(), None);
+        // Nothing is left to do, so nothing is asked again.
+        let before = asked.lock().unwrap().len();
+        complete_library(None, state.clone()).await;
+        assert_eq!(asked.lock().unwrap().len(), before);
+        // Reading everything again keeps the waveforms that are here.
+        sync_catalog(&state, None, true).await.unwrap();
+        assert!(state.library.record(&id('a')).unwrap().sample.waveform_v3.is_some());
+    }
+
+    #[tokio::test]
+    async fn pack_covers_are_kept_without_signing_in() {
+        let (id, cover) = ("a".repeat(64), "c".repeat(64));
+        let picture = b"webp".to_vec();
+        let tag: &'static str = Box::leak(format!("Content-Type: image/webp\r\nETag: \"{}\"\r\n", hex::encode(Sha256::digest(&picture))).into_boxed_str());
+        let list = json!({"cursor":"1","after":id,"hasMore":false,"samples":[{"id":id,"name":"S","packName":"P","packId":"p","coverAssetId":cover}]}).to_string();
+        let image = format!("/v1/covers/{cover}/image");
+        let (port, asked) = site(move |path| {
+            if path == image { return (200, picture.clone(), tag); }
+            if path.contains("fields=waveforms") { return (200, br#"{"after":"","hasMore":false,"waveforms":[]}"#.to_vec(), ""); }
+            if path.starts_with("/v1/catalog/snapshot") { return (200, list.clone().into_bytes(), ""); }
+            (404, vec![], "")
+        }).await;
+        let t = tempfile::tempdir().unwrap();
+        let state = state(&t, port);
+        remote::FORBID_AUTH_LOOKUP.scope(true, async {
+            sync_catalog(&state, None, false).await.unwrap();
+            complete_library(None, state.clone()).await;
+        }).await;
+        assert_eq!(std::fs::read(state.library.artwork_dir().join("covers").join(format!("{cover}.webp"))).unwrap(), b"webp");
+        assert_eq!(crate::presets::keep_covers(&state).await.unwrap(), 0, "kept once");
+        assert_eq!(asked.lock().unwrap().iter().filter(|p| p.ends_with("/image")).count(), 1);
+    }
+
+    /// One change-feed page served for each sync, in order. Like a server from
+    /// before the snapshot, which is answered with "not found".
     async fn catalog_pages(pages: Vec<String>) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             for body in pages {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = vec![0; 8192];
-                let _ = socket.read(&mut bytes).await.unwrap();
+                let mut socket = loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut bytes = vec![0; 8192];
+                    let n = socket.read(&mut bytes).await.unwrap();
+                    if !bytes[..n].starts_with(b"GET /v1/catalog/snapshot") {
+                        break socket;
+                    }
+                    socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                };
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
                 socket.write_all(body.as_bytes()).await.unwrap();
             }

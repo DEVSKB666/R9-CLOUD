@@ -3,34 +3,20 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "rea
 import { AnimatePresence, motion } from "motion/react";
 import { Toaster } from "../components/ui/Toaster";
 import {
-  AudioLines,
   Bell,
   ChevronLeft,
-  Cloud,
   CloudOff,
-  Download,
   CircleAlert,
-  Heart,
-  ExternalLink,
-  FolderOpen,
   Info,
-  KeyboardMusic,
-  Layers,
   LoaderCircle,
   Maximize2,
   Megaphone,
   Menu,
   PictureInPicture2,
-  Music2,
   Package,
   PanelLeft,
-  RefreshCw,
   Search,
-  Settings2,
   ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Wand2,
   X,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "../hooks/useWorkspace";
@@ -42,7 +28,7 @@ import { useWindowLayout } from "../hooks/useWindowLayout";
 import { controlPlayback, usePlayback } from "../hooks/playback";
 import { useEffects } from "../motion/EffectsProvider";
 const Aurora = lazy(() => import("../components/reactbits/Aurora"));
-import { AnimatedList, ClickSpark, Dock, GradientText, ShinyText } from "../components/reactbits";
+import { AnimatedList, ClickSpark, Dock, GradientText } from "../components/reactbits";
 import { brand } from "../launch/members";
 // Settings and sign-in load on demand so the library opens fast.
 const SettingsPage = lazy(() => import("../pages/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
@@ -57,11 +43,13 @@ const DownloadsPage = lazy(() => import("../pages/downloads/DownloadsPage"));
 import { t } from "../lib/i18n";
 import { StemsJobIndicator } from "../pages/stems/StemsJobIndicator";
 import { ensureStemsListener, onStemsDone } from "../pages/stems/stemsJob";
-import { bytes, isUiPreview, openAdminWeb } from "../lib/api";
+import { isUiPreview } from "../lib/api";
 import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
-import { Avatar } from "../components/ui/Avatar";
+import { AnimatedIcon, type AnimatedIconName } from "../components/icons/AnimatedIcon";
 import { LibraryView } from "../pages/library/LibraryView";
+import { AccountMenu } from "./shell/AccountMenu";
+import { SyncBar } from "./shell/SyncBar";
 import { Player } from "./shell/Player";
 import { Inspector } from "./shell/Inspector";
 import { MediaCatalogPage } from "../pages/media/MediaCatalog";
@@ -226,7 +214,6 @@ export default function App() {
         <Sidebar
           w={w}
           navigate={navigate}
-          signIn={() => setSignIn(true)}
           openPack={(id) => {
             w.openPack(id);
             setSidebarOpen(false);
@@ -269,12 +256,6 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
-            {w.syncProgress && (
-              <span className="muted-text" role="status">
-                {t("Loading library")} {w.syncProgress.done.toLocaleString()}
-                {w.syncProgress.total ? ` / ${Math.max(w.syncProgress.total, w.syncProgress.done).toLocaleString()}` : ""}
-              </span>
-            )}
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -295,7 +276,7 @@ export default function App() {
               ) : w.connection === "unavailable" ? (
                 <CircleAlert size={18} />
               ) : (
-                <RefreshCw size={17} />
+                <AnimatedIcon name="refresh" size={17} />
               )}
             </IconButton>
             <GlassPopover
@@ -311,7 +292,7 @@ export default function App() {
                   label="Notifications"
                   className="notification-button"
                 >
-                  <Bell size={18} />
+                  <AnimatedIcon name="bell" size={18} />
                   {w.notifications.some((n) => !n.read) && <i />}
                 </IconButton>
               }
@@ -370,8 +351,10 @@ export default function App() {
             >
               <Info size={18} />
             </IconButton>
+            <AccountMenu w={w} navigate={navigate} signIn={() => setSignIn(true)} />
           </div>
         </div>
+        <SyncBar progress={w.syncProgress} />
         <main
           className={`content ${soundsPage ? "content-library" : ""}`}
           id="main-content"
@@ -489,10 +472,6 @@ export default function App() {
         <Sidebar
           w={w}
           navigate={navigate}
-          signIn={() => {
-            setSidebarOpen(false);
-            setSignIn(true);
-          }}
           openPack={(id) => {
             w.openPack(id);
             setSidebarOpen(false);
@@ -503,19 +482,12 @@ export default function App() {
       <CommandPalette w={w} open={paletteOpen} onClose={() => setPaletteOpen(false)} onSignIn={() => setSignIn(true)} />
       {layout.mode === "companion" && (
         <Dock
-          items={[
-            { label: t("All sounds"), icon: <AudioLines size={20} />, onClick: () => navigate("library"), active: w.page === "library" },
-            { label: t("Favorites"), icon: <Heart size={20} />, onClick: () => navigate("favorites"), active: w.page === "favorites" },
-            { label: t("Sample packs"), icon: <Package size={20} />, onClick: () => navigate("packs"), active: w.page === "packs" },
-            { label: t("Project Library"), icon: <FolderOpen size={20} />, onClick: () => navigate("projects"), active: w.page === "projects" },
-            { label: t("Presets"), icon: <SlidersHorizontal size={20} />, onClick: () => navigate("presets"), active: w.page === "presets" },
-            { label: t("MIDI"), icon: <Music2 size={20} />, onClick: () => navigate("midi"), active: w.page === "midi" },
-            { label: t("Stems"), icon: <Layers size={20} />, onClick: () => navigate("stems"), active: w.page === "stems" },
-            { label: t("Chords from bass"), icon: <KeyboardMusic size={20} />, onClick: () => navigate("chords"), active: w.page === "chords" },
-            { label: t("AI Studio"), icon: <Wand2 size={20} />, onClick: () => navigate("studio"), active: w.page === "studio" },
-            { label: t("Downloads"), icon: <Download size={20} />, onClick: () => navigate("downloads"), active: w.page === "downloads" },
-            { label: t("Settings"), icon: <Settings2 size={20} />, onClick: () => navigate("settings"), active: w.page === "settings" },
-          ]}
+          items={[...LIBRARY_PAGES.filter((e) => e.page !== "artists"), ...TOOL_PAGES, SETTINGS_PAGE].map((entry) => ({
+            label: t(entry.label),
+            icon: <AnimatedIcon name={entry.icon} size={20} />,
+            onClick: () => navigate(entry.page),
+            active: w.page === entry.page,
+          }))}
         />
       )}
       {signIn && (
@@ -589,17 +561,60 @@ function NavLed({ active, id }: { active: boolean; id: string }) {
     </>
   );
 }
-function Sidebar({
-  w,
-  navigate,
-  signIn,
-  openPack,
-}: {
+type NavEntry = { page: Page; label: string; icon: AnimatedIconName };
+const LIBRARY_PAGES: NavEntry[] = [
+  { page: "library", label: "All sounds", icon: "sounds" },
+  { page: "favorites", label: "Favorites", icon: "heart" },
+  { page: "presets", label: "Presets", icon: "sliders" },
+  { page: "midi", label: "MIDI", icon: "note" },
+  { page: "packs", label: "Sample packs", icon: "box" },
+  { page: "projects", label: "Project Library", icon: "folder" },
+  { page: "artists", label: "Artists", icon: "sparkles" },
+];
+const TOOL_PAGES: NavEntry[] = [
+  { page: "stems", label: "Stems", icon: "layers" },
+  { page: "chords", label: "Chords from bass", icon: "keys" },
+  { page: "studio", label: "AI Studio", icon: "wand" },
+  { page: "downloads", label: "Downloads", icon: "download" },
+];
+const SETTINGS_PAGE: NavEntry = { page: "settings", label: "Settings", icon: "settings" };
+
+function NavItem({ entry, active, count = 0, navigate }: {
+  entry: NavEntry;
+  active: boolean;
+  count?: number;
+  navigate: (page: Page) => void;
+}) {
+  return (
+    <button
+      className={`nav-item ${active ? "selected" : ""}`}
+      onClick={() => navigate(entry.page)}
+      aria-current={active ? "page" : undefined}
+      title={t(entry.label)}
+    >
+      <NavLed active={active} id="nav" />
+      <AnimatedIcon name={entry.icon} />
+      <span>{t(entry.label)}</span>
+      {count > 0 && <em>{count.toLocaleString()}</em>}
+    </button>
+  );
+}
+
+function Sidebar({ w, navigate, openPack }: {
   w: Workspace;
   navigate: (page: Page) => void;
-  signIn: () => void;
   openPack: (id: string) => void;
 }) {
+  const counts: Partial<Record<Page, number>> = {
+    library: w.packs.reduce((sum, pack) => sum + pack.count, 0),
+    favorites: w.stats.favorites ?? 0,
+    packs: w.packs.length,
+    artists: readCached<{ artists: unknown[] }>("/v1/artists")?.data.artists?.length ?? 0,
+  };
+  const items = (entries: NavEntry[]) =>
+    entries.map((entry) => (
+      <NavItem key={entry.page} entry={entry} active={w.page === entry.page} count={counts[entry.page]} navigate={navigate} />
+    ));
   return (
     <div className="sidebar-content">
       <div className="brand brand-logo">
@@ -607,178 +622,29 @@ function Sidebar({
         <img className="brand-r9" src={brand.mark} alt="R9-CLOUD" draggable={false} />
         <small>{t("A space for your sound")}</small>
       </div>
-      <div className="sidebar-section-label">{t("Library")}</div>
-      <nav className="primary-nav" aria-label={t("Your library")}>
-        {(
-          [
-            {
-              page: "library",
-              label: "All sounds",
-              Icon: AudioLines,
-              count: w.packs.reduce((sum, pack) => sum + pack.count, 0),
-            },
-            {
-              page: "favorites",
-              label: "Favorites",
-              Icon: Heart,
-              count: w.stats.favorites ?? 0,
-            },
-            {
-              page: "presets",
-              label: "Presets",
-              Icon: SlidersHorizontal,
-              count: 0,
-            },
-            {
-              page: "midi",
-              label: "MIDI",
-              Icon: Music2,
-              count: 0,
-            },
-            {
-              page: "packs",
-              label: "Sample packs",
-              Icon: Package,
-              count: w.packs.length,
-            },
-            {
-              page: "projects",
-              label: "Project Library",
-              Icon: FolderOpen,
-              count: 0,
-            },
-            {
-              page: "artists",
-              label: "Artists",
-              Icon: Sparkles,
-              count: readCached<{ artists: unknown[] }>("/v1/artists")?.data.artists?.length ?? 0,
-            },
-            {
-              page: "stems",
-              label: "Stems",
-              Icon: Layers,
-              count: 0,
-            },
-            {
-              page: "chords",
-              label: "Chords from bass",
-              Icon: KeyboardMusic,
-              count: 0,
-            },
-            {
-              page: "studio",
-              label: "AI Studio",
-              Icon: Wand2,
-              count: 0,
-            },
-            {
-              page: "downloads",
-              label: "Downloads",
-              Icon: Download,
-              count: 0,
-            },
-          ] as const
-        ).map(({ page, label, Icon, count }) => (
-          <button
-            key={page}
-            className={`nav-item ${w.page === page ? "selected" : ""}`}
-            onClick={() => navigate(page)}
-            aria-current={w.page === page ? "page" : undefined}
-            title={t(label)}
-          >
-            <NavLed active={w.page === page} id="nav" />
-            <Icon size={19} />
-            <span>{t(label)}</span>
-            {count > 0 && <em>{count.toLocaleString()}</em>}
-          </button>
-        ))}
-      </nav>
-      <div className="sidebar-recents">
-        <div className="sidebar-section-label">{t("RECENT PACKS")}</div>
-        <nav aria-label={t("Recent packs")}>
-          {w.packs.slice(0, 6).map((pack) => (
-            <button
-              key={pack.id}
-              className={`nav-item pack-nav-item ${w.pack === pack.id ? "selected" : ""}`}
-              onClick={() => openPack(pack.id)}
-              title={pack.name}
-            >
-              <PackArt small color={pack.color} coverAssetId={pack.coverAssetId} />
-              <span>{pack.name}</span>
-            </button>
-          ))}
-        </nav>
-      </div>
-      <div className="sidebar-footer">
-        <div className="library-connection">
-          <span className={`connection-icon ${w.connection}`}>
-            {w.connection === "unavailable" ? <CircleAlert size={16} /> : <Cloud size={16} />}
-          </span>
-          <div>
-            <strong>
-              {t(
-                w.connection === "online"
-                  ? "Library connected"
-                  : w.connection === "unavailable"
-                    ? "Cloud library unavailable"
-                    : w.connection === "offline"
-                      ? "Available offline"
-                      : "Local library",
-              )}
-            </strong>
-            <small>
-              {bytes(w.stats.vaultBytes)} {t("on this device")}
-            </small>
-          </div>
+      <div className="sidebar-scroll">
+        <div className="sidebar-section-label">{t("Library")}</div>
+        <nav aria-label={t("Your library")}>{items(LIBRARY_PAGES)}</nav>
+        <div className="sidebar-section-label">{t("Tools")}</div>
+        <nav aria-label={t("Tools")}>{items(TOOL_PAGES)}</nav>
+        <div className="sidebar-recents">
+          <div className="sidebar-section-label">{t("RECENT PACKS")}</div>
+          <nav aria-label={t("Recent packs")}>
+            {w.packs.slice(0, 6).map((pack) => (
+              <button
+                key={pack.id}
+                className={`nav-item pack-nav-item ${w.pack === pack.id ? "selected" : ""}`}
+                onClick={() => openPack(pack.id)}
+                title={pack.name}
+              >
+                <PackArt small color={pack.color} coverAssetId={pack.coverAssetId} />
+                <span>{pack.name}</span>
+              </button>
+            ))}
+          </nav>
         </div>
-        <nav aria-label={t("Workspace settings")}>
-          {w.session.role === "owner" && (
-          <button
-            className="nav-item"
-            title={t("Open Admin Web")}
-            onClick={() => void openAdminWeb().catch((error) => w.notify(String(error), true))}
-          >
-            <ShieldCheck size={19} />
-            <span>{t("Admin Web")}</span>
-            <ExternalLink size={14} aria-hidden />
-          </button>
-          )}
-          <button
-            className={`nav-item ${w.page === "settings" ? "selected" : ""}`}
-            title={t("Settings")}
-            onClick={() => navigate("settings")}
-          >
-            <NavLed active={w.page === "settings"} id="nav" />
-            <Settings2 size={19} />
-            <span>{t("Settings")}</span>
-          </button>
-        </nav>
-        <button
-          className="profile"
-          onClick={() =>
-            w.session.authenticated ? navigate("settings") : signIn()
-          }
-          aria-label={t(w.session.authenticated ? "Account" : "Sign in")}
-        >
-          <Avatar name={w.session.name} email={w.session.email} picture={w.session.picture} />
-          <span>
-            <strong>
-              {w.session.name || w.session.email?.split("@")[0] || t("Your workspace")}
-            </strong>
-            <small>
-              {w.session.isOwner ? <ShinyText>{t("Owner account")}</ShinyText> : t(
-                w.session.authenticated
-                  ? w.session.isOwner
-                    ? "Owner account"
-                    : w.session.accessStatus === "pending"
-                      ? "Awaiting approval"
-                      : "Customer account"
-                  : "Sign in",
-              )}
-            </small>
-          </span>
-        </button>
       </div>
+      <nav className="sidebar-footer" aria-label={t("Workspace settings")}>{items([SETTINGS_PAGE])}</nav>
     </div>
   );
 }

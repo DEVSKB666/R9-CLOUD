@@ -67,3 +67,31 @@ it("shows instruments with their sound types and a tag cloud that follows the fi
   expect(state().excludeTypes).toEqual(["hi-hat"]);
   expect(state().types).toEqual(["snare"]);
 });
+
+it("a click on another sound type switches to it, Ctrl-click adds it", async () => {
+  ({ CatalogFilters: CatalogFiltersLazy } = await import("./CatalogFilters"));
+  call.mockImplementation((_cmd: string, args: { query: Query }) => Promise.resolve({ smart: smartFor(args.query).smart }));
+  const user = userEvent.setup();
+  render(<Harness />);
+  const state = () => JSON.parse(screen.getByTestId("query").textContent!) as Query;
+  await user.click(await screen.findByRole("button", { name: /^Kick\s*30/ }));
+  expect(state().types).toEqual(["kick"]);
+  expect(screen.getByRole("button", { name: /^Kick\s*30/ }).getAttribute("aria-pressed")).toBe("true");
+  await user.click(screen.getByRole("button", { name: /^Riser\s*12/ }));
+  expect(state().types).toEqual(["riser"]);
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByRole("button", { name: /^Kick\s*30/ }));
+  await user.keyboard("{/Control}");
+  expect(state().types).toEqual(["riser", "kick"]);
+});
+
+it("another filter menu opens with one click while one is open", async () => {
+  ({ CatalogFilters: CatalogFiltersLazy } = await import("./CatalogFilters"));
+  call.mockImplementation((_cmd: string, args: { query: Query }) => Promise.resolve({ smart: smartFor(args.query).smart }));
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  render(<Harness />);
+  await screen.findByRole("button", { name: /^Kick\s*30/ });
+  await user.click(screen.getByRole("button", { name: /^(Instruments|เครื่องดนตรี)$/ }));
+  await user.click(screen.getByRole("button", { name: /^(Genres|แนวเพลง)$/ }));
+  expect(await screen.findByRole("dialog", { name: /Genres|แนวเพลง/ })).toBeTruthy();
+});
