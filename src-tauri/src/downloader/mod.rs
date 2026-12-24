@@ -1,9 +1,10 @@
-//! Music downloader module — native Rust for Deezer/Qobuz/Tidal,
-//! yt-dlp for YouTube/SoundCloud/Bandcamp/video platforms.
+//! Music downloader module — Flacora extensions for direct streaming,
+//! native Rust for Deezer/Qobuz/Tidal, yt-dlp for YouTube/video.
 
 pub mod commands;
 pub mod credentials;
 pub mod deezer;
+pub mod flacora;
 pub mod links;
 pub mod manager;
 pub mod qobuz;

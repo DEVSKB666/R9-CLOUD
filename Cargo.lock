@@ -5566,6 +5566,7 @@ name = "r9-cloud"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "blowfish",
