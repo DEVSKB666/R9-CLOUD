@@ -125,6 +125,12 @@ fn main() {
             "downloader_clear_history",
             "downloader_delete_history",
             "downloader_storage_info",
+            "downloader_creds_status",
+            "downloader_set_deezer_arl",
+            "downloader_set_qobuz",
+            "downloader_tidal_start_login",
+            "downloader_tidal_poll",
+            "downloader_remove_creds",
         ]),
     ))
     .expect("Tauri build failed");

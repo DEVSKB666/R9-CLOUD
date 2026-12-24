@@ -316,19 +316,17 @@ async fn download_and_decrypt(
         let stripe_end = pos + remaining.min(STRIPE_SIZE);
 
         if remaining >= CHUNK_SIZE {
-            // First 2048 bytes of each stripe are Blowfish CBC encrypted
+            // First 2048 bytes of each stripe are Blowfish CBC encrypted.
+            // IV is [0,1,2,3,4,5,6,7] per Deezer's protocol.
             let encrypted = &bytes[pos..pos + CHUNK_SIZE];
-            let iv = [0u8; 8]; // zero IV
+            let iv: [u8; 8] = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
             let mut buf = encrypted.to_vec();
-            // Pad to block size (8 bytes) if needed
-            let pad = (8 - (buf.len() % 8)) % 8;
-            buf.extend(std::iter::repeat(0u8).take(pad));
 
-            if let Ok(decryptor) = BlowfishCbcDec::new_from_slices(bf_key, &iv) {
+            if let Ok(mut decryptor) = BlowfishCbcDec::new_from_slices(bf_key, &iv) {
                 for chunk in buf.chunks_mut(8) {
                     if chunk.len() == 8 {
                         let block = blowfish::cipher::generic_array::GenericArray::from_mut_slice(chunk);
-                        decryptor.clone().decrypt_block_mut(block);
+                        decryptor.decrypt_block_mut(block);
                     }
                 }
             }
