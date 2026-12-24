@@ -6,6 +6,7 @@
 //! Handoff/download servers (`{server}.lucida.to`) are Cloudflare-free.
 
 use anyhow::{bail, Context, Result};
+use base64::Engine;
 use reqwest::Client;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ struct PageData {
 
 /// Fetch the Lucida page for a track URL and extract SvelteKit data blob.
 async fn fetch_page_data(client: &Client, base: &str, track_url: &str) -> Result<PageData> {
-    let url = format!("{base}/?url={}&country=US", urlencoding::encode(track_url));
+    let url = format!("{base}/?url={}&country=NL", urlencoding::encode(track_url));
     let resp = client.get(&url).send().await.context("lucida page fetch")?;
 
     if resp.status().as_u16() == 403 {
@@ -77,21 +78,60 @@ fn parse_track_data(blob: &str, track_url: &str) -> Result<PageData> {
         .or_else(|_| json5_parse(blob))
         .context("parse SvelteKit blob")?;
 
-    let token = &val["token"];
-    let csrf = token["csrf"].as_str().unwrap_or("").to_string();
-    let csrf_fallback = token["csrfFallback"].as_str().unwrap_or(&csrf).to_string();
-    let expiry = token["expiry"].as_i64().unwrap_or(0);
+    // The blob structure matches lucidadl: pd["info"] has track/album data,
+    // pd["token"] has the page-level token (for single tracks, double-base64 encoded).
+    let info = &val["info"];
+    let token_field = &val["token"];
 
-    let title = val["title"].as_str()
-        .or_else(|| val["metadata"]["title"].as_str())
+    // For a single track: csrf comes from double-base64 decoding the token string.
+    // For an album: each track has its own csrf in the tracks array.
+    let (csrf, csrf_fallback, expiry) = if let Some(token_str) = token_field.as_str() {
+        // Single track — token is double-base64 encoded
+        let decoded = decode_double_base64(token_str).unwrap_or_default();
+        let token_val: serde_json::Value = serde_json::from_str(&decoded).unwrap_or_default();
+        (
+            token_val["csrf"].as_str().unwrap_or("").to_string(),
+            token_val["csrfFallback"].as_str().unwrap_or("").to_string(),
+            token_val["expiry"].as_i64().unwrap_or(0),
+        )
+    } else if token_field.is_object() {
+        (
+            token_field["csrf"].as_str().unwrap_or("").to_string(),
+            token_field["csrfFallback"].as_str().unwrap_or("").to_string(),
+            token_field["expiry"].as_i64().unwrap_or(0),
+        )
+    } else {
+        // Fallback: check info directly (single track page format)
+        let csrf_val = info.get("csrf")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let fallback = info.get("csrfFallback")
+            .and_then(|v| v.as_str())
+            .unwrap_or(csrf_val);
+        (csrf_val.to_string(), fallback.to_string(), 0)
+    };
+
+    let title = info["title"].as_str()
+        .or_else(|| val["title"].as_str())
         .unwrap_or("Unknown")
         .to_string();
-    let artist = val["artist"].as_str()
-        .or_else(|| val["metadata"]["artist"].as_str())
-        .unwrap_or("Unknown")
-        .to_string();
-    let cover_url = val["cover"].as_str()
-        .or_else(|| val["metadata"]["cover"].as_str())
+    let artist = {
+        // Artists can be an array of objects or a plain string
+        let artists = info.get("artists").and_then(|v| v.as_array());
+        if let Some(arr) = artists {
+            arr.iter()
+                .filter_map(|a| a["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            info["artist"].as_str()
+                .or_else(|| val["artist"].as_str())
+                .unwrap_or("Unknown")
+                .to_string()
+        }
+    };
+    let cover_url = info["cover"].as_str()
+        .or_else(|| val["cover"].as_str())
         .map(|s| s.to_string());
 
     if csrf.is_empty() {
@@ -109,6 +149,15 @@ fn parse_track_data(blob: &str, track_url: &str) -> Result<PageData> {
     })
 }
 
+/// Double base64 decode — mirrors lucidadl's _decode_single_track_token.
+fn decode_double_base64(s: &str) -> Option<String> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    let first = engine.decode(s.as_bytes()).ok()?;
+    let first_str = String::from_utf8(first).ok()?;
+    let second = engine.decode(first_str.as_bytes()).ok()?;
+    String::from_utf8(second).ok()
+}
+
 fn json5_parse(s: &str) -> Result<serde_json::Value> {
     // Minimal JSON5 cleanup: remove trailing commas, single-quote strings
     let cleaned = s.replace(",}", "}").replace(",]", "]");
@@ -124,7 +173,7 @@ struct HandoffResponse {
 /// Start a download via Lucida's API. Returns (handoff_id, server_name).
 async fn start_download(client: &Client, base: &str, page: &PageData, quality: &str) -> Result<(String, String)> {
     let body = serde_json::json!({
-        "account": {"id": "auto", "type": "country"},
+        "account": {"id": "NL", "type": "country"},
         "compat": false,
         "downscale": quality,
         "handoff": true,
