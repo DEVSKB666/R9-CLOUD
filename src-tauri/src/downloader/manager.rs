@@ -114,6 +114,27 @@ impl DownloadManager {
     }
 
     pub async fn open_link(&self, link: &str) -> Result<Vec<SearchResult>> {
+        use crate::downloader::links;
+        let service = links::detect_service(link);
+
+        // Streaming services: return metadata directly, download via Lucida/Deezer.
+        // Do NOT send these through yt-dlp (which would match a YouTube video).
+        if links::needs_match(service) {
+            let track = links::track(link, service).await?;
+            return Ok(vec![SearchResult {
+                id: link.to_string(),
+                title: track.title,
+                artist: track.artist,
+                album: None,
+                duration_secs: track.duration_secs,
+                thumbnail: None,
+                url: link.to_string(),
+                service,
+                live: false,
+                matched_from: None,
+            }]);
+        }
+
         ytdlp::open_link(&self.tools().await?, link).await
     }
 
