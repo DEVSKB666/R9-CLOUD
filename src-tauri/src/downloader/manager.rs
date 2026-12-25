@@ -2,7 +2,7 @@
 
 use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::{deezer, flacora, lucida, qobuz, resolver, tidal, ytdlp};
+use crate::downloader::{deezer, flacora, lucida, qobuz, resolver, shared_creds, tidal, ytdlp};
 use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
@@ -65,6 +65,26 @@ impl DownloadManager {
 
     pub async fn get_credentials(&self) -> StreamingCredentials {
         self.creds.read().await.clone()
+    }
+
+    /// Fetch shared credentials from the R9-CLOUD server and merge with local.
+    /// Called once on app startup — silent on failure.
+    pub async fn init_shared_creds(&self) {
+        let local = self.creds.read().await.clone();
+        match shared_creds::fetch_and_merge(&local).await {
+            Ok(merged) => {
+                let changed = merged.has_deezer() != local.has_deezer()
+                    || merged.has_tidal() != local.has_tidal()
+                    || merged.has_qobuz() != local.has_qobuz();
+                if changed {
+                    tracing::info!("Loaded shared credentials from server");
+                }
+                *self.creds.write().await = merged;
+            }
+            Err(e) => {
+                tracing::debug!(%e, "Could not fetch shared credentials (this is normal if not configured)");
+            }
+        }
     }
 
     pub async fn set_credentials(&self, creds: StreamingCredentials) -> Result<()> {
@@ -535,7 +555,7 @@ impl DownloadManager {
         let jid = job_id.to_string();
         let app2 = app.clone();
         Some(
-            qobuz::download(&client, &creds.qobuz_app_id, "", &track_id, quality, out_dir, |pct| {
+            qobuz::download(&client, &creds.qobuz_app_id, &creds.qobuz_app_secret, &track_id, quality, out_dir, |pct| {
                 let _ = app2.emit("downloader:job", serde_json::json!({
                     "id": jid, "progress": pct, "status": "downloading",
                 }));
