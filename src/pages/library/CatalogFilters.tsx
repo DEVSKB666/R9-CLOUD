@@ -9,6 +9,7 @@ import type { Query } from "../../lib/types";
 import { GlassPopover } from "../../components/ui/Primitives";
 import { parseSmartQuery } from "../../lib/search/smartQuery";
 import { typeLabel } from "../../lib/search/soundTypes";
+import { InstrumentShelf } from "./InstrumentShelf";
 type Counted = { value: string; count: number };
 /** Splice-style facets from `library_facets`, counted over the current results. */
 export type SmartFacets = {
@@ -18,7 +19,7 @@ export type SmartFacets = {
   chips: (Counted & { state: "" | "include" | "exclude" })[];
 };
 type Facets = { instruments: string[]; genres: string[]; tags: string[]; counts?: Record<string, Record<string, number>>; smart?: SmartFacets };
-export function CatalogFilters({ w }: { w: Workspace }) {
+export function CatalogFilters({ w, instruments = false }: { w: Workspace; instruments?: boolean }) {
   const [open, setOpen] = useState("");
   const [facets, setFacets] = useState<Facets>({
     instruments: [],
@@ -189,6 +190,13 @@ export function CatalogFilters({ w }: { w: Workspace }) {
           w.searchFor(saved.search);
         }}
       />
+      {instruments && (
+        <InstrumentShelf
+          counts={smart ? Object.fromEntries(smart.instruments.map((i) => [i.value, i.count])) : null}
+          value={w.query.instrument}
+          onPick={(instrument) => patch({ instrument })}
+        />
+      )}
       <div className="catalog-filter-bar" aria-label={t("Search filters")}>
         <button
           className={`catalog-filter ${w.query.downloaded ? "active" : ""}`}

@@ -1,0 +1,241 @@
+/* The sample library's layouts: list, compact, gallery and folder.
+   Selectors start at .library-view[data-view] so they win over app.css and night.css. */
+
+.view-switcher { position: relative; isolation: isolate; }
+.view-switcher button { display: grid; place-items: center; width: 38px; padding: 4px 0; }
+.view-switcher button:hover { color: var(--text); }
+.type-segments.view-switcher button[aria-pressed="true"] { color: var(--accent); background: none; box-shadow: none; }
+.view-switcher button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* One marker that slides to the chosen view. */
+.view-switcher::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: 38px;
+  border-radius: 6px;
+  background: var(--signal-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 35%, transparent);
+  transform: translateX(calc(var(--at) * 40px));
+  transition: transform 260ms var(--ease);
+}
+.library-view .virtual-rows { animation: view-in 200ms var(--ease); }
+@keyframes view-in { from { opacity: 0; } }
+
+/* ---------- Instruments ---------------------------------------------------- */
+.instrument-shelf { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(108px, 1fr); gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -2px; }
+.instrument-shelf::-webkit-scrollbar { display: none; }
+.instrument-shelf button {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  height: 66px;
+  overflow: hidden;
+  text-align: left;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: linear-gradient(120deg, var(--panel), var(--field));
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+}
+.instrument-shelf button > span { position: relative; z-index: 1; display: grid; padding: 7px 0 0 11px; white-space: nowrap; }
+.instrument-shelf strong { font-weight: 550; font-size: calc(12.5px * var(--font-scale)); line-height: 1.4; }
+.instrument-shelf small { color: var(--muted); font-size: calc(11px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.instrument-shelf img { position: absolute; right: 5px; bottom: 0; width: 44px; height: 44px; transition: transform 320ms var(--ease-out-back); }
+.instrument-shelf button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--signal) 45%, transparent); }
+.instrument-shelf button:hover:not(:disabled) img,
+.instrument-shelf button[aria-pressed="true"] img { transform: translate(-3px, -2px) rotate(-5deg) scale(1.1); }
+.instrument-shelf button:active:not(:disabled) img { transform: scale(0.96); }
+.instrument-shelf button[aria-pressed="true"] { border-color: var(--signal); background: var(--signal-soft); }
+.instrument-shelf button[aria-pressed="true"] strong { color: var(--signal); }
+.instrument-shelf button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.instrument-shelf button:disabled { opacity: 0.45; }
+/* Short windows keep the room for sounds; the instrument filter is still in the bar. */
+@media (max-height: 720px) { .instrument-shelf { display: none; } }
+
+/* ---------- Rows (list, compact, folder) ---------------------------------- */
+.library-view[data-view] .sample-row { min-height: 62px; padding-block: 6px; }
+:root[data-density="compact"] .library-view[data-view] .sample-row { min-height: 52px; padding-block: 3px; }
+/* Pack and tags share one line, so a row is two lines tall instead of three. */
+.library-view .sample-origin { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.library-view .sample-pack-link { flex: 0 1 auto; }
+.library-view .sample-pack-link > span { overflow: hidden; text-overflow: ellipsis; }
+.library-view .sample-origin .sample-tags { flex: 1 1 0; min-width: 0; flex-wrap: wrap; height: 18px; }
+.library-view .sample-origin .sample-tags button { padding: 0 7px; border: 1px solid var(--border); line-height: 16px; }
+.library-view[data-view] .sample-row .waveform { height: 30px; }
+.library-view .sample-info > input,
+.library-view .sample-card-top > input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+
+/* ---------- Compact -------------------------------------------------------- */
+.library-view[data-view="compact"] .sample-scroll .sample-row { min-height: 36px; padding-block: 1px; border-radius: 0; }
+.library-view[data-view="compact"] .sample-scroll .sample-info > .pack-art.small { flex-basis: 24px; width: 24px; min-width: 24px; height: 24px; border-radius: 6px; font-size: 9px; }
+.library-view[data-view="compact"] .sample-copy { flex-direction: row; align-items: center; gap: 12px; }
+.library-view[data-view="compact"] .sample-copy .sample-select { flex: 1 1 60%; width: auto; }
+.library-view[data-view="compact"] .sample-select strong { font-size: calc(13px * var(--font-scale)); }
+.library-view[data-view="compact"] .sample-origin { flex: 0 1 40%; }
+.library-view[data-view="compact"] .sample-tags { display: none; }
+.library-view[data-view="compact"] .sample-row .waveform { height: 20px; }
+.library-view[data-view="compact"] .sample-tonality { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.library-view[data-view="compact"] .sample-tonality small { margin: 0; }
+.library-view[data-view="compact"] .sample-scroll .row-actions > * { height: 28px; min-height: 0; }
+.library-view[data-view="compact"] .sample-table-head,
+.library-view[data-view="compact"] .sample-row { grid-template-columns: minmax(180px, 2fr) minmax(80px, 1fr) 44px 132px 28px 104px; }
+.library-view[data-view="compact"] .sample-play { height: 28px; min-height: 0; }
+
+/* ---------- Gallery -------------------------------------------------------- */
+.library-view[data-view="gallery"] { --card-gap: 12px; }
+.library-view[data-view="gallery"] .virtual-row { display: grid; gap: var(--card-gap); padding-bottom: var(--card-gap); }
+.sample-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--panel);
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+}
+.sample-card:hover { border-color: var(--glass-border); background: var(--hover); }
+.sample-card.selected { border-color: var(--signal); background: var(--signal-soft); }
+.sample-card.is-playing { border-color: var(--signal); }
+.sample-card.is-playing .sample-select strong { color: var(--signal); }
+/* The cover is the backdrop and the waveform the picture: sounds of one pack still look apart. */
+.sample-card-face { position: relative; height: 128px; overflow: hidden; }
+.library-view .sample-card-face > .pack-art.small { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
+.sample-card-face > .pack-art .art-monogram { display: none; }
+.sample-card-face::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, #0e0c1a40 20%, #0e0c1ad9 88%); pointer-events: none; }
+.sample-card-face > :not(.pack-art) { z-index: 1; }
+.sample-card-face > .sample-card-art { position: absolute; top: 2px; right: 6px; width: 96px; height: 96px; transition: transform 380ms var(--ease-out-back); }
+.sample-card:hover .sample-card-art, .sample-card.is-playing .sample-card-art { transform: translateY(-3px) rotate(-4deg) scale(1.07); }
+.sample-card-top { position: absolute; top: 9px; left: 10px; display: flex; align-items: center; gap: 8px; color: #fff; }
+.sample-card-top .sample-state { color: #fffc; }
+.sample-card-top .sample-state.ready { color: #7cf0d6; }
+.sample-card-top .sample-time { color: #fffd; font-size: calc(11px * var(--font-scale)); text-shadow: 0 1px 2px #0008; }
+.sample-card-face > .sample-wave { position: absolute; inset: auto 10px 9px 52px; padding: 0; }
+.sample-card-face .waveform { --waveform-ink: #ffffffd9; --accent: #ffb23f; height: 36px; }
+.sample-card-face .waveform-pending { color: #ffffffd9; }
+.sample-card-face > .sample-play {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #1b1306;
+  background: #ffb23f;
+}
+.sample-card-face > .sample-play:hover { color: #1b1306; background: #ffc566; }
+.sample-card-face .sample-play-eq { color: inherit; }
+.sample-card-text { display: flex; flex-direction: column; min-width: 0; padding: 10px 12px 0; }
+.sample-card-text .sample-select { flex: none; }
+.sample-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 4px 4px 6px 12px; }
+.sample-card-meta { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; font-size: calc(11px * var(--font-scale)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.sample-card-meta > span { white-space: nowrap; }
+.sample-card .row-actions { flex: none; gap: 0; }
+.library-view .sample-card .row-actions > * { width: 28px; min-width: 28px; height: 30px; min-height: 0; }
+
+/* ---------- Folder --------------------------------------------------------- */
+.library-view > .library-browser {
+  display: grid;
+  grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
+  gap: 14px;
+  flex: 1 0 360px;
+  min-height: 360px;
+  height: max(360px, calc(100dvh - 400px));
+}
+.library-browser > * { min-height: 0; }
+.folder-browser { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--panel); overflow: hidden; }
+.folder-find { display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: 36px; border-bottom: 1px solid var(--border); color: var(--dim); }
+.folder-find:focus-within { color: var(--accent); }
+.folder-find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: calc(12px * var(--font-scale)); }
+.folder-find input::placeholder { color: var(--dim); }
+.folder-tree { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px; }
+.folder-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px 0 calc(4px + var(--level) * 14px);
+  border-radius: 6px;
+  font-size: calc(12.5px * var(--font-scale));
+  color: var(--muted);
+  cursor: default;
+  user-select: none;
+  content-visibility: auto;
+  contain-intrinsic-height: 28px;
+}
+.folder-node:hover { background: var(--hover); color: var(--text); }
+.folder-node[aria-selected="true"] { background: var(--selected); color: var(--text); }
+.folder-node:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.folder-node > svg { flex: none; }
+.folder-caret { flex: none; display: grid; place-items: center; width: 18px; height: 24px; color: var(--dim); }
+.folder-caret svg { transition: transform 140ms var(--ease); }
+.folder-caret[data-open="true"] svg { transform: rotate(90deg); }
+.folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-node small { flex: none; color: var(--dim); font-size: calc(11px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.folder-none { padding: 10px; font-size: calc(12px * var(--font-scale)); color: var(--dim); }
+/* Beside the tree there is less room: time goes first, it is also in the details. */
+@media (max-width: 1279px) {
+  .library-view[data-view="folder"] .sample-table-head > span:nth-child(3),
+  .library-view[data-view="folder"] .sample-row > .sample-time { display: none; }
+  .library-view[data-view="folder"] .sample-table-head,
+  .library-view[data-view="folder"] .sample-row { grid-template-columns: minmax(170px, 2fr) minmax(70px, 1fr) 76px 28px 104px; }
+}
+@media (min-width: 760px) and (max-width: 960px) {
+  .library-view > .library-browser { grid-template-columns: 190px minmax(0, 1fr); }
+  .library-view[data-view="folder"] .sample-table-head > span:nth-child(2),
+  .library-view[data-view="folder"] .sample-row > .sample-wave { display: none; }
+  .library-view[data-view="folder"] .sample-table-head,
+  .library-view[data-view="folder"] .sample-row { grid-template-columns: minmax(150px, 1fr) 72px 24px 98px; gap: 8px; }
+}
+@media (max-width: 759px) {
+  .library-view > .library-browser { grid-template-columns: minmax(0, 1fr); grid-template-rows: 170px minmax(320px, 1fr); height: auto; }
+  .library-view[data-view] .sample-table-head,
+  .library-view[data-view] .sample-row { grid-template-columns: minmax(0, 1fr) 25px 69px; }
+  .library-view .sample-origin .sample-tags { display: none; }
+  /* Rows drop these on narrow windows; cards have the room. */
+  .library-view .sample-card .sample-time { display: block; }
+  .library-view .sample-card .row-actions > .favorite { display: grid; place-items: center; }
+}
+
+/* ---------- Moving icons ---------------------------------------------------
+   Only transform, opacity and dash offset, only while pointed at or on a change.
+   "Reduce motion" is handled for the whole app in app.css. */
+.view-switcher svg > *, .catalog-filter-lead, .catalog-filter-lead > *, .filter-trigger svg > *, .sort-control svg > * { transform-box: fill-box; transform-origin: center; }
+.view-switcher button[data-view="list"]:hover svg > * { animation: icon-slide 420ms var(--ease) backwards; }
+.view-switcher button[data-view="compact"]:hover svg > :not(rect) { animation: icon-widen 380ms var(--ease) backwards; }
+.view-switcher button[data-view="gallery"]:hover svg > * { animation: icon-pop 380ms var(--ease-out-back) backwards; }
+.view-switcher button[data-view="folder"]:hover svg > * { animation: icon-drop 380ms var(--ease-out-back) backwards; }
+.view-switcher svg > :nth-child(2) { animation-delay: 45ms !important; }
+.view-switcher svg > :nth-child(3) { animation-delay: 90ms !important; }
+.view-switcher svg > :nth-child(4) { animation-delay: 135ms !important; }
+@keyframes icon-slide { from { transform: translateX(-5px); opacity: 0; } }
+@keyframes icon-widen { from { transform: scaleX(0.2); } }
+@keyframes icon-pop { from { transform: scale(0.4); opacity: 0.2; } }
+@keyframes icon-drop { from { transform: translateY(-4px); opacity: 0; } }
+
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-drum { animation: icon-tap 420ms var(--ease); }
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-disc3,
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-disc-3 { animation: icon-turn 900ms var(--ease); }
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-music2,
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-music-2 { animation: icon-sway 520ms var(--ease); }
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-gauge > :first-child { transform-origin: 0% 100%; animation: icon-needle 620ms var(--ease-out-back); }
+.catalog-filter:is(:hover, [data-state="open"]) > .lucide-repeat { animation: icon-turn 620ms var(--ease); }
+@keyframes icon-tap { 30% { transform: translateY(2px) rotate(-9deg); } 60% { transform: translateY(-1px) rotate(5deg); } }
+@keyframes icon-turn { to { transform: rotate(360deg); } }
+@keyframes icon-sway { 35% { transform: rotate(-14deg); } 70% { transform: rotate(9deg); } }
+@keyframes icon-needle { from { transform: rotate(-80deg); } }
+.filter-trigger:hover svg { animation: icon-sway 480ms var(--ease); }
+.sort-control:hover svg > * { animation: icon-drop 320ms var(--ease-out-back) backwards; }
+
+/* An original that has arrived draws its check mark. */
+.sample-state.ready.arrived svg > * { stroke-dasharray: 30; animation: icon-draw 420ms var(--ease) backwards; }
+@keyframes icon-draw { from { stroke-dashoffset: 30; } }
+.folder-node[aria-expanded="true"] > .lucide-folder-open { animation: icon-pop 240ms var(--ease-out-back); }
+.drag-handle:hover svg { animation: icon-nudge 500ms var(--ease); }
+@keyframes icon-nudge { 40% { transform: translateX(3px); } 75% { transform: translateX(-1px); } }
+
+:root[data-effects="off"] .library-view :is(.view-switcher, .catalog-filter, .filter-trigger, .sort-control, .sample-state, .folder-node, .drag-handle, .instrument-shelf, .sample-card, .virtual-rows),
+:root[data-effects="off"] .library-view :is(.view-switcher, .catalog-filter, .filter-trigger, .sort-control, .sample-state, .folder-node, .drag-handle, .instrument-shelf, .sample-card) :is(svg, svg > *, img) { animation: none; transition: none; }

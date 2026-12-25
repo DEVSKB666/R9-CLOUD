@@ -10,8 +10,9 @@ const packs = [
   ["bloom", "After Hours", "violet", "Ambient"],
   ["vocal", "Vocal Fragments", "cyan", "Pop"],
   ["glass", "Glass Memories", "rose", "Electronic"],
-].map(([id, name, color, genre]) => ({ id, name, color, genre, count: 24 }));
+].map(([id, name, color, genre]) => ({ id, name, color, genre, count: 24, folders: ["Drums/Kicks", "Drums/Percussion", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Textures"] }));
 const instruments = ["Drums", "Bass", "Synth", "Keys", "Percussion", "FX"];
+const folderOf = ["Drums/Kicks", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Drums/Percussion", "Textures"];
 const names = [
   "Funky night kick",
   "Warm analog bass",
@@ -28,6 +29,7 @@ const sounds: Sample[] = Array.from({ length: Math.max(1,Math.min(5000,Number(ne
     filename: `sample_${i}_136_Cmin.wav`,
     pack: p.name,
     packId: p.id,
+    folderPath: folderOf[i % 6],
     instrument: instruments[i % 6],
     genre: p.genre,
     kind: i % 4 ? "Loop" : "One-shot",
@@ -55,12 +57,22 @@ const sounds: Sample[] = Array.from({ length: Math.max(1,Math.min(5000,Number(ne
     createdAt: 1700000000000 + i,
   };
 });
+// The list draws cloud sounds from their server waveform: min/max pairs as signed bytes.
+for (const s of sounds)
+  s.waveformV3 = {
+    peaks: btoa(String.fromCharCode(...s.waveform.flatMap((v) => {
+      const byte = Math.round(Math.sqrt(v) * 127);
+      return [256 - byte, byte];
+    }))),
+    frames: Math.round(s.duration * 100), rate: 100, lanes: 1, version: "preview",
+  };
 let settings: Settings = {
   reduceMotion: false,
   reduceTransparency: false,
   language: "th",
   theme: "dark",
   density: "comfortable",
+  sampleView: (new URLSearchParams(location.search).get("view") as Settings["sampleView"]) ?? "list",
   textScale: 100,
   autoplay: false,
   keyboardShortcuts: true,
@@ -180,6 +192,7 @@ export async function previewCall(
                   .includes(String(q.text).toLowerCase())) &&
               (!q.pack || s.packId === q.pack) &&
               (!q.favorites || s.favorite) &&
+              (!q.folderPath || `${s.folderPath}/`.startsWith(`${q.folderPath}/`)) &&
               (!q.categoryId ||
                 s.categoryIds?.includes(String(q.categoryId))) &&
               (!q.instrument || q.instrument === s.instrument) &&

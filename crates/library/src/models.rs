@@ -248,6 +248,8 @@ pub struct Settings {
     pub language: String,
     pub theme: String,
     pub density: String,
+    /// Layout of the sample library: list, compact, gallery or folder.
+    pub sample_view: String,
     pub text_scale: u32,
     pub autoplay: bool,
     pub keyboard_shortcuts: bool,
@@ -272,6 +274,7 @@ impl Default for Settings {
             language: "th".into(),
             theme: "dark".into(),
             density: "comfortable".into(),
+            sample_view: "list".into(),
             text_scale: 100,
             autoplay: false,
             keyboard_shortcuts: true,

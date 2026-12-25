@@ -366,6 +366,10 @@ impl Library {
             "Invalid list density"
         );
         ensure!(
+            ["list", "compact", "gallery", "folder"].contains(&settings.sample_view.as_str()),
+            "Invalid library view"
+        );
+        ensure!(
             [90, 100, 110, 120].contains(&settings.text_scale),
             "Choose a supported text size"
         );

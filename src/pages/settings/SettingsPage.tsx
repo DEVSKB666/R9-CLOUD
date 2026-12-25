@@ -7,6 +7,7 @@ import { ReadinessPanel } from "../../launch/Readiness";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
 import { GlassButton } from "../../components/glassyui/glass-button";
 import { t, applyPreferences } from "../../lib/i18n";
+import { SAMPLE_VIEWS } from "../library/views";
 import { call, bytes, errorMessage } from "../../lib/api";
 import type { Settings, Session, Stats } from "../../lib/types";
 import { Heading, Panel, TabUnderline, Toggle } from "../../components/ui/PageSections";
@@ -185,6 +186,18 @@ export function SettingsPage({
                   />
                 </div>
                 <div className="form-grid">
+                  <label className="form-field">
+                    {t("Library view")}
+                    <select
+                      disabled={busy}
+                      value={settings.sampleView ?? "list"}
+                      onChange={(e) => preference("sampleView", e.target.value)}
+                    >
+                      {SAMPLE_VIEWS.map(({ id, label }) => (
+                        <option key={id} value={id}>{t(label)}</option>
+                      ))}
+                    </select>
+                  </label>
                   <label className="form-field">
                     {t("List density")}
                     <select

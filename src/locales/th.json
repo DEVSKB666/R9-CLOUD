@@ -1626,5 +1626,12 @@
   "Tools": "เครื่องมือ",
   "View all packs": "ดูแพ็กทั้งหมด",
   "More packs": "แพ็กถัดไป",
-  "Previous packs": "แพ็กก่อนหน้า"
+  "Previous packs": "แพ็กก่อนหน้า",
+  "Library view": "มุมมองคลังเสียง",
+  "List view": "รายการ",
+  "Compact view": "แถวถี่",
+  "Gallery view": "การ์ด",
+  "Folder view": "โฟลเดอร์",
+  "Find a pack": "ค้นหาแพ็ก",
+  "No packs found": "ไม่พบแพ็ก"
 }

@@ -146,6 +146,7 @@ function cursorTime(seconds: number) {
   return `${time(milliseconds / 1000)}.${String(milliseconds % 1000).padStart(3, "0")}`;
 }
 
+let lastRowWidth = 0;
 export const Waveform = memo(function Waveform({
   values,
   envelope,
@@ -161,7 +162,8 @@ export const Waveform = memo(function Waveform({
 }: Props) {
   const [drag, setDrag] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const [paintWidth, setPaintWidth] = useState(0);
+  // Rows of one list are equally wide: start from the last one instead of drawing twice.
+  const [paintWidth, setPaintWidth] = useState(() => (large ? 0 : lastRowWidth));
   const surface = useRef<HTMLDivElement>(null);
   const pointer = useRef<number | null>(null);
   const scrubFrame = useRef<number | null>(null);
@@ -186,11 +188,14 @@ export const Waveform = memo(function Waveform({
   useEffect(() => {
     if (!surface.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width > 0) setPaintWidth(Math.round(entry.contentRect.width));
+      const width = Math.round(entry.contentRect.width);
+      if (width <= 0) return;
+      if (!large) lastRowWidth = width;
+      setPaintWidth(width);
     });
     observer.observe(surface.current);
     return () => observer.disconnect();
-  }, []);
+  }, [large]);
 
   const data = envelope ?? values;
   const channels = envelope && Number.isInteger(lanes) && lanes >= 1 && lanes <= 8 ? lanes : 1;

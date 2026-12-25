@@ -26,6 +26,7 @@
 @keyframes home-cover-in { from { opacity: 0; transform: translateX(26px); } }
 
 /* Short or narrow windows keep the shelf, smaller. */
+@media (max-height: 920px) { .home-shelf { --cover: 92px; margin-bottom: 10px; } }
 @media (max-height: 760px), (max-width: 1023px) {
   .home-shelf { --cover: 78px; margin-bottom: 10px; }
   .home-cover small { display: none; }
