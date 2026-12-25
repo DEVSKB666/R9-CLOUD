@@ -282,7 +282,7 @@ impl DownloadManager {
         // fall back to yt-dlp. These must be downloaded from their native source.
         if lucida::lucida_supports(&job.url) || resolver::needs_resolution(&job.url) || job.service == Service::Deezer {
             self.stops.lock().await.remove(id);
-            let msg = "ไม่สามารถโหลดจาก streaming service นี้ได้ — ต้องตั้งค่า credentials ในหน้าตั้งค่า";
+            let msg = "โหลดไม่สำเร็จ — เพลงนี้อาจจำกัดภูมิภาค ลองเพลงอื่นหรือตั้งค่า credentials ในหน้าตั้งค่า";
             tracing::warn!(id, url = %job.url, msg);
             self.update(id, app, |j| {
                 j.status = DownloadStatus::Failed;
