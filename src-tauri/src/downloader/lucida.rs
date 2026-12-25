@@ -362,7 +362,7 @@ pub async fn download_via_lucida(
 pub fn lucida_supports(url: &str) -> bool {
     let url = url.to_lowercase();
     ["spotify.com", "spotify.link", "music.apple.com", "tidal.com",
-     "qobuz.com", "deezer.com", "music.amazon", "music.youtube.com"]
+     "qobuz.com", "deezer.com", "music.amazon"]
         .iter()
         .any(|host| url.contains(host))
 }

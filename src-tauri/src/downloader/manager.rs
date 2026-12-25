@@ -127,7 +127,7 @@ impl DownloadManager {
                 artist: track.artist,
                 album: None,
                 duration_secs: track.duration_secs,
-                thumbnail: None,
+                thumbnail: track.thumbnail,
                 url: link.to_string(),
                 service,
                 live: false,
@@ -218,13 +218,8 @@ impl DownloadManager {
             }
         }
 
-        // Try Lucida for streaming service links (FLAC lossless, no credentials).
-        if lucida::lucida_supports(&job.url) {
-            // Auto-obtain Cloudflare clearance if not yet available.
-            if self.cf_clearance.read().await.is_none() {
-                tracing::info!("Attempting automatic Lucida Cloudflare auth");
-                self.auto_lucida_auth(app).await;
-            }
+        // Try Lucida for streaming service links (only if cf_clearance was set manually).
+        if lucida::lucida_supports(&job.url) && self.cf_clearance.read().await.is_some() {
             if let Some(result) = self.try_lucida(id, app, &job, &download_dir).await {
                 self.stops.lock().await.remove(id);
                 match result {
@@ -287,7 +282,7 @@ impl DownloadManager {
         // fall back to yt-dlp. These must be downloaded from their native source.
         if lucida::lucida_supports(&job.url) || resolver::needs_resolution(&job.url) || job.service == Service::Deezer {
             self.stops.lock().await.remove(id);
-            let msg = "ไม่สามารถโหลดจาก streaming service ได้ — Lucida อาจถูก Cloudflare บล็อก หรือไม่พบเพลงใน Deezer";
+            let msg = "ไม่สามารถโหลดจาก streaming service นี้ได้ — ต้องตั้งค่า credentials ในหน้าตั้งค่า";
             tracing::warn!(id, url = %job.url, msg);
             self.update(id, app, |j| {
                 j.status = DownloadStatus::Failed;
@@ -390,54 +385,6 @@ impl DownloadManager {
     }
 
     // ── Lucida (FLAC lossless from streaming services) ──
-
-    async fn auto_lucida_auth(&self, app: &tauri::AppHandle) {
-        let window = match tauri::WebviewWindowBuilder::new(
-            app,
-            "lucida-auth",
-            tauri::WebviewUrl::External("https://lucida.to/".parse().unwrap()),
-        )
-        .title("Connecting…")
-        .inner_size(1.0, 1.0)
-        .visible(false)
-        .build()
-        {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!(%e, "Cannot open Lucida auth webview");
-                return;
-            }
-        };
-
-        let poll_js = r#"
-            (function() {
-                var iv = setInterval(function() {
-                    var m = document.cookie.match(/cf_clearance=([^;]+)/);
-                    if (m) {
-                        clearInterval(iv);
-                        window.__TAURI_INTERNALS__.invoke('downloader_set_cf_clearance', { cfClearance: m[1] });
-                    }
-                }, 1000);
-                setTimeout(function() { clearInterval(iv); }, 25000);
-            })();
-        "#;
-
-        // Wait for page to start loading, then inject
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        let _ = window.eval(poll_js);
-
-        // Wait up to 30 seconds for cf_clearance
-        for _ in 0..30 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            if self.cf_clearance.read().await.is_some() {
-                tracing::info!("Lucida Cloudflare auth succeeded");
-                let _ = window.close();
-                return;
-            }
-        }
-        tracing::warn!("Lucida Cloudflare auth timed out");
-        let _ = window.close();
-    }
 
     async fn try_lucida(
         &self,

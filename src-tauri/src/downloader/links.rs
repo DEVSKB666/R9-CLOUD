@@ -1,5 +1,4 @@
-//! Links from streaming apps. Their audio is encrypted, so a link is only used
-//! to learn which song it is; the song is then looked up on YouTube.
+//! Links from streaming apps: resolve a link to song metadata.
 
 use crate::downloader::types::Service;
 use anyhow::{bail, ensure, Context, Result};
@@ -11,6 +10,7 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub duration_secs: Option<f64>,
+    pub thumbnail: Option<String>,
 }
 
 /// The service a link belongs to, by its host name.
@@ -90,10 +90,14 @@ pub async fn track(link: &str, service: Service) -> Result<Track> {
         let (_, body) = get(format!("https://itunes.apple.com/lookup?id={id}&country={country}")).await?;
         let song = &serde_json::from_str::<serde_json::Value>(&body)?["results"][0];
         ensure!(song["wrapperType"] == "track", SINGLE_TRACK);
+        let thumbnail = song["artworkUrl100"]
+            .as_str()
+            .map(|u| u.replace("100x100bb", "600x600bb"));
         return Ok(Track {
             title: song["trackName"].as_str().context("No song at this link")?.into(),
             artist: song["artistName"].as_str().unwrap_or_default().into(),
             duration_secs: song["trackTimeMillis"].as_f64().map(|ms| ms / 1000.0),
+            thumbnail,
         });
     }
     if service == Service::Qobuz {
@@ -107,10 +111,15 @@ pub async fn track(link: &str, service: Service) -> Result<Track> {
     if service == Service::Deezer {
         let (_, body) = get(format!("https://api.deezer.com/track/{id}")).await?;
         let song: serde_json::Value = serde_json::from_str(&body)?;
+        let thumbnail = song["album"]["cover_big"]
+            .as_str()
+            .or_else(|| song["album"]["cover_medium"].as_str())
+            .map(String::from);
         return Ok(Track {
             title: song["title"].as_str().context("No song at this link")?.into(),
             artist: song["artist"]["name"].as_str().unwrap_or_default().into(),
             duration_secs: song["duration"].as_f64(),
+            thumbnail,
         });
     }
     from_page(service, &page)
@@ -142,6 +151,7 @@ fn apple_id(link: &str) -> Option<(String, String)> {
 /// Reads the song from the preview text a page offers to chat apps.
 fn from_page(service: Service, page: &str) -> Result<Track> {
     let title = meta(page, "og:title").unwrap_or_default();
+    let thumbnail = meta(page, "og:image");
     let (title, artist) = match service {
         Service::Spotify => {
             let about = meta(page, "og:description").unwrap_or_default();
@@ -161,7 +171,7 @@ fn from_page(service: Service, page: &str) -> Result<Track> {
         _ => (title, String::new()),
     };
     ensure!(!title.trim().is_empty(), "No song at this link");
-    Ok(Track { title, artist, duration_secs: None })
+    Ok(Track { title, artist, duration_secs: None, thumbnail })
 }
 
 fn meta(page: &str, property: &str) -> Option<String> {
