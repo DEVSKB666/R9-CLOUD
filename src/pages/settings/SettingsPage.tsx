@@ -5,6 +5,7 @@ import { UpdatesPanel } from "./UpdatesPanel";
 import { AboutPanel } from "./AboutPanel";
 import { ReadinessPanel } from "../../launch/Readiness";
 import { useEffects, type EffectsChoice } from "../../motion/EffectsProvider";
+import { SceneOptions } from "../../themes/ScenePicker";
 import { GlassButton } from "../../components/glassyui/glass-button";
 import { t, applyPreferences } from "../../lib/i18n";
 import { SAMPLE_VIEWS } from "../library/views";
@@ -177,6 +178,7 @@ export function SettingsPage({
                     </button>
                   ))}
                 </div>
+                <SceneOptions />
                 <div className="language-row">
                   <span className="language-row-label">{t("Language")}</span>
                   <LanguagePicker

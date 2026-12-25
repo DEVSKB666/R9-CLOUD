@@ -842,7 +842,6 @@
   "Short fades only": "เฟดสั้นๆ เท่านั้น",
   "Off": "ปิด",
   "No decorative motion": "ไม่มีการเคลื่อนไหวตกแต่ง",
-  "R9-CLOUD COLLECTION": "คลังเสียง R9-CLOUD",
   "New version available": "มีเวอร์ชันใหม่",
   "Update and restart": "อัปเดตและเปิดใหม่",
   "Updating…": "กำลังอัปเดต…",
@@ -1633,5 +1632,18 @@
   "Gallery view": "การ์ด",
   "Folder view": "โฟลเดอร์",
   "Find a pack": "ค้นหาแพ็ก",
-  "No packs found": "ไม่พบแพ็ก"
+  "No packs found": "ไม่พบแพ็ก",
+  "Evening sea": "ทะเลยามเย็น",
+  "Christmas": "คริสต์มาส",
+  "New Year": "ปีใหม่",
+  "Chinese New Year": "ตรุษจีน",
+  "Valentine": "วาเลนไทน์",
+  "Songkran": "สงกรานต์",
+  "Halloween": "ฮาโลวีน",
+  "Loy Krathong": "ลอยกระทง",
+  "Follow the festivals": "เปลี่ยนตามเทศกาล",
+  "The evening sea, and each festival in its season.": "ปกติเป็นทะเลยามเย็น ถึงเทศกาลแล้วเปลี่ยนให้เอง",
+  "Ambient sound": "เสียงบรรยากาศ",
+  "Ambient sound volume": "ระดับเสียงบรรยากาศ",
+  "It goes quiet while a sound plays, or while you work in another app.": "เงียบเองเมื่อเล่นเสียงตัวอย่าง หรือเมื่อสลับไปทำงานในแอปอื่น"
 }

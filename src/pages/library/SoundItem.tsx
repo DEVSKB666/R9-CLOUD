@@ -9,7 +9,6 @@ import type { Workspace } from "../../hooks/useWorkspace";
 import { hasWaveform, waveformCoverage } from "../../hooks/waveforms";
 import { time } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { instrumentArt } from "./instrumentArt";
 import type { Sample } from "../../lib/types";
 
 /** What a sound can do. One object for the whole list that never changes, so
@@ -213,8 +212,7 @@ export const SoundItem = memo(function SoundItem({
     return (
       <div className={`sample-card ${state}`} role="listitem" aria-setsize={total} aria-posinset={index + 1} {...root}>
         <div className="sample-card-face">
-          <PackArt small name={s.pack} color={s.color} coverAssetId={s.coverAssetId} />
-          <img className="sample-card-art" src={instrumentArt(s.instrument)} alt="" width={96} height={96} decoding="async" draggable={false} />
+          <PackArt name={s.pack} color={s.color} coverAssetId={s.coverAssetId} />
           <span className="sample-card-top">
             {check}
             {cloudState}

@@ -409,7 +409,7 @@ export function LibraryView({
           ))}
         </div>
       )}
-      <CatalogFilters w={w} instruments={w.page === "library" && !w.pack && (view === "list" || view === "gallery")} />
+      <CatalogFilters w={w} />
       {w.page === "library" && view !== "folder" && !filtered && !w.search && <FeaturedCollections w={w} />}
       {checked.length>0&&<div className="batch-prepare-toolbar"><PackPrepare ids={checked}/><button className="text-button" onClick={()=>setChecked([])}>ยกเลิกการเลือก</button></div>}
       <SmartSearchHint search={w.search} />

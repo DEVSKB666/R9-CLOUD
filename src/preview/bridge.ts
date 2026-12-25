@@ -10,7 +10,7 @@ const packs = [
   ["bloom", "After Hours", "violet", "Ambient"],
   ["vocal", "Vocal Fragments", "cyan", "Pop"],
   ["glass", "Glass Memories", "rose", "Electronic"],
-].map(([id, name, color, genre]) => ({ id, name, color, genre, count: 24, folders: ["Drums/Kicks", "Drums/Percussion", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Textures"] }));
+].map(([id, name, color, genre]) => ({ id, name, color, genre, coverAssetId: ["night", "ron", "dust", "glass"].includes(id) ? `cover-${id}` : null, count: 24, folders: ["Drums/Kicks", "Drums/Percussion", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Textures"] }));
 const instruments = ["Drums", "Bass", "Synth", "Keys", "Percussion", "FX"];
 const folderOf = ["Drums/Kicks", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Drums/Percussion", "Textures"];
 const names = [
@@ -53,6 +53,7 @@ const sounds: Sample[] = Array.from({ length: Math.max(1,Math.min(5000,Number(ne
     localAvailable: i % 3 === 0,
     ready: i % 3 === 0,
     color: p.color,
+    coverAssetId: p.coverAssetId,
     cloudState: i % 3 === 0 ? "downloaded" : "online",
     createdAt: 1700000000000 + i,
   };
@@ -109,6 +110,10 @@ export async function previewCall(
   const params = new URLSearchParams(location.search);
   const fixture = params.get("state");
   if (command === "get_settings") return { ...settings };
+  if (command === "cover_preview") {
+    const hue = [...String(args.id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+    return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${hue} 70% 58%)"/><stop offset="1" stop-color="hsl(${(hue + 70) % 360} 60% 22%)"/></linearGradient></defs><rect width="300" height="300" fill="url(#g)"/><circle cx="190" cy="120" r="78" fill="hsl(${(hue + 180) % 360} 80% 74%)"/><path d="M0 210 90 150 170 215 230 175 300 230V300H0Z" fill="#0008"/></svg>`)}`;
+  }
   if (command === "save_settings") {
     settings = { ...(args.settings as Settings) };
     return null;

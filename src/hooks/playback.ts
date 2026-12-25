@@ -109,6 +109,10 @@ export function usePlayback() {
     () => idle,
   );
 }
+/** Only whether a sound plays: does not re-render while the position moves. */
+export function usePlaying() {
+  return useSyncExternalStore(subscribe, () => snapshot.playing, () => false);
+}
 export function useSamplePlayback(id: string) {
   return useSyncExternalStore(
     subscribe,

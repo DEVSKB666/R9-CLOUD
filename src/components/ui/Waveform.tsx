@@ -2,6 +2,7 @@ import { t } from "../../lib/i18n";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { call, time } from "../../lib/api";
 import { WaveCanvas } from "./WaveCanvas";
+import { PackPoster } from "../art/PackPoster";
 import type { WaveformLevelV4 } from "../../hooks/waveforms";
 
 const COVER_RETRY_EVENT = "r9-covers-retry";
@@ -309,15 +310,6 @@ export const Waveform = memo(function Waveform({
     </div>
   );
 });
-/** Two letters for a pack without artwork: "DVRKCLOUD Melodic Bass" → "DM". */
-export function monogram(name: string): string {
-  const words = name
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .filter((w) => w && !/^(vol|the|of|and|sample|samples|pack|by)$/i.test(w));
-  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "").slice(0, 2)).toUpperCase();
-}
-
 export function PackArt({
   color = "mint",
   name = "",
@@ -391,16 +383,7 @@ export function PackArt({
       className={`pack-art ${color} ${small ? "small" : ""}`}
       aria-hidden="true"
     >
-      <div className="art-orbit" />
-      <div className="art-lines" />
-      {small && name && <span className="art-monogram">{monogram(name)}</span>}
-      {!small && (
-        <>
-          <span className="art-label">{t("R9-CLOUD COLLECTION")}</span>
-          <strong>{name}</strong>
-          <span className="art-number">{t("R9 / SOUND SERIES")}</span>
-        </>
-      )}
+      <PackPoster name={name || color} />
     </div>
   );
 }

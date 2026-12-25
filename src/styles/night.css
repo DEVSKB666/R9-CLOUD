@@ -1040,3 +1040,5 @@ textarea:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) { .settings-nav button { transition: none; } }
 .settings-nav button.active:not(:has(.tab-underline)) { background: var(--signal-soft); }
+
+.pack-card { align-self: start; }

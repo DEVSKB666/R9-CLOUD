@@ -927,129 +927,19 @@ a {
 }
 /* Original procedural cover art */
 .pack-art {
-  --art-1: #d73e67;
-  --art-2: #5d2344;
-  --art-3: #ffa7ad;
   position: relative;
   width: 100%;
   aspect-ratio: 1;
   border-radius: 13px;
   overflow: hidden;
-  background: linear-gradient(135deg, var(--art-1), var(--art-2));
   isolation: isolate;
   box-shadow: inset 0 0 0 1px #ffffff15;
-}
-.pack-art.mint {
-  --art-1: #3b7967;
-  --art-2: #183d3d;
-  --art-3: #c7e4c3;
-}
-.pack-art.amber {
-  --art-1: #bd7647;
-  --art-2: #63483b;
-  --art-3: #ffca8d;
-}
-.pack-art.sand {
-  --art-1: #a38c73;
-  --art-2: #514039;
-  --art-3: #e6d1a6;
-}
-.pack-art.blue {
-  --art-1: #506b98;
-  --art-2: #23354f;
-  --art-3: #9dcaec;
-}
-.pack-art.violet {
-  --art-1: #8673aa;
-  --art-2: #3f2b5c;
-  --art-3: #e1c5ef;
-}
-.pack-art.cyan {
-  --art-1: #3e8d93;
-  --art-2: #24434f;
-  --art-3: #b4e2db;
-}
-.pack-art .art-orbit {
-  position: absolute;
-  width: 85%;
-  height: 85%;
-  border-radius: 50%;
-  right: -22%;
-  top: -25%;
-  border: 28px solid var(--art-3);
-  opacity: 0.45;
-  transform: rotate(-20deg);
-  box-shadow:
-    0 0 0 18px #ffffff0b,
-    0 0 0 42px #ffffff08;
-}
-.pack-art .art-lines {
-  position: absolute;
-  inset: -20% -40%;
-  background: repeating-linear-gradient(
-    35deg,
-    transparent,
-    transparent 22px,
-    #ffffff0f 23px,
-    transparent 24px
-  );
-  transform: rotate(-15deg);
-}
-.pack-art::after {
-  content: "";
-  position: absolute;
-  width: 90%;
-  height: 60%;
-  bottom: -30%;
-  left: -20%;
-  border-radius: 50%;
-  background: var(--art-3);
-  filter: blur(25px);
-  opacity: 0.2;
-}
-.pack-art .art-label {
-  position: absolute;
-  top: 14px;
-  left: 14px;
-  right: 14px;
-  font-size: 8px;
-  letter-spacing: 1.4px;
-  color: #fff9;
-}
-.pack-art > strong {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 30px;
-  font-size: 24px;
-  line-height: 1.1;
-  font-weight: 550;
-  letter-spacing: -0.8px;
-  color: #fffc;
-  overflow-wrap: anywhere;
-}
-.pack-art .art-number {
-  position: absolute;
-  bottom: 14px;
-  left: 16px;
-  font-size: 7px;
-  color: #fffa;
-  letter-spacing: 1px;
 }
 .pack-art.small {
   width: 42px;
   min-width: 42px;
   height: 42px;
   border-radius: 9px;
-}
-.pack-art.small .art-orbit {
-  border-width: 7px;
-  box-shadow:
-    0 0 0 5px #ffffff15,
-    0 0 0 10px #ffffff08;
-}
-.pack-art.small::after {
-  filter: none;
 }
 /* Library controls and windowed rows */
 .library-toolbar {
@@ -3094,20 +2984,6 @@ a {
   .pack-caption small {
     font-size: calc(12px * var(--font-scale));
   }
-  .pack-art > strong {
-    font-size: 20px;
-    left: 12px;
-    right: 12px;
-  }
-  .pack-art .art-label {
-    font-size: 6px;
-    top: 12px;
-    left: 12px;
-  }
-  .pack-art .art-number {
-    left: 12px;
-    font-size: 6px;
-  }
   .panel {
     padding: 18px;
     border-radius: 14px;
@@ -3429,12 +3305,6 @@ a {
   }
 }
 
-.pack-art > strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 
 .waveform-pending {
   color: var(--dim);
@@ -3603,7 +3473,7 @@ a {
 @media (max-height:700px) {
   .pack-detail-hero {padding:10px;margin-bottom:10px;flex-shrink:0;}
   .pack-detail-hero > .pack-art {width:64px;height:64px;flex-basis:64px;}
-  .pack-detail-hero .art-label,.pack-detail-hero .art-number,.pack-detail-hero span {display:none;}
+  .pack-detail-hero span {display:none;}
   .pack-detail-hero h2 {font-size:17px;margin:2px 0;}
   /* Sound types stay on short screens (Windows at 125-150% scale): one scrolling row. */
   .catalog-tags {flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:thin;}
@@ -4613,20 +4483,6 @@ body { line-height:1.6; }
 .import-worker-status h3,.import-worker-status p { margin:0; }
 .import-worker-status p,.import-worker-status > span { color:var(--muted); }
 
-/* A small pack art without a cover: the pack's initials on its colour. */
-.pack-art .art-monogram {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  font-family: var(--font-display, inherit);
-  font-size: 0.82em;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: rgb(255 255 255 / 0.92);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
-}
 
 /* A pack that just arrived: its cover, its name, and a way in. */
 .toast-card.pack-toast {

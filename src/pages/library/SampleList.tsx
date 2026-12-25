@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Delivery } from "../../app/shell/SoundActions";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -7,6 +7,16 @@ import { t } from "../../lib/i18n";
 import type { Sample, SampleView } from "../../lib/types";
 import { SoundItem, type ItemActions } from "./SoundItem";
 import { cardColumns, estimateRow } from "./views";
+
+/** The edge of a card is brightest beside the pointer (after React Bits' BorderGlow).
+    One listener for the grid; only the card under the pointer is touched. */
+function lightEdge(event: PointerEvent) {
+  const card = (event.target as Element).closest<HTMLElement>(".sample-card");
+  if (!card) return;
+  const box = card.getBoundingClientRect();
+  card.style.setProperty("--gx", `${event.clientX - box.left}px`);
+  card.style.setProperty("--gy", `${event.clientY - box.top}px`);
+}
 
 /** The scrolling list of sounds. It is its own component so that scrolling draws
     only the list again, not the filters, covers and folder tree around it. */
@@ -133,7 +143,7 @@ export function SampleList({ w, delivery, onDetails, view, checked, onCheck }: {
           ))}
         </div>
       )}
-      <div ref={attachScroll} className="sample-scroll">
+      <div ref={attachScroll} className="sample-scroll" onPointerMove={gallery ? lightEdge : undefined}>
         {w.loading && !w.samples.length ? (
           <div className="sample-skeletons" role="status" aria-label={t("Loading sounds")}>
             {Array.from({ length: 8 }, (_, i) => (

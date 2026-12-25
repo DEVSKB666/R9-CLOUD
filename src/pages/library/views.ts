@@ -20,7 +20,7 @@ export function cardColumns(width: number): number {
 
 /** First guess of a line's height; the real one is measured once it is on screen. */
 export function estimateRow(view: SampleView, density?: Settings["density"]): number {
-  if (view === "gallery") return 232;
+  if (view === "gallery") return 256;
   if (view === "compact") return 36;
   return density === "compact" ? 52 : 62;
 }

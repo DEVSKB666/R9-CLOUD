@@ -264,20 +264,6 @@ it("keeps the folder tree in reach when a folder is empty, and leaves it out of 
   expect(screen.queryByRole("button", { name: t("Folder view") })).toBeNull();
 });
 
-it("filters by instrument from the picture shelf and clears it with a second click", async () => {
-  const w = inView("list");
-  const props = { delivery: delivery(), onDetails: vi.fn() };
-  const { rerender } = render(<LibraryView w={w} {...props} />);
-  const last = () => (vi.mocked(w.setQuery).mock.calls.at(-1)![0] as (q: typeof w.query) => typeof w.query)(w.query);
-  const tile = () => within(screen.getByRole("group", { name: t("Instruments") })).getByRole("button", { name: new RegExp(t("Drums")) });
-  await userEvent.click(tile());
-  expect(last()).toEqual(expect.objectContaining({ instrument: "Drums", offset: 0 }));
-  rerender(<LibraryView w={{ ...w, query: { ...w.query, instrument: "Drums" } } as Workspace} {...props} />);
-  expect(tile().getAttribute("aria-pressed")).toBe("true");
-  await userEvent.click(tile());
-  expect(last().instrument).toBeUndefined();
-});
-
 it("uses the current workspace from rows that were not drawn again", async () => {
   const w = inView("list");
   const props = { delivery: delivery(), onDetails: vi.fn() };

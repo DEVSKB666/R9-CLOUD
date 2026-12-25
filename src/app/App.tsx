@@ -25,9 +25,10 @@ import { setAiResult } from "../lib/search/aiSearch";
 import { useDelivery } from "../hooks/useDelivery";
 import { onSignInNeeded } from "../lib/account";
 import { useWindowLayout } from "../hooks/useWindowLayout";
-import { controlPlayback, usePlayback } from "../hooks/playback";
+import { controlPlayback } from "../hooks/playback";
+import { SceneStage } from "../themes/SceneStage";
+import { ScenePicker } from "../themes/ScenePicker";
 import { useEffects } from "../motion/EffectsProvider";
-const Aurora = lazy(() => import("../components/reactbits/Aurora"));
 import { AnimatedList, ClickSpark, Dock, GradientText } from "../components/reactbits";
 import { brand } from "../launch/members";
 // Settings and sign-in load on demand so the library opens fast.
@@ -153,7 +154,7 @@ export default function App() {
 
   return (
     <ClickSpark>
-    <NightStage />
+    <SceneStage />
     <div
       className="app"
       data-layout={layout.mode}
@@ -279,6 +280,7 @@ export default function App() {
                 <AnimatedIcon name="refresh" size={17} />
               )}
             </IconButton>
+            <ScenePicker />
             <GlassPopover
               label="Notifications"
               open={notificationsOpen}
@@ -509,28 +511,6 @@ export default function App() {
       )}
     </div>
     </ClickSpark>
-  );
-}
-/** Aurora backdrop that brightens and speeds up while a sound plays. */
-function NightStage() {
-  const { level, visible } = useEffects();
-  const { playing } = usePlayback();
-  return (
-    <div className="night-stage" data-playing={playing} aria-hidden="true">
-      <div className="night-stage-static" />
-      {level === "full" && (
-        <Suspense fallback={null}>
-        <Aurora
-          colorStops={playing ? ["#3A2E8C", "#7CF0D6", "#FFB23F"] : ["#2A2170", "#3A2E8C", "#FFB23F"]}
-          amplitude={playing ? 1.35 : 0.85}
-          blend={0.55}
-          speed={playing ? 1.6 : 0.5}
-          paused={!visible}
-          still={!playing}
-        />
-        </Suspense>
-      )}
-    </div>
   );
 }
 function PageTransition({ id, children }: { id: string; children: ReactNode }) {
