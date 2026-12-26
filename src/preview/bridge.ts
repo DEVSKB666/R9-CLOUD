@@ -190,7 +190,7 @@ export async function previewCall(
       ? { status: "closed", project: null, live: false, restart: false }
       : { status: "open", live: true, restart: false, project: { name: "PROJECT 136", bpm: 124, key: "A minor", modified: Date.now() } };
   if (command === "project_match_recent")
-    return [["Night Drive", 128, "F minor"], ["ขึ้นใจ", 92, "C major"], ["Bangkok House", 126, "D minor"]].map(([name, bpm, key], i) => ({ name, bpm, key, modified: Date.now() - i * 9e7 }));
+    return [["PROJECT 136 X EDIT vocal chop final master v2", 136, "F minor"], ["PROJECT 136 X EDIT vocal chop final master v3", 136, "C major"], ["Bangkok House", 126, "D minor"]].map(([name, bpm, key], i) => ({ name, bpm, key, modified: Date.now() - i * 9e7 }));
   if (command === "project_match_pick") return { name: "SKB ID", bpm: 118, key: "E minor", modified: Date.now() };
   if (command === "matching_packs")
     return packs.map((p) => ({ id: p.id, count: sounds.filter((s) => s.packId === p.id && fits(s, args.query as Query)).length })).filter((p) => p.count).sort((a, b) => b.count - a.count);

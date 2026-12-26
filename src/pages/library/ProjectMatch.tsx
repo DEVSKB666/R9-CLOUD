@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, FolderOpen, Link2, LoaderCircle, RefreshCw } from "lucide-react";
 import { GlassPopover, IconButton } from "../../components/ui/Primitives";
-import { GlassButton } from "../../components/glassyui/glass-button";
 import { Toggle } from "../../components/ui/PageSections";
 import { PackArt } from "../../components/ui/Waveform";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -171,9 +170,9 @@ function Panel({ w, s, close }: { w: Workspace; s: MatchState; close: () => void
         </div>
       )}
       <div className="project-action">{on ? (
-        <GlassButton lens={false} className="button secondary" onClick={() => { patch({ ...NO_MATCH, sort: undefined }); close(); }}>{t("Stop matching")}</GlassButton>
+        <button type="button" className="button secondary" onClick={() => { patch({ ...NO_MATCH, sort: undefined }); close(); }}>{t("Stop matching")}</button>
       ) : (
-        <GlassButton lens={false} className="button primary" disabled={!ready} onClick={() => { patch({ ...matchQuery(s), sort: "match" }); close(); }}>{t("Show sounds that fit")}</GlassButton>
+        <button type="button" className="button primary" disabled={!ready} onClick={() => { patch({ ...matchQuery(s), sort: "match" }); close(); }}>{t("Show sounds that fit")}</button>
       )}</div>
     </div>
   );
