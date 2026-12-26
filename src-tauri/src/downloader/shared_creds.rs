@@ -33,7 +33,7 @@ pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCr
         .build()?;
 
     let resp: ServerCreds = client
-        .get(&url)
+        .get(url)
         .send()
         .await
         .context("fetch shared credentials")?
