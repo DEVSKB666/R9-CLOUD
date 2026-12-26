@@ -57,6 +57,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   const [installing, setInstalling] = useState(false);
   const [folder, setFolder] = useState("");
   const [extInfo, setExtInfo] = useState<ExtensionInfo | null>(null);
+  const [credServices, setCredServices] = useState<Set<string>>(new Set());
   const [showPlatforms, setShowPlatforms] = useState(false);
   const latest = useRef(0);
 
@@ -66,6 +67,12 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
     invoke<{ ready: boolean }>("downloader_status").then((s) => setReady(s.ready)).catch(() => setReady(false));
     invoke<string>("downloader_get_dir").then(setFolder).catch(() => {});
     invoke<ExtensionInfo>("downloader_list_extensions").then(setExtInfo).catch(() => {});
+    invoke<Record<string, boolean>>("downloader_creds_status").then((status) => {
+      const active = new Set<string>();
+      for (const [svc, has] of Object.entries(status)) if (has) active.add(svc);
+      if (active.has("deezer")) { active.add("spotify"); active.add("apple_music"); }
+      setCredServices(active);
+    }).catch(() => {});
     const stops = [
       listen<DownloadJob>("downloader:job", ({ payload }) =>
         setJobs((all) =>
@@ -83,7 +90,7 @@ export default function DownloadsPage({ notify }: { notify: (msg: string, error?
   const link = linkService(query);
   const hasExtensions = (extInfo?.extensions.length ?? 0) > 0;
   const directServices = new Set(extInfo?.services ?? []);
-  const isDirectService = (svc: StreamingService) => directServices.has(svc) || YT_SEARCHABLE.includes(svc) || svc === "bandcamp";
+  const isDirectService = (svc: StreamingService) => directServices.has(svc) || credServices.has(svc) || YT_SEARCHABLE.includes(svc) || svc === "bandcamp";
 
   const find = useCallback(
     async (text: string) => {

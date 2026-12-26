@@ -24,14 +24,16 @@ struct ServerCreds {
     qobuz_app_secret: Option<String>,
 }
 
-pub async fn fetch_and_merge(api_url: &str, local: &StreamingCredentials) -> Result<StreamingCredentials> {
-    let url = format!("{}/v1/dl/creds", api_url.trim_end_matches('/'));
+const PRODUCTION_URL: &str = "https://samplevault-api.r9clubradio.com/v1/dl/creds";
+
+pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCredentials> {
+    let url = PRODUCTION_URL;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
     let resp: ServerCreds = client
-        .get(&url)
+        .get(url)
         .send()
         .await
         .context("fetch shared credentials")?
