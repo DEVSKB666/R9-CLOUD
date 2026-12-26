@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Music } from "lucide-react";
 import { useState } from "react";
 import { PageHeader, QueryError } from "@/components/page";
+import type { Tone } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelHeader, Skeleton } from "@/components/ui/panel";
@@ -52,11 +53,11 @@ function formatDate(ts: number): string {
   });
 }
 
-function statusVariant(s: string): "success" | "danger" | "warning" | "default" {
+function statusTone(s: string): Tone {
   if (s === "completed") return "success";
-  if (s === "failed") return "danger";
+  if (s === "failed") return "destructive";
   if (s === "started") return "warning";
-  return "default";
+  return "neutral";
 }
 
 function statusLabel(s: string): string {
@@ -83,11 +84,9 @@ export default function DownloadLogsPage() {
     <>
       <PageHeader title="ประวัติดาวน์โหลด" />
       <Panel>
-        <PanelHeader>
-          <div className="flex items-center justify-between w-full">
-            <span className="text-sm text-zinc-500">
-              ทั้งหมด {total.toLocaleString()} รายการ
-            </span>
+        <PanelHeader
+          title={`ทั้งหมด ${total.toLocaleString()} รายการ`}
+          actions={
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
@@ -109,8 +108,8 @@ export default function DownloadLogsPage() {
                 <ChevronRight className="h-4 w-4" />
               </Button>
             </div>
-          </div>
-        </PanelHeader>
+          }
+        />
 
         {isLoading && <Skeleton className="h-64" />}
         {error && <QueryError error={error} />}
@@ -157,9 +156,7 @@ export default function DownloadLogsPage() {
                     <td className="py-2 px-3 capitalize">{log.service || "-"}</td>
                     <td className="py-2 px-3">{log.quality || "-"}</td>
                     <td className="py-2 px-3">
-                      <StatusBadge variant={statusVariant(log.status)}>
-                        {statusLabel(log.status)}
-                      </StatusBadge>
+                      <StatusBadge tone={statusTone(log.status)} label={statusLabel(log.status)} />
                     </td>
                     <td className="py-2 px-3 uppercase">{log.file_format || "-"}</td>
                     <td className="py-2 px-3">{formatBytes(log.file_size_bytes)}</td>
