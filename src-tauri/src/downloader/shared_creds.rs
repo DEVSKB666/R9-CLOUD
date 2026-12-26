@@ -25,15 +25,20 @@ struct ServerCreds {
 }
 
 const PRODUCTION_URL: &str = "https://samplevault-api.r9clubradio.com/v1/dl/creds";
+const LOG_URL: &str = "https://samplevault-api.r9clubradio.com/v1/dl/log";
 
-pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCredentials> {
-    let url = PRODUCTION_URL;
+pub async fn fetch_and_merge(
+    local: &StreamingCredentials,
+    access_token: Option<&str>,
+) -> Result<StreamingCredentials> {
+    let token = access_token.context("Sign in required to fetch download credentials")?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
     let resp: ServerCreds = client
-        .get(url)
+        .get(PRODUCTION_URL)
+        .bearer_auth(token)
         .send()
         .await
         .context("fetch shared credentials")?
@@ -90,4 +95,64 @@ pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCr
             resp.qobuz_app_secret.unwrap_or_default()
         },
     })
+}
+
+/// Report a download start to the server.
+pub async fn log_download_start(
+    access_token: &str,
+    track_title: &str,
+    artist: &str,
+    service: &str,
+    quality: &str,
+    source_url: &str,
+) -> Result<i64> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let resp: serde_json::Value = client
+        .post(LOG_URL)
+        .bearer_auth(access_token)
+        .json(&serde_json::json!({
+            "track_title": track_title,
+            "artist": artist,
+            "service": service,
+            "quality": quality,
+            "source_url": source_url,
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(resp["id"].as_i64().unwrap_or(0))
+}
+
+/// Update download log status (completed/failed).
+pub async fn log_download_update(
+    access_token: &str,
+    log_id: i64,
+    status: &str,
+    error_message: &str,
+    file_format: &str,
+    file_size_bytes: i64,
+    duration_ms: i64,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    client
+        .put(LOG_URL)
+        .bearer_auth(access_token)
+        .json(&serde_json::json!({
+            "id": log_id,
+            "status": status,
+            "error_message": error_message,
+            "file_format": file_format,
+            "file_size_bytes": file_size_bytes,
+            "duration_ms": duration_ms,
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
 }

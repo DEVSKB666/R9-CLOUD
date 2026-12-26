@@ -226,6 +226,8 @@ impl AppState {
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (project_assets.bpm/audio_key) is missing — apply deploy/admin-postgres.sql: {e}"))?;
             sqlx::query("SELECT token,project_id,revoked FROM project_shares LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 025) is missing: {e}"))?;
+            sqlx::query("SELECT id,user_id,user_email,track_title,status FROM download_logs LIMIT 0")
+                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 026 download_logs) is missing: {e}"))?;
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
@@ -523,7 +525,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
         .route("/v1/dl/creds", get(download_creds::get_creds))
+        .route("/v1/dl/log", post(download_creds::log_download).put(download_creds::update_download_log))
         .route("/v1/admin/download-creds", get(download_creds::admin_get).put(download_creds::admin_set))
+        .route("/v1/admin/download-logs", get(download_creds::admin_logs))
         .route("/v1/support/reports", post(support::report))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
