@@ -36,6 +36,8 @@ pub struct DownloadManager {
     pub creds: RwLock<StreamingCredentials>,
     /// Cloudflare clearance cookie for Lucida.
     pub cf_clearance: RwLock<Option<String>>,
+    /// User access token for authenticated API calls.
+    pub access_token: RwLock<Option<String>>,
 }
 
 impl DownloadManager {
@@ -56,6 +58,7 @@ impl DownloadManager {
             history_lock: Mutex::default(),
             creds: RwLock::new(creds),
             cf_clearance: RwLock::new(None),
+            access_token: RwLock::new(None),
         }
     }
 
@@ -67,11 +70,17 @@ impl DownloadManager {
         self.creds.read().await.clone()
     }
 
+    /// Store the user's access token for authenticated server calls.
+    pub async fn set_access_token(&self, token: Option<String>) {
+        *self.access_token.write().await = token;
+    }
+
     /// Fetch shared credentials from the R9-CLOUD server and merge with local.
-    /// Called once on app startup — silent on failure.
+    /// Requires a valid access token (user must be signed in).
     pub async fn init_shared_creds(&self) {
+        let token = self.access_token.read().await.clone();
         let local = self.creds.read().await.clone();
-        match shared_creds::fetch_and_merge(&local).await {
+        match shared_creds::fetch_and_merge(&local, token.as_deref()).await {
             Ok(merged) => {
                 let changed = merged.has_deezer() != local.has_deezer()
                     || merged.has_tidal() != local.has_tidal()
@@ -82,7 +91,7 @@ impl DownloadManager {
                 *self.creds.write().await = merged;
             }
             Err(e) => {
-                tracing::debug!(%e, "Could not fetch shared credentials (this is normal if not configured)");
+                tracing::debug!(%e, "Could not fetch shared credentials (sign in required)");
             }
         }
     }
@@ -219,12 +228,25 @@ impl DownloadManager {
         let download_dir = self.download_dir.read().await.clone();
         tokio::fs::create_dir_all(&download_dir).await.ok();
 
+        // Log download start to server (fire-and-forget).
+        let log_id = if let Some(token) = self.access_token.read().await.clone() {
+            let quality_str = format!("{:?}", job.quality);
+            let service_str = format!("{}", job.service);
+            shared_creds::log_download_start(
+                &token, &job.title, &job.artist, &service_str, &quality_str, &job.url,
+            )
+            .await
+            .unwrap_or(0)
+        } else {
+            0
+        };
+
         // Try Flacora extensions first (direct streaming download).
         if let Some(file) = self.try_flacora(id, app, &job, &download_dir, &stop).await {
             self.stops.lock().await.remove(id);
             match file {
                 Ok(path) => {
-                    self.finish_success(id, app, &job, &path).await;
+                    self.finish_success(id, app, &job, &path, log_id).await;
                     return;
                 }
                 Err(e) if e.to_string() == "cancelled" => {
@@ -244,7 +266,7 @@ impl DownloadManager {
                 self.stops.lock().await.remove(id);
                 match result {
                     Ok((file, _cover)) => {
-                        self.finish_success(id, app, &job, &file).await;
+                        self.finish_success(id, app, &job, &file, log_id).await;
                         return;
                     }
                     Err(e) => {
@@ -274,7 +296,7 @@ impl DownloadManager {
             self.stops.lock().await.remove(id);
             match native {
                 Ok((file, _cover)) => {
-                    self.finish_success(id, app, &job, &file).await;
+                    self.finish_success(id, app, &job, &file, log_id).await;
                     return;
                 }
                 Err(e) => {
@@ -289,7 +311,7 @@ impl DownloadManager {
             self.stops.lock().await.remove(id);
             match result {
                 Ok((file, _cover)) => {
-                    self.finish_success(id, app, &job, &file).await;
+                    self.finish_success(id, app, &job, &file, log_id).await;
                     return;
                 }
                 Err(e) => {
@@ -304,6 +326,7 @@ impl DownloadManager {
             self.stops.lock().await.remove(id);
             let msg = "โหลดไม่สำเร็จ — เพลงนี้อาจจำกัดภูมิภาค ลองเพลงอื่นหรือตั้งค่า credentials ในหน้าตั้งค่า";
             tracing::warn!(id, url = %job.url, msg);
+            self.log_failure(log_id, msg).await;
             self.update(id, app, |j| {
                 j.status = DownloadStatus::Failed;
                 (j.speed, j.eta_secs) = (None, None);
@@ -330,7 +353,7 @@ impl DownloadManager {
 
         match result {
             Ok(file) => {
-                self.finish_success(id, app, &job, &file).await;
+                self.finish_success(id, app, &job, &file, log_id).await;
             }
             Err(e) if e.to_string() == ytdlp::CANCELLED => {
                 self.jobs.write().await.remove(id);
@@ -338,6 +361,7 @@ impl DownloadManager {
             }
             Err(e) => {
                 tracing::warn!(id, error = %e, "Download failed");
+                self.log_failure(log_id, &e.to_string()).await;
                 self.update(id, app, |j| {
                     j.status = DownloadStatus::Failed;
                     (j.speed, j.eta_secs) = (None, None);
@@ -473,7 +497,7 @@ impl DownloadManager {
         )
     }
 
-    async fn finish_success(&self, id: &str, app: &tauri::AppHandle, job: &DownloadJob, file: &Path) {
+    async fn finish_success(&self, id: &str, app: &tauri::AppHandle, job: &DownloadJob, file: &Path, log_id: i64) {
         let file_size = tokio::fs::metadata(file).await.map_or(0, |m| m.len());
         let format = file
             .extension()
@@ -486,7 +510,7 @@ impl DownloadManager {
             album: job.album.clone(),
             service: job.service,
             quality: job.quality,
-            format,
+            format: format.clone(),
             file_path: file.to_string_lossy().into_owned(),
             file_size,
             thumbnail: job.thumbnail.clone(),
@@ -499,6 +523,13 @@ impl DownloadManager {
                 tracing::warn!(%e, "Failed to save history entry");
             }
         }
+        if log_id > 0 {
+            if let Some(token) = self.access_token.read().await.clone() {
+                let _ = shared_creds::log_download_update(
+                    &token, log_id, "completed", "", &format, file_size as i64, 0,
+                ).await;
+            }
+        }
         self.update(id, app, |j| {
             j.status = DownloadStatus::Done;
             j.progress = 1.0;
@@ -506,6 +537,16 @@ impl DownloadManager {
             j.output_path = Some(entry.file_path.clone());
         })
         .await;
+    }
+
+    async fn log_failure(&self, log_id: i64, error: &str) {
+        if log_id > 0 {
+            if let Some(token) = self.access_token.read().await.clone() {
+                let _ = shared_creds::log_download_update(
+                    &token, log_id, "failed", error, "", 0, 0,
+                ).await;
+            }
+        }
     }
 
     // ── Native downloaders ──
