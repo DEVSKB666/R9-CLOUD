@@ -24,15 +24,8 @@ struct ServerCreds {
     qobuz_app_secret: Option<String>,
 }
 
-fn server_url() -> String {
-    let base = option_env!("R9_API_URL")
-        .or(option_env!("SAMPLEVAULT_API_URL"))
-        .unwrap_or("http://127.0.0.1:8787");
-    format!("{}/v1/dl/creds", base.trim_end_matches('/'))
-}
-
-pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCredentials> {
-    let url = server_url();
+pub async fn fetch_and_merge(api_url: &str, local: &StreamingCredentials) -> Result<StreamingCredentials> {
+    let url = format!("{}/v1/dl/creds", api_url.trim_end_matches('/'));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
