@@ -49,6 +49,7 @@ import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
 import { AnimatedIcon, type AnimatedIconName } from "../components/icons/AnimatedIcon";
 import { LibraryView } from "../pages/library/LibraryView";
+import { useFlTempo } from "../pages/library/matchState";
 import { AccountMenu } from "./shell/AccountMenu";
 import { SyncBar } from "./shell/SyncBar";
 import { Player } from "./shell/Player";
@@ -58,6 +59,7 @@ import { UpdateBanner } from "./shell/UpdateBanner";
 import { RequiredUpdate } from "./shell/RequiredUpdate";
 import { WindowControls } from "./shell/WindowControls";
 import { CommandPalette } from "./shell/CommandPalette";
+import { Assistant, AssistantButton } from "./assistant/Assistant";
 import {
   GlassPopover,
   IconButton,
@@ -65,6 +67,7 @@ import {
 } from "../components/ui/Primitives";
 export default function App() {
   const w = useWorkspace();
+  useFlTempo();
   const delivery = useDelivery(w.notify, w.refreshAll);
   const layout = useWindowLayout();
   const [signIn, setSignIn] = useState(false),
@@ -72,6 +75,7 @@ export default function App() {
     [collapsed, setCollapsed] = useState(false),
     [inspectorOpen, setInspectorOpen] = useState(false),
     [notificationsOpen, setNotificationsOpen] = useState(false),
+    [assistantOpen, setAssistantOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
   // What a guest was doing when asked to sign in; it continues afterwards.
   const afterSignIn = useRef<(() => void) | undefined>(undefined);
@@ -257,6 +261,7 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <AssistantButton w={w} open={assistantOpen} onToggle={() => setAssistantOpen((v) => !v)} />
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -435,6 +440,16 @@ export default function App() {
           </div>
         )}
       </div>
+      <Assistant
+        w={w}
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        delivery={delivery}
+        onDetails={(sample) => {
+          if (!soundsPage) navigate("library");
+          details(sample);
+        }}
+      />
       <Player w={w} delivery={delivery} />
       {inlineInspector && w.selected && (
         <aside className="inspector">

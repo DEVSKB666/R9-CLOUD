@@ -358,6 +358,23 @@ export async function previewCall(
     last = performance.now();
     return null;
   }
+  if (command === "remote_request" && args.path === "/v1/ai/chat") {
+    // UI preview only: a canned answer, with real searches over the fixtures.
+    const { messages } = args.body as { messages: { content: string }[] };
+    const asked = messages.at(-1)!.content;
+    await new Promise((done) => setTimeout(done, 900));
+    if (/error|พัง/i.test(asked)) throw new Error("The model returned an answer the server cannot use");
+    const none = { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" };
+    if (/เทคนิค|tip/i.test(asked)) return { reply: "ตัดย่านต่ำของเบสลงเล็กน้อยตรงจังหวะที่คิกลง แล้วใช้ sidechain สั้นๆ ให้คิกโผล่ชัด", play: false, searches: [] };
+    return {
+      reply: "เริ่มจากกลองที่จังหวะแน่น แล้ววางเบสหนาๆ ไว้ข้างใต้ ลองฟังสองกลุ่มนี้ก่อน",
+      play: /เปิด|play/i.test(asked),
+      searches: [
+        { title: "กลองจังหวะแน่น", filters: { ...none, instruments: ["Drums"] } },
+        { title: "เบสหนาๆ", filters: { ...none, instruments: ["Bass"], bpmMin: 120, bpmMax: 128, key: "A minor", text: "deep" } },
+      ],
+    };
+  }
   if (command === "remote_request" && args.method === "GET") {
     const path = String(args.path);
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};

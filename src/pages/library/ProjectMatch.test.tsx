@@ -7,7 +7,7 @@ import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Query } from "../../lib/types";
 import { ProjectMatch } from "./ProjectMatch";
-import { askFl, matchQuery, resetMatch, type MatchState } from "./matchState";
+import { askFl, heardFl, matchQuery, resetMatch, type MatchState } from "./matchState";
 
 vi.mock("../../lib/api", async (original) => ({ ...(await original<typeof import("../../lib/api")>()), call: vi.fn() }));
 
@@ -50,7 +50,7 @@ it("matches the project open in FL Studio, and follows its tempo", async () => {
   expect(query.matchKey).toBeUndefined();
   fl = open(150);
   await act(() => askFl());
-  expect(query.matchBpm).toBe(150);
+  await waitFor(() => expect(query.matchBpm).toBe(150));
   // FL closed: the tempo in use stays.
   fl = { status: "closed", project: null, live: false, restart: false };
   await act(() => askFl());
@@ -92,6 +92,23 @@ it("resetting the filters ends the match", async () => {
   fl = open(155);
   await act(() => askFl());
   expect(query.matchBpm).toBeUndefined();
+});
+
+it("shows and follows FL's tempo as it changes, with no project saved or opened", async () => {
+  fl = open(98, { project: { name: "", bpm: 98, key: null, modified: 0 } });
+  render(<Host />);
+  act(() => heardFl({ bpm: 98, name: "" }));
+  const button = screen.getByRole("button", { name: t("Match my project") });
+  expect(button.textContent).toContain("98 BPM");
+  expect(query.matchBpm).toBeUndefined(); // telling is not filtering
+  await openPanel();
+  await screen.findByText(t("New project in FL Studio"));
+  await show();
+  expect(query.matchBpm).toBe(98);
+  for (const bpm of [99, 100, 101]) act(() => heardFl({ bpm, name: "" }));
+  expect(button.textContent).toContain("101 BPM");
+  expect(query.matchBpm).toBe(98); // the knob still turns
+  await waitFor(() => expect(query.matchBpm).toBe(101));
 });
 
 it("a tempo no project has is not searched for", () => {

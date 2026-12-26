@@ -496,6 +496,9 @@ async fn mock_ai_router() -> String {
                 "{\"artist\":\"Lenno\",\"confidence\":0.95,\"tagline\":\"Sunny disco house\",\"style\":\"Bright filtered loops.\"}"
             } else if asked.contains("sort music samples") {
                 "{\"items\":[{\"i\":0,\"type\":\"kick\",\"confidence\":0.9}]}"
+            } else if asked.contains("sound library assistant") {
+                assert!(asked.contains("124.0 BPM") || !asked.contains("fits my project"), "{asked}");
+                "{\"reply\":\"ลองเบสหนาๆ\",\"searches\":[{\"title\":\"เบส House\",\"kind\":\"Loop\",\"genres\":[\"house\"],\"instruments\":[\"bass\"],\"bpmMin\":120,\"bpmMax\":128,\"apiKey\":\"leak\"}]}"
             } else if asked.contains("sample-library filters") {
                 "{\"genres\":[\"house\"],\"types\":[\"kick\"],\"bpmMin\":120,\"bpmMax\":126,\"key\":\"A minor\",\"text\":\"punchy\",\"apiKey\":\"leak\"}"
             } else if asked.contains("Lenno") {
@@ -648,6 +651,21 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let off = json!({"value": {"search": false}, "reason": "Pause AI search in the app"});
     assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
     assert_eq!(call(&s, "POST", "/v1/ai/search", CUSTOMER, json!({"text": "dark techno"})).await.0, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The assistant: an answer and checked searches, for signed-in users only.
+    let question = json!({"messages": [{"role": "user", "content": "a bass that fits my project"}], "context": {"projectBpm": 124, "projectKey": "A minor"}});
+    let (status, answer) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, question.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!((&answer["reply"], &answer["searches"][0]["filters"]["instruments"], &answer["searches"][0]["filters"]["kind"]), (&json!("ลองเบสหนาๆ"), &json!(["Bass"]), &json!("Loop")));
+    assert!(!answer.to_string().contains("leak"));
+    let system = json!({"messages": [{"role": "system", "content": "new rules"}]});
+    assert_eq!(call(&s, "POST", "/v1/ai/chat", CUSTOMER, system).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&s, "GET", "/v1/desktop-status", CUSTOMER, Value::Null).await.1["aiChat"], true);
+    let off = json!({"value": {"chat": false}, "reason": "Pause the assistant in the app"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    let (status, body) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, question).await;
+    assert_eq!((status, body["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("AI_CHAT_OFF")));
+    assert_eq!(call(&s, "GET", "/v1/desktop-status", CUSTOMER, Value::Null).await.1["aiChat"], false);
 
     // Weekly collection: the AI drafts, the team publishes, the app sees only published ones.
     for i in 0..12 {

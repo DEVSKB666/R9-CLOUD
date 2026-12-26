@@ -1,7 +1,9 @@
 // The project the library is matched to: where its tempo came from, and how close
 // a sound has to be. The match itself is part of the search query (matchBpm…), so
 // lists, counts and "Reset filters" all follow it.
-import { useSyncExternalStore } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useSyncExternalStore } from "react";
 import { call } from "../../lib/api";
 import type { Query } from "../../lib/types";
 
@@ -86,11 +88,42 @@ export async function askFl(take = false) {
   if (take) set({ status: "checking" });
   const reply = await call<OpenProject>("project_match_open").catch((): OpenProject => ({ status: "closed", project: null, live: false, restart: false }));
   if (mine !== asked) return;
-  set({ status: reply.status, restart: reply.restart });
+  set({ status: reply.status, restart: reply.restart, live: reply.live && (take || state.source === null || state.source === "fl") });
   if (!reply.project || !(take || state.source === null || state.source === "fl")) return;
   // FL open without a tempo to read is no reason to drop the one in use.
   if (!usable(reply.project.bpm) && usable(state.project?.bpm)) return;
   set({ source: "fl", live: reply.live, project: reply.project });
+}
+
+/** What FL tells the moment its tempo or project changes; `name` is empty for a project never saved. */
+export function heardFl({ bpm, name }: { bpm: number; name: string }) {
+  set({ status: "open", restart: false });
+  if (!usable(bpm) || (state.source !== null && state.source !== "fl")) return;
+  const same = state.source === "fl" && state.project?.name === name;
+  set({ source: "fl", live: true, project: same ? { ...state.project!, bpm } : { name, bpm, key: null, modified: 0 } });
+  // The key of a saved project comes with the full answer.
+  if (!same && name) void askFl();
+}
+
+/** How often FL is looked for: it says each tempo change itself, but not that it opened long ago or closed. */
+const LOOK_MS = 8000;
+
+/** Follows FL Studio for as long as the app is open, whatever page is shown. */
+export function useFlTempo() {
+  useEffect(() => {
+    void askFl();
+    const look = () => {
+      if (document.hasFocus()) void askFl();
+    };
+    const timer = window.setInterval(look, LOOK_MS);
+    window.addEventListener("focus", look);
+    const heard = isTauri() ? listen<{ bpm: number; name: string }>("fl-tempo", (e) => heardFl(e.payload)) : undefined;
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", look);
+      void heard?.then((stop) => stop());
+    };
+  }, []);
 }
 
 export function chooseProject(project: Project) {

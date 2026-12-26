@@ -11,19 +11,19 @@ import type { Query } from "../../lib/types";
 import { NO_MATCH, RANGES, askFl, chooseProject, matchQuery, setOptions, tempoLabel, typeTempo, usable, useProjectMatch, type MatchState, type Project } from "./matchState";
 import "./match.css";
 
-/** How often the tempo is asked again while the list follows FL Studio. */
-const FOLLOW_MS = 8000;
+/** While the tempo knob turns, the list waits for it to rest. */
+const REST_MS = 350;
 
 function sourceText(s: MatchState): string {
   if (s.source === "typed") return t("Typed in");
   if (s.source === "file") return t("From the saved project file");
+  if (s.source === "fl" && s.status === "closed") return t("FL Studio is closed, its last tempo is kept");
   if (s.source === "fl") return t(s.live ? "Open in FL Studio now" : "Open in FL Studio, tempo from its last save");
   if (s.status === "connecting") return t("FL Studio is open, but R9 Chords Link does not answer yet");
   return t("FL Studio is not open");
 }
 
-/** Keeps the list on the project's tempo: applies each change of the choice, and
-    asks FL again while the app is in front. */
+/** Keeps the list on the project's tempo: applies each change of the choice. */
 function useFollow(w: Workspace, s: MatchState) {
   const on = w.query.matchBpm != null;
   const fields = JSON.stringify(matchQuery(s));
@@ -31,24 +31,14 @@ function useFollow(w: Workspace, s: MatchState) {
   useEffect(() => {
     // Without a tempo (the field was emptied) the last match stays.
     if (!on || fields === "{}") return;
-    setQuery((q) => {
+    const apply = () => setQuery((q) => {
       const next = { ...q, ...NO_MATCH, ...(JSON.parse(fields) as Partial<Query>) };
       return JSON.stringify(next) === JSON.stringify(q) ? q : { ...next, offset: 0 };
     });
-  }, [on, fields, setQuery]);
-  const follow = on && s.source === "fl";
-  useEffect(() => {
-    if (!follow) return;
-    const ask = () => {
-      if (document.hasFocus()) void askFl();
-    };
-    const timer = window.setInterval(ask, FOLLOW_MS);
-    window.addEventListener("focus", ask);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", ask);
-    };
-  }, [follow]);
+    if (!s.live) return apply();
+    const timer = window.setTimeout(apply, REST_MS);
+    return () => window.clearTimeout(timer);
+  }, [on, fields, s.live, setQuery]);
 }
 
 /** Packs and genres with the most sounds that fit, counted with the other filters on. */
@@ -99,7 +89,7 @@ function Panel({ w, s, close }: { w: Workspace; s: MatchState; close: () => void
     <div className="project-match">
       <div className="project-now">
         <div>
-          <strong>{project?.name || t(project ? "Your tempo" : "No project yet")}</strong>
+          <strong>{project?.name || t(s.source === "fl" ? "New project in FL Studio" : project ? "Your tempo" : "No project yet")}</strong>
           <small role="status">
             {s.status === "checking" ? <><LoaderCircle size={12} className="spin" /> {t("Asking FL Studio…")}</> : sourceText(s)}
           </small>
@@ -194,7 +184,10 @@ export function ProjectMatch({ w }: { w: Workspace }) {
   const s = useProjectMatch();
   const [open, setOpen] = useState(false);
   useFollow(w, s);
-  const bpm = w.query.matchBpm;
+  const on = w.query.matchBpm != null;
+  // FL's tempo as it moves, a moment ahead of the list.
+  const now = s.live && usable(s.project?.bpm) ? s.project.bpm : undefined;
+  const bpm = on ? (now ?? w.query.matchBpm) : now;
   return (
     <GlassPopover
       label="Match my project"
@@ -203,8 +196,9 @@ export function ProjectMatch({ w }: { w: Workspace }) {
       align="start"
       className="project-match-popover"
       trigger={
-        <button className={`catalog-filter ${bpm != null ? "active" : ""}`} aria-label={t("Match my project")}>
+        <button className={`catalog-filter ${on ? "active" : ""}`} aria-label={t("Match my project")}>
           <Link2 size={15} className="catalog-filter-lead" aria-hidden="true" />
+          {now != null && <span className="fl-live" title={t("Live from FL Studio")}>FL</span>}
           {bpm != null ? tempoLabel(bpm) : t("Match my project")}
           <ChevronDown size={14} className="catalog-filter-caret" />
         </button>

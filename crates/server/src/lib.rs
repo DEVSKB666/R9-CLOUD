@@ -46,6 +46,7 @@ mod pilot_media_cache;
 pub mod taxonomy_admin;
 pub mod pack_registry;
 pub mod pack_genre;
+pub mod ai_chat;
 pub mod ai_jobs;
 pub mod ai_studio;
 pub mod app_updates;
@@ -662,6 +663,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/projects/{id}/archive", get(projects::user_archive))
         .route("/v1/collections/featured", get(ai_studio::featured))
         .route("/v1/ai/search", post(ai_jobs::search))
+        .route("/v1/ai/chat", post(ai_chat::chat))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))
         .route("/v1/me", get(routes::me))

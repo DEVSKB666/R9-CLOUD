@@ -522,6 +522,26 @@ class OneKey(unittest.TestCase):
         self.assertEqual(hello["clips"], ["Bass"])
         self.assertEqual(hello["tempo"], 140)
 
+    def test_a_tempo_change_is_told_without_asking(self):
+        told = lambda: [r["tempo"] for r in replies(self.fl, 0x17)]
+
+        def idle():
+            self.link["STATE"]["look"] = 0
+            self.link["OnIdle"]()
+
+        self.link["OnInit"]()
+        idle()
+        self.assertEqual(told(), [])  # the hello said it already
+        self.fl.tempo = 98500
+        idle()
+        idle()
+        self.assertEqual(told(), [98.5])  # once, however long it stays
+        self.fl.tempo = 100000
+        self.link["OnIdle"]()  # too soon to look again
+        self.assertEqual(told(), [98.5])
+        idle()
+        self.assertEqual(told(), [98.5, 100])
+
     def test_header_lets_fl_pick_the_script_for_the_port(self):
         head = build.build_link().splitlines()[:3]
         self.assertEqual(head, ["# name=R9 Chords Link", "# url=https://github.com/DEVSKB666/R9-CLOUD",

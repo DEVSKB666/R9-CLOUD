@@ -74,9 +74,26 @@ fn read_project(path: &Path) -> Option<Project> {
     Some(Project { name, bpm, key, modified })
 }
 
+fn tempo_in(reply: &serde_json::Value) -> Option<f64> {
+    reply["tempo"].as_f64().filter(|v| (10.0..=522.0).contains(v))
+}
+
+/// FL's tempo and open project (none for one never saved), as its Link script
+/// tells them the moment they change.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct TempoNow {
+    pub bpm: f64,
+    pub name: String,
+}
+
+pub fn tempo_now(message: &serde_json::Value) -> Option<TempoNow> {
+    let name = message["title"].as_str().and_then(title_project).unwrap_or_default();
+    Some(TempoNow { bpm: tempo_in(message)?, name })
+}
+
 /// The open project from what FL answered and its saved file.
 fn describe(reply: &serde_json::Value, saved: Option<Project>) -> OpenProject {
-    let live = reply["tempo"].as_f64().filter(|v| (10.0..=522.0).contains(v));
+    let live = tempo_in(reply);
     let mut project = saved.unwrap_or_default();
     if project.name.is_empty() {
         project.name = reply["title"].as_str().and_then(title_project).unwrap_or_default();
@@ -169,6 +186,9 @@ mod tests {
         // A project never saved has no file, but FL still knows its tempo.
         let new = describe(&json!({"title": "FL Studio 2025", "tempo": 98.5}), None);
         assert_eq!(new.project, Some(Project { bpm: Some(98.5), ..Default::default() }));
+        // Nor does it need one to tell a change.
+        assert_eq!(tempo_now(&json!({"title": "FL Studio 2025", "tempo": 98.5})), Some(TempoNow { bpm: 98.5, name: String::new() }));
+        assert_eq!(tempo_now(&json!({"title": "SKB ID.flp", "tempo": null})), None);
     }
 
     #[test]

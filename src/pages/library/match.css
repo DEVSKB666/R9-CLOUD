@@ -29,3 +29,6 @@
 /* The one action stays in reach however short the window is. */
 .project-action { position: sticky; z-index: 1; bottom: 0; margin: 0 -14px; padding: 10px 14px 14px; background: linear-gradient(transparent, var(--popover) 12px); }
 .project-action > * { width: 100%; }
+.fl-live { display: inline-flex; align-items: center; gap: 5px; color: var(--signal); font-weight: 600; }
+.fl-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.catalog-filter:has(.fl-live) { font-variant-numeric: tabular-nums; }
