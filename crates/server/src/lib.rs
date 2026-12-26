@@ -523,6 +523,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/desktop/update/{target}/{arch}/{current}", get(app_updates::manifest))
         .route("/v1/desktop-status", get(admin_modules::desktop_status))
         .route("/v1/dl/creds", get(download_creds::get_creds))
+        .route("/v1/admin/download-creds", get(download_creds::admin_get).put(download_creds::admin_set))
         .route("/v1/support/reports", post(support::report))
         .route("/v1/admin/cover-search/jobs",post(cover_search::control))
         .route("/v1/admin/media-worker",get(media_worker::status).post(media_worker::retry))
