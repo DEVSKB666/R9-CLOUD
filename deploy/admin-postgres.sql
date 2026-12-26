@@ -389,6 +389,7 @@ CREATE TABLE IF NOT EXISTS download_logs (
 CREATE INDEX IF NOT EXISTS download_logs_user ON download_logs(user_id);
 CREATE INDEX IF NOT EXISTS download_logs_created ON download_logs(created_at DESC);
 
+
 -- The audit log is append-only.
 CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit_log is append-only'; END $$;
 DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;

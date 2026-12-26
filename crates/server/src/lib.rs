@@ -506,6 +506,8 @@ pub fn admin_postgres_sql() -> String {
     }
     sql.push_str("\n-- Every audit row becomes an ordered, permissioned admin event.\n");
     sql.push_str(&admin_events::audit_trigger_postgres());
+    sql.push_str("\n\n-- Download logs: track who downloaded what.\n");
+    sql.push_str(include_str!("../migrations/026_download_logs.sql"));
     sql.push_str("\n\n-- The audit log is append-only.\n");
     sql.push_str(AUDIT_APPEND_ONLY_PG);
     sql.push_str("\n\nCOMMIT;\n");
