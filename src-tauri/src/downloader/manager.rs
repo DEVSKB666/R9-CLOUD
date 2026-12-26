@@ -254,25 +254,10 @@ impl DownloadManager {
             }
         }
 
-        // Try anonymous Deezer download (no credentials needed).
-        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via metadata search.
-        if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
-            self.stops.lock().await.remove(id);
-            match result {
-                Ok((file, _cover)) => {
-                    self.finish_success(id, app, &job, &file).await;
-                    return;
-                }
-                Err(e) => {
-                    tracing::warn!(service = %job.service, %e, "Anonymous Deezer failed, trying native/yt-dlp");
-                }
-            }
-        }
-
-        // Try native downloader for services with credentials.
+        // Try native downloader for services with credentials (before anonymous).
         let creds = self.creds.read().await.clone();
 
-        let native_result = match job.service {
+        let native_first = match job.service {
             Service::Deezer if creds.has_deezer() => {
                 self.run_native_deezer(id, app, &job.url, job.quality, &download_dir, &creds).await
             }
@@ -285,7 +270,7 @@ impl DownloadManager {
             _ => None,
         };
 
-        if let Some(native) = native_result {
+        if let Some(native) = native_first {
             self.stops.lock().await.remove(id);
             match native {
                 Ok((file, _cover)) => {
@@ -293,7 +278,22 @@ impl DownloadManager {
                     return;
                 }
                 Err(e) => {
-                    tracing::warn!(service = %job.service, %e, "Native download failed, falling back to yt-dlp");
+                    tracing::warn!(service = %job.service, %e, "Native download failed, trying anonymous/yt-dlp");
+                }
+            }
+        }
+
+        // Try anonymous Deezer download (no credentials needed).
+        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via metadata search.
+        if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
+            self.stops.lock().await.remove(id);
+            match result {
+                Ok((file, _cover)) => {
+                    self.finish_success(id, app, &job, &file).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(service = %job.service, %e, "Anonymous Deezer failed, trying yt-dlp");
                 }
             }
         }
