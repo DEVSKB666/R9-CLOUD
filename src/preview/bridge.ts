@@ -103,6 +103,10 @@ const readonly = () => {
     "UI preview is read-only. Open the native app to use files or manage the workspace.",
   );
 };
+/** Close enough for the preview: tempo only, as crates/library/src/project_match.rs does it. */
+const fits = (s: Sample, q: Query) =>
+  q.matchBpm == null || q.kind === "One-shot" ||
+  (q.matchHalfDouble ? [1, 0.5, 2] : [1]).some((speed) => Math.abs((s.bpm ?? 0) / speed - q.matchBpm!) <= (q.matchRange ?? 5));
 export async function previewCall(
   command: string,
   args: Record<string, unknown>,
@@ -181,6 +185,15 @@ export async function previewCall(
     const ids = (args.ids as string[]) ?? [];
     return ids.map((id) => sounds.find((s) => s.id === id)).filter(Boolean);
   }
+  if (command === "project_match_open")
+    return params.get("fl") === "off"
+      ? { status: "closed", project: null, live: false, restart: false }
+      : { status: "open", live: true, restart: false, project: { name: "PROJECT 136", bpm: 124, key: "A minor", modified: Date.now() } };
+  if (command === "project_match_recent")
+    return [["Night Drive", 128, "F minor"], ["ขึ้นใจ", 92, "C major"], ["Bangkok House", 126, "D minor"]].map(([name, bpm, key], i) => ({ name, bpm, key, modified: Date.now() - i * 9e7 }));
+  if (command === "project_match_pick") return { name: "SKB ID", bpm: 118, key: "E minor", modified: Date.now() };
+  if (command === "matching_packs")
+    return packs.map((p) => ({ id: p.id, count: sounds.filter((s) => s.packId === p.id && fits(s, args.query as Query)).length })).filter((p) => p.count).sort((a, b) => b.count - a.count);
   if (command === "library_search") {
     if (fixture === "loading") return new Promise(() => {});
     if (fixture === "error")
@@ -211,13 +224,16 @@ export async function previewCall(
               (!q.keyMode || s.key?.endsWith(" " + String(q.keyMode))) &&
               (!q.key || q.key === s.key) &&
               (!q.bpmMin || s.bpm! >= Number(q.bpmMin)) &&
-              (!q.bpmMax || s.bpm! <= Number(q.bpmMax)),
+              (!q.bpmMax || s.bpm! <= Number(q.bpmMax)) &&
+              fits(s, q as unknown as Query),
           );
     const sorted = [...filtered].sort((a, b) =>
       q.sort === "name"
         ? a.name.localeCompare(b.name)
         : q.sort === "bpm"
           ? a.bpm! - b.bpm!
+          : q.sort === "match" && q.matchBpm
+            ? Math.abs(a.bpm! - Number(q.matchBpm)) - Math.abs(b.bpm! - Number(q.matchBpm))
           : q.sort === "duration"
             ? a.duration - b.duration
             : b.createdAt - a.createdAt,

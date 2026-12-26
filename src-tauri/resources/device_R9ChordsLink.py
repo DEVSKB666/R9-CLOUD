@@ -44,6 +44,7 @@ import channels
 import device
 import general
 import midi
+import mixer
 import patterns
 import transport
 import ui
@@ -121,7 +122,23 @@ def project_state():
         changed = general.getChangedFlag()
     except Exception:
         changed = None
-    return {"title": title, "changed": changed, "clips": audio_channels()}
+    return {"title": title, "changed": changed, "clips": audio_channels(), "tempo": tempo()}
+
+
+def tempo():
+    """The project's tempo now, in BPM; None when FL does not tell. FL counts it
+    in thousandths (120 BPM is 120000); a plain BPM value is taken as it is."""
+    for read in (lambda: mixer.getCurrentTempo(),
+                 lambda: general.processRECEvent(midi.REC_Tempo, 0, midi.REC_GetValue)):
+        try:
+            value = float(read())
+        except Exception:
+            continue
+        if value > 1000:
+            value /= 1000
+        if 10 <= value <= 522:
+            return round(value, 3)
+    return None
 
 
 def audio_channels():

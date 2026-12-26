@@ -61,6 +61,11 @@ export interface Query {
   downloaded?: boolean;
   bpmMin?: number;
   bpmMax?: number;
+  /** Fit a project: its tempo, how many BPM away, half/double time, and its key. */
+  matchBpm?: number;
+  matchRange?: number;
+  matchHalfDouble?: boolean;
+  matchKey?: string;
   favorites?: boolean;
   collectionId?: string;
   /** Only these sounds: a featured collection from the server. */

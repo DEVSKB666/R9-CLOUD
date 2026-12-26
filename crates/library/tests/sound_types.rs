@@ -165,12 +165,22 @@ fn facets_stay_fast_on_a_catalog_the_size_of_production() {
     let started = Instant::now();
     let r = lib.search(&q(Some("Drums"), &["kick"], &[])).unwrap();
     let search = started.elapsed();
-    println!("21k sounds: classify all {first:?}; facets {facets:?}; search Drums+kick {search:?} ({} results)", r.total);
+    lib.connect().unwrap().execute("UPDATE samples SET payload=json_set(payload,'$.bpm',70+length(id)*7+(json_extract(payload,'$.createdAt')%110),'$.key','F minor')", []).unwrap();
+    let project = SearchQuery { match_bpm: Some(140.), match_half_double: true, match_key: Some("F minor".into()), sort: Some("match".into()), ..Default::default() };
+    let started = Instant::now();
+    let near = lib.search(&project).unwrap();
+    let matched = started.elapsed();
+    let started = Instant::now();
+    lib.matching_packs(&project).unwrap();
+    let packs = started.elapsed();
+    println!("21k sounds: classify all {first:?}; facets {facets:?}; search Drums+kick {search:?} ({} results); project match {matched:?} ({} results), packs {packs:?}", r.total, near.total);
+    assert!(near.total > 0);
     assert!(!f.chips.is_empty());
     if !cfg!(debug_assertions) {
         assert!(first.as_millis() < 1500, "classification {first:?}");
         assert!(facets.as_millis() < 60, "facets {facets:?}");
         assert!(search.as_millis() < 60, "search {search:?}");
+        assert!(matched.as_millis() < 250, "project match {matched:?}");
     }
 }
 
@@ -340,5 +350,41 @@ fn real_library_filters_are_complete_and_quick() {
         }
         println!("{:<12} menu {:>6} list {total:>6} read {:>6} | filters {counted:?} first page {first:?} chips {}", i.value, i.count, seen.len(), facets.chips.len());
         assert_eq!((i.count, i.count as usize), (total, seen.len()), "{}", i.value);
+    }
+}
+
+#[test]
+fn a_project_finds_sounds_near_its_tempo_and_in_keys_that_mix() {
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    insert(&lib, 0, &[
+        ("Exact", "Synth", "One", "", "Loop"),
+        ("Near", "Synth", "One", "", "Loop"),
+        ("Half", "Synth", "Two", "", "Loop"),
+        ("Far", "Synth", "Two", "", "Loop"),
+        ("Clash", "Synth", "One", "", "Loop"),
+        ("Drum Loop", "Drums", "One", "", "Loop"),
+        ("Kick", "Drums", "Two", "", "One-shot"),
+    ]);
+    let db = lib.connect().unwrap();
+    for (id, bpm, key) in [("s0", 140., "F minor"), ("s1", 137., "Ab major"), ("s2", 71., "C minor"), ("s3", 120., "F minor"), ("s4", 141., "F# minor"), ("s5", 142., "")] {
+        db.execute("UPDATE samples SET payload=json_set(payload,'$.bpm',?2,'$.key',NULLIF(?3,'')) WHERE id=?1", params![id, bpm, key]).unwrap();
+    }
+    let names = |query: &SearchQuery| -> Vec<String> { lib.search(query).unwrap().samples.into_iter().map(|s| s.name).collect() };
+    let fit = SearchQuery { match_bpm: Some(140.), match_half_double: true, sort: Some("match".into()), ..Default::default() };
+    assert_eq!(names(&fit), ["Exact", "Clash", "Drum Loop", "Half", "Near"]);
+    let in_key = SearchQuery { match_key: Some("F minor".into()), ..fit.clone() };
+    assert_eq!(names(&in_key), ["Exact", "Drum Loop", "Half", "Near"]);
+    assert_eq!(names(&SearchQuery { match_half_double: false, ..in_key.clone() }), ["Exact", "Drum Loop", "Near"]);
+    assert_eq!(names(&SearchQuery { match_range: Some(1.), ..in_key.clone() }), ["Exact"]);
+    // One-shots have no tempo: asking for them still finds them.
+    assert_eq!(names(&SearchQuery { kind: Some("One-shot".into()), ..in_key.clone() }), ["Kick"]);
+    // Counts in the menus follow the match, and packs are ranked by it.
+    assert_eq!(lib.smart_facets(&in_key).unwrap().total, 4);
+    let packs = lib.matching_packs(&SearchQuery { pack: Some("Two".into()), ..in_key }).unwrap();
+    assert_eq!(packs, [PackCount { id: "One".into(), count: 3 }, PackCount { id: "Two".into(), count: 1 }]);
+    // Numbers no project has are ignored instead of hiding everything.
+    for odd in [f64::NAN, 0., 9999.] {
+        assert_eq!(lib.search(&SearchQuery { match_bpm: Some(odd), sort: Some("match".into()), ..Default::default() }).unwrap().total, 7);
     }
 }

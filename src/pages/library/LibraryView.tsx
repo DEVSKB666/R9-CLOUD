@@ -229,6 +229,7 @@ export function LibraryView({
     w.query.key,
     w.query.bpmMin,
     w.query.bpmMax,
+    w.query.matchBpm,
     w.query.keyRoot,
     w.query.keyMode,
     w.query.tag,
@@ -251,8 +252,11 @@ export function LibraryView({
   const openFolder = (packId: string | undefined, path: string) => {
     if (packId === w.pack) return navigateFolder(path);
     folderAfterOpen.current = path;
-    if (packId) w.openPack(packId);
-    else w.setPack(undefined);
+    if (!packId) return w.setPack(undefined);
+    w.openPack(packId);
+    // Going from pack to pack in the tree keeps to the project's tempo.
+    const { matchBpm, matchRange, matchHalfDouble, matchKey, sort } = w.query;
+    if (matchBpm != null) w.setQuery(q => ({...q, matchBpm, matchRange, matchHalfDouble, matchKey, sort}));
   };
   const filtered = Boolean(w.search || w.pack || filters.length);
   const home = w.page === "library" && !filtered && w.packs.length > 0 && view !== "folder";
@@ -466,12 +470,13 @@ export function LibraryView({
             <ArrowDownUp size={14} />
             <select
               aria-label={t("Sort sounds")}
-              value={w.query.sort ?? "recent"}
+              value={(w.query.sort === "match" && w.query.matchBpm == null ? undefined : w.query.sort) ?? "recent"}
               onChange={(e) =>
                 w.setQuery((q) => ({ ...q, sort: e.target.value, offset: 0 }))
               }
             >
               {[
+                ...(w.query.matchBpm != null ? [["match", "Closest tempo"]] : []),
                 ["recent", "Recently added"],
                 ["name", "Name"],
                 ["bpm", "BPM"],

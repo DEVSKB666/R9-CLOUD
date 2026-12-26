@@ -29,6 +29,7 @@
 /* The page darkens towards the list, so rows stay easy to read over any scene. */
 :root:not([data-theme="light"]) .main-column { background: linear-gradient(rgb(var(--veil) / 0.66) 0, rgb(var(--veil) / 0.46) 230px, rgb(var(--veil) / 0.5) 330px, rgb(var(--veil) / 0.95) 415px); }
 :root:not([data-theme="light"]) :is(.search-box, .catalog-filter-area button, .kind-tabs, .view-switcher) { background-color: var(--panel-solid); border-color: rgb(255 255 255 / 0.2); color: var(--text); }
+:root:not([data-theme="light"]) .catalog-filter-area button:is(.active, [aria-pressed="true"]) { background-color: color-mix(in srgb, var(--signal) 20%, var(--panel-solid)); border-color: var(--signal); color: var(--signal); }
 :root:not([data-theme="light"]) .player { position: relative; background: var(--surface) !important; border-color: rgb(255 255 255 / 0.2) !important; backdrop-filter: none; }
 :root:not([data-theme="light"]) .sample-card { background-color: rgb(255 255 255 / 0.2); }
 :root[data-reduce-transparency="true"]:not([data-theme="light"]) .main-column { background: var(--ink); }

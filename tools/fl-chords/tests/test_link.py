@@ -45,6 +45,7 @@ class FakeFL(object):
         self.menu_items = 0  # how often the Tools menu opened
         self.menu_fails = 0  # presses that open no menu (the piano roll was not in front)
         self.clones = 0
+        self.tempo = 140000  # as FL counts it: thousandths of a BPM
 
     def score(self, pattern=None, channel=None):
         key = (self.current if pattern is None else pattern, self.selected if channel is None else channel)
@@ -67,6 +68,7 @@ class FakeFL(object):
         midi.HW_Dirty_Patterns = 1024
 
         midi.REC_Tempo = 0x10000 + 5
+        midi.REC_GetValue = 0x2
         midi.REC_Control = 0x20000
         midi.REC_UpdateControl = 0x10000000
         general = types.ModuleType("general")
@@ -75,6 +77,9 @@ class FakeFL(object):
         general.getUndoHistoryPos = general.getUndoHistoryCount = lambda: fl.undo
         fl.rec_events = []
         general.processRECEvent = lambda event, value, flags: fl.rec_events.append((event, value, flags))
+
+        mixer = types.ModuleType("mixer")
+        mixer.getCurrentTempo = lambda asInt=False: fl.tempo
 
         device = types.ModuleType("device")
         device.midiOutSysex = lambda data: fl.sent.append(bytes(data))
@@ -184,7 +189,7 @@ class FakeFL(object):
 
         ui.enter = enter
         return {"midi": midi, "general": general, "device": device, "transport": transport,
-                "patterns": patterns, "channels": channels, "ui": ui}
+                "patterns": patterns, "channels": channels, "ui": ui, "mixer": mixer}
 
 
 def exec_with(modules, source, name):
@@ -515,6 +520,7 @@ class OneKey(unittest.TestCase):
         self.assertEqual(hello["title"], "ขึ้นใจ.flp - FL Studio 2025")
         self.assertEqual(hello["changed"], 1)
         self.assertEqual(hello["clips"], ["Bass"])
+        self.assertEqual(hello["tempo"], 140)
 
     def test_header_lets_fl_pick_the_script_for_the_port(self):
         head = build.build_link().splitlines()[:3]

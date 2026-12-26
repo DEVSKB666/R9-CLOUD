@@ -24,6 +24,7 @@ mod remote;
 mod chords;
 mod fl_devices;
 mod fl_link;
+mod project_match;
 #[cfg(target_os = "windows")]
 mod fl_process;
 mod fl_windows;
@@ -837,6 +838,10 @@ fn main() {
             chord_ai::chord_ai_delete,
             chord_ai::chord_ai_rekey,
             chord_ai::chord_ai_fl_project,
+            project_match::project_match_open,
+            project_match::project_match_recent,
+            project_match::project_match_pick,
+            project_match::matching_packs,
             chord_ai::chord_ai_play,
             stems::stems_status,
             stems::stems_job,

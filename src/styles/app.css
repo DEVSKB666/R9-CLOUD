@@ -2113,6 +2113,11 @@ a {
 .preference-toggle .lg-switch {
   flex-shrink: 0;
   --lg-accent: var(--primary);
+  /* The app's plain-button reset would leave the track without a colour. */
+  background: color-mix(in srgb, var(--text) 26%, transparent);
+}
+.preference-toggle .lg-switch[data-state="checked"] {
+  background: var(--signal);
 }
 /* Language choice: flag buttons (settings and onboarding). */
 .language-row {
