@@ -2,7 +2,7 @@
 
 use crate::downloader::credentials::{self, StreamingCredentials};
 use crate::downloader::types::*;
-use crate::downloader::{deezer, flacora, lucida, qobuz, resolver, tidal, ytdlp};
+use crate::downloader::{deezer, flacora, lucida, qobuz, resolver, shared_creds, tidal, ytdlp};
 use crate::downloader::ytdlp::Tools;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
@@ -65,6 +65,26 @@ impl DownloadManager {
 
     pub async fn get_credentials(&self) -> StreamingCredentials {
         self.creds.read().await.clone()
+    }
+
+    /// Fetch shared credentials from the R9-CLOUD server and merge with local.
+    /// Called once on app startup — silent on failure.
+    pub async fn init_shared_creds(&self) {
+        let local = self.creds.read().await.clone();
+        match shared_creds::fetch_and_merge(&local).await {
+            Ok(merged) => {
+                let changed = merged.has_deezer() != local.has_deezer()
+                    || merged.has_tidal() != local.has_tidal()
+                    || merged.has_qobuz() != local.has_qobuz();
+                if changed {
+                    tracing::info!("Loaded shared credentials from server");
+                }
+                *self.creds.write().await = merged;
+            }
+            Err(e) => {
+                tracing::debug!(%e, "Could not fetch shared credentials (this is normal if not configured)");
+            }
+        }
     }
 
     pub async fn set_credentials(&self, creds: StreamingCredentials) -> Result<()> {
@@ -234,25 +254,10 @@ impl DownloadManager {
             }
         }
 
-        // Try anonymous Deezer download (no credentials needed).
-        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via metadata search.
-        if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
-            self.stops.lock().await.remove(id);
-            match result {
-                Ok((file, _cover)) => {
-                    self.finish_success(id, app, &job, &file).await;
-                    return;
-                }
-                Err(e) => {
-                    tracing::warn!(service = %job.service, %e, "Anonymous Deezer failed, trying native/yt-dlp");
-                }
-            }
-        }
-
-        // Try native downloader for services with credentials.
+        // Try native downloader for services with credentials (before anonymous).
         let creds = self.creds.read().await.clone();
 
-        let native_result = match job.service {
+        let native_first = match job.service {
             Service::Deezer if creds.has_deezer() => {
                 self.run_native_deezer(id, app, &job.url, job.quality, &download_dir, &creds).await
             }
@@ -265,7 +270,7 @@ impl DownloadManager {
             _ => None,
         };
 
-        if let Some(native) = native_result {
+        if let Some(native) = native_first {
             self.stops.lock().await.remove(id);
             match native {
                 Ok((file, _cover)) => {
@@ -273,7 +278,22 @@ impl DownloadManager {
                     return;
                 }
                 Err(e) => {
-                    tracing::warn!(service = %job.service, %e, "Native download failed, falling back to yt-dlp");
+                    tracing::warn!(service = %job.service, %e, "Native download failed, trying anonymous/yt-dlp");
+                }
+            }
+        }
+
+        // Try anonymous Deezer download (no credentials needed).
+        // If the URL is Spotify/Apple/Tidal, resolve to Deezer first via metadata search.
+        if let Some(result) = self.try_anonymous_deezer(id, app, &job, &download_dir).await {
+            self.stops.lock().await.remove(id);
+            match result {
+                Ok((file, _cover)) => {
+                    self.finish_success(id, app, &job, &file).await;
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(service = %job.service, %e, "Anonymous Deezer failed, trying yt-dlp");
                 }
             }
         }
@@ -282,7 +302,7 @@ impl DownloadManager {
         // fall back to yt-dlp. These must be downloaded from their native source.
         if lucida::lucida_supports(&job.url) || resolver::needs_resolution(&job.url) || job.service == Service::Deezer {
             self.stops.lock().await.remove(id);
-            let msg = "ไม่สามารถโหลดจาก streaming service นี้ได้ — ต้องตั้งค่า credentials ในหน้าตั้งค่า";
+            let msg = "โหลดไม่สำเร็จ — เพลงนี้อาจจำกัดภูมิภาค ลองเพลงอื่นหรือตั้งค่า credentials ในหน้าตั้งค่า";
             tracing::warn!(id, url = %job.url, msg);
             self.update(id, app, |j| {
                 j.status = DownloadStatus::Failed;
@@ -535,7 +555,7 @@ impl DownloadManager {
         let jid = job_id.to_string();
         let app2 = app.clone();
         Some(
-            qobuz::download(&client, &creds.qobuz_app_id, "", &track_id, quality, out_dir, |pct| {
+            qobuz::download(&client, &creds.qobuz_app_id, &creds.qobuz_app_secret, &track_id, quality, out_dir, |pct| {
                 let _ = app2.emit("downloader:job", serde_json::json!({
                     "id": jid, "progress": pct, "status": "downloading",
                 }));

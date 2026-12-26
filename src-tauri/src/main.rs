@@ -749,7 +749,11 @@ fn main() {
             let dl_manager = std::sync::Arc::new(
                 downloader::manager::DownloadManager::new(data.clone(), dl_folder),
             );
-            app.manage(dl_manager);
+            app.manage(dl_manager.clone());
+            {
+                let dm = dl_manager.clone();
+                tauri::async_runtime::spawn(async move { dm.init_shared_creds().await });
+            }
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
                 appearance::apply(&window, &library.settings()?)?;

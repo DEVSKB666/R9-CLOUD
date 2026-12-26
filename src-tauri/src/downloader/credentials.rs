@@ -31,6 +31,9 @@ pub struct StreamingCredentials {
     /// Qobuz app ID (resolved automatically).
     #[serde(default)]
     pub qobuz_app_id: String,
+    /// Qobuz app secret (for request signing).
+    #[serde(default)]
+    pub qobuz_app_secret: String,
 }
 
 impl StreamingCredentials {

@@ -50,8 +50,13 @@ pub fn build_client(arl: &str) -> Result<Client> {
         .context("build deezer client")
 }
 
-/// Get a GW API token for authenticated requests.
-async fn get_api_token(client: &Client) -> Result<String> {
+struct UserData {
+    api_token: String,
+    license_token: Option<String>,
+}
+
+/// Get GW API token and license token from getUserData.
+async fn get_user_data(client: &Client) -> Result<UserData> {
     #[derive(Deserialize)]
     struct Resp {
         results: TokenResult,
@@ -60,6 +65,17 @@ async fn get_api_token(client: &Client) -> Result<String> {
     struct TokenResult {
         #[serde(rename = "checkForm")]
         check_form: Option<String>,
+        #[serde(rename = "USER")]
+        user: Option<UserObj>,
+    }
+    #[derive(Deserialize)]
+    struct UserObj {
+        #[serde(rename = "OPTIONS")]
+        options: Option<UserOptions>,
+    }
+    #[derive(Deserialize)]
+    struct UserOptions {
+        license_token: Option<String>,
     }
 
     let resp: Resp = client
@@ -71,10 +87,20 @@ async fn get_api_token(client: &Client) -> Result<String> {
         .await
         .context("parse getUserData")?;
 
-    resp.results
+    let api_token = resp
+        .results
         .check_form
         .filter(|t| !t.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Deezer ARL cookie is invalid or expired"))
+        .ok_or_else(|| anyhow::anyhow!("Deezer ARL cookie is invalid or expired"))?;
+
+    let license_token = resp
+        .results
+        .user
+        .and_then(|u| u.options)
+        .and_then(|o| o.license_token)
+        .filter(|t| !t.is_empty());
+
+    Ok(UserData { api_token, license_token })
 }
 
 /// Search tracks on Deezer.
@@ -153,13 +179,15 @@ pub async fn download(
     out_dir: &Path,
     on_progress: impl Fn(f64),
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    let api_token = get_api_token(client).await?;
+    let user_data = get_user_data(client).await?;
+    let license_token = user_data.license_token
+        .ok_or_else(|| anyhow::anyhow!("No license token — Deezer ARL may be invalid"))?;
 
     // 1. Get track metadata via GW API
-    let track = get_track_info(client, &api_token, track_id).await?;
+    let track = get_track_info(client, &user_data.api_token, track_id).await?;
 
     // 2. Get stream URL
-    let (stream_url, is_flac) = get_stream_url(client, &track, quality).await?;
+    let (stream_url, is_flac) = get_stream_url(client, &track, &license_token, quality).await?;
 
     // 3. Derive Blowfish key for this track
     let bf_key = derive_bf_key(&track.id);
@@ -217,9 +245,10 @@ async fn get_track_info(client: &Client, api_token: &str, track_id: &str) -> Res
 async fn get_stream_url(
     client: &Client,
     track: &GwTrack,
+    license_token: &str,
     quality: super::types::Quality,
 ) -> Result<(String, bool)> {
-    let token = track
+    let track_token = track
         .track_token
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("No track token — track may be unavailable"))?;
@@ -233,12 +262,12 @@ async fn get_stream_url(
 
     for (fmt, is_flac) in &formats {
         let body = serde_json::json!({
-            "license_token": token,
+            "license_token": license_token,
             "media": [{
                 "type": "FULL",
                 "formats": [{ "cipher": "BF_CBC_STRIPE", "format": fmt }]
             }],
-            "track_tokens": [token]
+            "track_tokens": [track_token]
         });
 
         #[derive(Deserialize)]
@@ -376,16 +405,16 @@ pub fn anonymous_client() -> Result<Client> {
         .context("build anonymous deezer client")
 }
 
-/// Get an anonymous API token. Visits deezer.com to get a session cookie,
-/// then calls getUserData to get a checkForm token.
-pub async fn anonymous_token(client: &Client) -> Result<String> {
+/// Get anonymous user data. Visits deezer.com to get a session cookie,
+/// then calls getUserData to get checkForm token and license_token.
+pub async fn anonymous_user_data(client: &Client) -> Result<UserData> {
     client
         .get("https://www.deezer.com/")
         .send()
         .await
         .context("deezer homepage")?;
 
-    get_api_token(client).await
+    get_user_data(client).await
 }
 
 /// Build the legacy CDN URL from MD5_ORIGIN, format code, track ID, media version.
@@ -417,7 +446,7 @@ const CDN_FLAC: u8 = 9;
 const CDN_MP3_320: u8 = 3;
 const CDN_MP3_128: u8 = 1;
 
-/// Download a Deezer track anonymously — tries FLAC → MP3 320 → MP3 128.
+/// Download a Deezer track anonymously — tries media API first, then legacy CDN.
 /// Returns (audio_path, cover_path).
 pub async fn download_anonymous(
     track_id: &str,
@@ -426,14 +455,33 @@ pub async fn download_anonymous(
     on_progress: impl Fn(f64),
 ) -> Result<(PathBuf, Option<PathBuf>)> {
     let client = anonymous_client()?;
-    let api_token = anonymous_token(&client).await?;
-    let track = get_track_info(&client, &api_token, track_id).await?;
+    let user_data = anonymous_user_data(&client).await?;
+    let track = get_track_info(&client, &user_data.api_token, track_id).await?;
 
+    let bf_key = derive_bf_key(&track.id);
+    let safe_title = sanitize_filename(&track.title);
+    let safe_artist = sanitize_filename(&track.artist);
+
+    // Try the media API (license_token + track_token) first.
+    if let Some(ref license_token) = user_data.license_token {
+        if let Ok((stream_url, is_flac)) = get_stream_url(&client, &track, license_token, quality).await {
+            let ext = if is_flac { "flac" } else { "mp3" };
+            let filename = format!("{safe_artist} - {safe_title}.{ext}");
+            let out_path = out_dir.join(&filename);
+            if download_and_decrypt(&client, &stream_url, &bf_key, &out_path, &on_progress).await.is_ok() {
+                let cover_path = download_cover(&client, &track, &safe_artist, &safe_title, out_dir).await;
+                return Ok((out_path, cover_path));
+            }
+            tracing::debug!("Media API stream failed, trying legacy CDN");
+        }
+    }
+
+    // Fallback: legacy CDN method (needs MD5_ORIGIN).
     let md5_origin = track
         .md5_origin
         .as_deref()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Track has no MD5_ORIGIN — may be region-locked"))?;
+        .ok_or_else(|| anyhow::anyhow!("ไม่สามารถโหลดเพลงนี้ได้ — อาจจำกัดภูมิภาคหรือต้องตั้งค่า Deezer ARL"))?;
     let media_version = track
         .media_version
         .as_deref()
@@ -445,10 +493,6 @@ pub async fn download_anonymous(
         super::types::Quality::High => &[(CDN_MP3_320, "mp3"), (CDN_MP3_128, "mp3")],
         _ => &[(CDN_MP3_128, "mp3")],
     };
-
-    let bf_key = derive_bf_key(&track.id);
-    let safe_title = sanitize_filename(&track.title);
-    let safe_artist = sanitize_filename(&track.artist);
 
     let mut last_err = None;
     for &(fmt, ext) in formats {
@@ -468,7 +512,7 @@ pub async fn download_anonymous(
         }
     }
 
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("No formats available")))
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("ไม่สามารถโหลดได้ — ลองตั้งค่า Deezer ARL ในหน้าตั้งค่า")))
 }
 
 async fn download_cover(
