@@ -226,8 +226,10 @@ impl AppState {
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (project_assets.bpm/audio_key) is missing — apply deploy/admin-postgres.sql: {e}"))?;
             sqlx::query("SELECT token,project_id,revoked FROM project_shares LIMIT 0")
                 .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 025) is missing: {e}"))?;
-            sqlx::query("SELECT id,user_id,user_email,track_title,status FROM download_logs LIMIT 0")
-                .execute(&state.db).await.map_err(|e| anyhow::anyhow!("Admin Web schema (migration 026 download_logs) is missing: {e}"))?;
+            if let Err(e) = sqlx::query("SELECT id,user_id,user_email,track_title,status FROM download_logs LIMIT 0")
+                .execute(&state.db).await {
+                tracing::warn!("download_logs table missing (apply deploy/admin-postgres.sql): {e}");
+            }
             let public_grant: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace,
                  LATERAL aclexplode(c.relacl) owner_grant WHERE n.nspname='public' AND owner_grant.grantee=0)",
