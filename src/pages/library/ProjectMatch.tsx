@@ -76,7 +76,7 @@ function Panel({ w, s, close }: { w: Workspace; s: MatchState; close: () => void
   const project = s.project;
   const ready = usable(project?.bpm);
   useEffect(() => {
-    void askFl();
+    void askFl(false, true);
     void call<Project[]>("project_match_recent").then((list) => setRecent(Array.isArray(list) ? list : [])).catch(() => {});
   }, []);
   useEffect(() => {

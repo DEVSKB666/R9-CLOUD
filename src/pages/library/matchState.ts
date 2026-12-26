@@ -82,17 +82,20 @@ export function setOptions(next: Partial<Pick<MatchState, "range" | "halfDouble"
 }
 
 let asked = 0;
-/** Ask FL Studio about its open project. A project the user chose is kept unless `take`. */
-export async function askFl(take = false) {
+/** Ask FL Studio about its open project. A project the user chose is kept unless `take`.
+    `files`: the user is using the match, so the app may open FL's folder (macOS asks them about it once). */
+export async function askFl(take = false, files = take) {
   const mine = ++asked;
   if (take) set({ status: "checking" });
-  const reply = await call<OpenProject>("project_match_open").catch((): OpenProject => ({ status: "closed", project: null, live: false, restart: false }));
+  const reply = await call<OpenProject>("project_match_open", { files }).catch((): OpenProject => ({ status: "closed", project: null, live: false, restart: false }));
   if (mine !== asked) return;
   set({ status: reply.status, restart: reply.restart, live: reply.live && (take || state.source === null || state.source === "fl") });
   if (!reply.project || !(take || state.source === null || state.source === "fl")) return;
   // FL open without a tempo to read is no reason to drop the one in use.
   if (!usable(reply.project.bpm) && usable(state.project?.bpm)) return;
-  set({ source: "fl", live: reply.live, project: reply.project });
+  // Without the saved file there is no key; the one known for this project stays.
+  const known = state.source === "fl" && state.project?.name === reply.project.name ? state.project.key : null;
+  set({ source: "fl", live: reply.live, project: { ...reply.project, key: reply.project.key ?? known } });
 }
 
 /** What FL tells the moment its tempo or project changes; `name` is empty for a project never saved. */

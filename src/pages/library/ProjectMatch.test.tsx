@@ -103,6 +103,9 @@ it("shows and follows FL's tempo as it changes, with no project saved or opened"
   expect(query.matchBpm).toBeUndefined(); // telling is not filtering
   await openPanel();
   await screen.findByText(t("New project in FL Studio"));
+  // Only opening the panel lets the app into FL's folder.
+  await askFl();
+  expect(vi.mocked(call).mock.calls.filter(([c]) => c === "project_match_open").map(([, a]) => a)).toEqual([{ files: true }, { files: false }]);
   await show();
   expect(query.matchBpm).toBe(98);
   for (const bpm of [99, 100, 101]) act(() => heardFl({ bpm, name: "" }));

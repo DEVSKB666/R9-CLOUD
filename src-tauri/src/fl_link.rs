@@ -529,13 +529,13 @@ fn hardware_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// touched at launch: only once the user uses the link (see `use_fl_files`).
 static FL_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(not(target_os = "macos")));
 
-fn fl_files_open() -> bool {
+pub(crate) fn fl_files_open() -> bool {
     FL_FILES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The user is using the link now: from here on FL's folder may be read and
 /// written. The first time, the scripts in FL are brought up to date.
-fn use_fl_files(app: &tauri::AppHandle) {
+pub(crate) fn use_fl_files(app: &tauri::AppHandle) {
     if !FL_FILES.swap(true, std::sync::atomic::Ordering::Relaxed) {
         auto_install(app);
         crate::chords::remove_old_fl_script(app);

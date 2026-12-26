@@ -102,8 +102,15 @@ fn describe(reply: &serde_json::Value, saved: Option<Project>) -> OpenProject {
     OpenProject { status: "open", project: Some(project), live: live.is_some(), restart: reply.get("tempo").is_none() }
 }
 
+/// `files`: the user asked for the match, so FL's folder may be used: the Link
+/// script is brought up to date and the project's saved file read for its key.
+/// Without it only FL itself is asked, which macOS needs no permission for.
 #[tauri::command]
-pub async fn project_match_open(app: tauri::AppHandle) -> Response<OpenProject> {
+pub async fn project_match_open(app: tauri::AppHandle, files: bool) -> Response<OpenProject> {
+    if files {
+        let app = app.clone();
+        blocking(move || Ok(crate::fl_link::use_fl_files(&app))).await?;
+    }
     let home = app.path().home_dir().map_err(err)?;
     let fl_data = crate::chords::fl_user_data(&app).unwrap_or_else(|| home.join("Documents").join("Image-Line"));
     let reply = crate::fl_link::ask_open_project(&app).await;
@@ -112,7 +119,8 @@ pub async fn project_match_open(app: tauri::AppHandle) -> Response<OpenProject> 
             let status = if fl_is_running() { "connecting" } else { "closed" };
             return Ok(OpenProject { status, project: None, live: false, restart: false });
         };
-        let saved = reply["title"].as_str().and_then(title_project).and_then(|name| project_file(&home, &fl_data, &name)).and_then(|file| read_project(&file));
+        let title = reply["title"].as_str().filter(|_| crate::fl_link::fl_files_open());
+        let saved = title.and_then(title_project).and_then(|name| project_file(&home, &fl_data, &name)).and_then(|file| read_project(&file));
         Ok(describe(&reply, saved))
     })
     .await
