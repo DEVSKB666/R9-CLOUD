@@ -55,9 +55,11 @@ it("loads at most six covers at once", async () => {
   vi.useRealTimers();
 });
 
-it("a pack without artwork shows its initials", async () => {
-  const { monogram } = await import("./Waveform");
-  expect(monogram("DVRKCLOUD Melodic Bass Vol.2")).toBe("DM");
-  expect(monogram("Lonely Studios History Rocktronic Sample Pack")).toBe("LS");
-  expect(monogram("HIT KIT V3")).toBe("HK");
+it("a pack without artwork gets a poster of its own that never changes", async () => {
+  const { packPoster } = await import("../art/PackPoster");
+  const { PackArt } = await import("./Waveform");
+  for (let i = 0; i < 200; i++) expect(Object.values(packPoster(`Pack ${i} แพ็ก`)).join("")).not.toMatch(/NaN|undefined|Infinity/);
+  expect(packPoster("Midnight Circuit")).not.toEqual(packPoster("Velvet Hours"));
+  const { container } = render(<PackArt name="Velvet Hours" />);
+  expect(container.querySelector(".poster-sun")?.getAttribute("d")).toBe(packPoster("Velvet Hours").sun);
 });

@@ -44,12 +44,14 @@ import channels
 import device
 import general
 import midi
+import mixer
 import patterns
 import transport
 import ui
 
 KIND_HELLO, KIND_HELLO_REPLY, KIND_RUN_REPLY, KIND_RUN = 0x01, 0x02, 0x11, 0x12
 KIND_TRACE, KIND_TRACE_REPLY = 0x14, 0x15
+KIND_TEMPO = 0x17  # unasked: the tempo or the open project changed
 KIND_IMPORT = 0x16  # chords from a song: a new pattern with the chords (and bass); replies RUN_REPLY
 BASS_WORDS = ("bass", "808", "sub")
 SUFFIX = " Chords"
@@ -65,10 +67,13 @@ MENU_RETRY = 0.45  # no menu yet: show the piano roll again and press once more
 MENU_TRIES = 10  # FL may still be coming to the front: keep trying for ~4.5 s
 SCRIPT_WAIT = 8.0  # seconds for the chords script to report its edit
 SETTLE = 0.03  # seconds after FL's edit report before going on
+TEMPO_EVERY = 0.25  # seconds between looks at the tempo
 LEDS_WAIT = 1.0  # seconds before "LEDs changed" alone counts as the script's edit
 STATE = {"job": None, "changed": None, "leds": False,
          # Sent by R9-CLOUD with each key press.
-         "chord_channel": None}
+         "chord_channel": None,
+         # The tempo and title R9-CLOUD heard last, and when to look again.
+         "told": None, "look": 0.0}
 TRACE = []  # what happened since the last key press, for R9-CLOUD to explain failures
 
 
@@ -121,7 +126,39 @@ def project_state():
         changed = general.getChangedFlag()
     except Exception:
         changed = None
-    return {"title": title, "changed": changed, "clips": audio_channels()}
+    return {"title": title, "changed": changed, "clips": audio_channels(), "tempo": tempo()}
+
+
+def tempo():
+    """The project's tempo now, in BPM; None when FL does not tell. FL counts it
+    in thousandths (120 BPM is 120000); a plain BPM value is taken as it is."""
+    for read in (lambda: mixer.getCurrentTempo(),
+                 lambda: general.processRECEvent(midi.REC_Tempo, 0, midi.REC_GetValue)):
+        try:
+            value = float(read())
+        except Exception:
+            continue
+        if value > 1000:
+            value /= 1000
+        if 10 <= value <= 522:
+            return round(value, 3)
+    return None
+
+
+def tell_tempo(now):
+    """Keep R9-CLOUD on the tempo as it is in FL, saved or not: sent when it
+    or the open project changes. Nothing is sent while a key press runs."""
+    if now < STATE["look"]:
+        return
+    STATE["look"] = now + TEMPO_EVERY
+    try:
+        title = ui.getProgTitle()
+    except Exception:
+        title = None
+    state = {"tempo": tempo(), "title": title}
+    if state["tempo"] is not None and state != STATE["told"]:
+        STATE["told"] = state
+        send(KIND_TEMPO, state)
 
 
 def audio_channels():
@@ -143,6 +180,7 @@ def hello():
     out = {"api": general.getVersion(), "mode": "menu", "python": sys.version.split()[0],
            "channels": channel_names(), "pattern": patterns.getPatternName(patterns.patternNumber())}
     out.update(project_state())
+    STATE["told"] = {"tempo": out["tempo"], "title": out["title"]}
     return out
 
 
@@ -549,6 +587,8 @@ def OnIdle():
     try:
         if STATE["job"] is not None:
             step()
+        else:
+            tell_tempo(time.time())
     except Exception as error:
         finish(False, "%s: %s" % (type(error).__name__, error))
 

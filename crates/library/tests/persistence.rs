@@ -235,3 +235,18 @@ fn same_basename_different_samples_keep_distinct_immutable_daw_paths() {
  assert_ne!(prepared[0].path,prepared[1].path);assert_ne!(prepared[0].sha256,prepared[1].sha256);
  for p in prepared{assert_eq!(hash_file(std::path::Path::new(&p.path)).unwrap(),p.sha256);}
 }
+
+#[test]
+fn library_view_defaults_for_older_settings_and_rejects_unknown_values() {
+    let old: Settings = serde_json::from_str(r#"{"density":"compact"}"#).unwrap();
+    assert_eq!(old.sample_view, "list");
+
+    let temp = TempDir::new().unwrap();
+    let lib = library(&temp);
+    let mut settings = lib.settings().unwrap();
+    settings.sample_view = "gallery".into();
+    lib.save_settings(&settings).unwrap();
+    assert_eq!(library(&temp).settings().unwrap().sample_view, "gallery");
+    settings.sample_view = "mosaic".into();
+    assert!(lib.save_settings(&settings).is_err());
+}

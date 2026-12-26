@@ -4,7 +4,7 @@ import { useDesktopStatus } from "./useDesktopStatus";
 import { call } from "../lib/api";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
-vi.mock("../lib/api", () => ({ call: vi.fn() }));
+vi.mock("../lib/api", () => ({ call: vi.fn(), isUiPreview: false }));
 
 it("shows cloud maintenance and announcements, marks them read, and updates on focus", async () => {
   localStorage.clear();

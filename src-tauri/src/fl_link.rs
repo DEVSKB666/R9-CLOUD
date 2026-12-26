@@ -58,6 +58,8 @@ pub const KIND_RUN: u8 = 0x12;
 pub const KIND_TRACE: u8 = 0x14;
 pub const KIND_TRACE_REPLY: u8 = 0x15;
 pub const KIND_IMPORT: u8 = 0x16;
+/// Unasked, from FL: its tempo or open project changed.
+pub const KIND_TEMPO: u8 = 0x17;
 
 /// SysEx carrying JSON. Non-ASCII characters are written as \u escapes so every
 /// data byte stays below 0x80, as MIDI requires.
@@ -119,7 +121,7 @@ impl Assembler {
 /// What FL's script sends. The app also hears its own messages on Windows,
 /// where a cable carries both directions.
 fn from_fl(kind: u8) -> bool {
-    matches!(kind, KIND_HELLO_REPLY | KIND_RUN_REPLY | KIND_TRACE_REPLY)
+    matches!(kind, KIND_HELLO_REPLY | KIND_RUN_REPLY | KIND_TRACE_REPLY | KIND_TEMPO)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -230,7 +232,15 @@ fn on_piece(piece: &[u8], assembler: &mut Assembler, app: &tauri::AppHandle) {
 
 fn on_message(message: &[u8], app: &tauri::AppHandle) {
     let Some((kind, payload)) = decode(message).filter(|(kind, _)| from_fl(*kind)) else { return };
+    if let Some(now) = crate::project_match::tempo_now(&payload) {
+        let _ = app.emit("fl-tempo", now);
+    }
     let mut s = shared().lock().unwrap_or_else(|e| e.into_inner());
+    if kind == KIND_TEMPO {
+        // Not an answer: it must not push the ones being waited for out.
+        s.seen = Some(Instant::now());
+        return;
+    }
     if s.is_repeat(message) {
         return;
     }
@@ -519,13 +529,13 @@ fn hardware_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// touched at launch: only once the user uses the link (see `use_fl_files`).
 static FL_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(not(target_os = "macos")));
 
-fn fl_files_open() -> bool {
+pub(crate) fn fl_files_open() -> bool {
     FL_FILES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The user is using the link now: from here on FL's folder may be read and
 /// written. The first time, the scripts in FL are brought up to date.
-fn use_fl_files(app: &tauri::AppHandle) {
+pub(crate) fn use_fl_files(app: &tauri::AppHandle) {
     if !FL_FILES.swap(true, std::sync::atomic::Ordering::Relaxed) {
         auto_install(app);
         crate::chords::remove_old_fl_script(app);

@@ -24,8 +24,8 @@ export function SoundActions({
   onDetails,
 }: {
   sample: Sample;
-  workspace: Workspace;
-  delivery: Delivery;
+  workspace: Pick<Workspace, "play" | "favorite" | "fail">;
+  delivery: Pick<Delivery, "prepare">;
   onDetails: (sample: Sample) => void;
 }) {
   const [open, setOpen] = useState(false);

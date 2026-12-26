@@ -10,8 +10,9 @@ const packs = [
   ["bloom", "After Hours", "violet", "Ambient"],
   ["vocal", "Vocal Fragments", "cyan", "Pop"],
   ["glass", "Glass Memories", "rose", "Electronic"],
-].map(([id, name, color, genre]) => ({ id, name, color, genre, count: 24 }));
+].map(([id, name, color, genre]) => ({ id, name, color, genre, coverAssetId: ["night", "ron", "dust", "glass"].includes(id) ? `cover-${id}` : null, count: 24, folders: ["Drums/Kicks", "Drums/Percussion", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Textures"] }));
 const instruments = ["Drums", "Bass", "Synth", "Keys", "Percussion", "FX"];
+const folderOf = ["Drums/Kicks", "Melodic/Bass", "Melodic/Synths", "Melodic/Keys", "Drums/Percussion", "Textures"];
 const names = [
   "Funky night kick",
   "Warm analog bass",
@@ -28,6 +29,7 @@ const sounds: Sample[] = Array.from({ length: Math.max(1,Math.min(5000,Number(ne
     filename: `sample_${i}_136_Cmin.wav`,
     pack: p.name,
     packId: p.id,
+    folderPath: folderOf[i % 6],
     instrument: instruments[i % 6],
     genre: p.genre,
     kind: i % 4 ? "Loop" : "One-shot",
@@ -51,16 +53,27 @@ const sounds: Sample[] = Array.from({ length: Math.max(1,Math.min(5000,Number(ne
     localAvailable: i % 3 === 0,
     ready: i % 3 === 0,
     color: p.color,
+    coverAssetId: p.coverAssetId,
     cloudState: i % 3 === 0 ? "downloaded" : "online",
     createdAt: 1700000000000 + i,
   };
 });
+// The list draws cloud sounds from their server waveform: min/max pairs as signed bytes.
+for (const s of sounds)
+  s.waveformV3 = {
+    peaks: btoa(String.fromCharCode(...s.waveform.flatMap((v) => {
+      const byte = Math.round(Math.sqrt(v) * 127);
+      return [256 - byte, byte];
+    }))),
+    frames: Math.round(s.duration * 100), rate: 100, lanes: 1, version: "preview",
+  };
 let settings: Settings = {
   reduceMotion: false,
   reduceTransparency: false,
   language: "th",
   theme: "dark",
   density: "comfortable",
+  sampleView: (new URLSearchParams(location.search).get("view") as Settings["sampleView"]) ?? "list",
   textScale: 100,
   autoplay: false,
   keyboardShortcuts: true,
@@ -90,6 +103,10 @@ const readonly = () => {
     "UI preview is read-only. Open the native app to use files or manage the workspace.",
   );
 };
+/** Close enough for the preview: tempo only, as crates/library/src/project_match.rs does it. */
+const fits = (s: Sample, q: Query) =>
+  q.matchBpm == null || q.kind === "One-shot" ||
+  (q.matchHalfDouble ? [1, 0.5, 2] : [1]).some((speed) => Math.abs((s.bpm ?? 0) / speed - q.matchBpm!) <= (q.matchRange ?? 5));
 export async function previewCall(
   command: string,
   args: Record<string, unknown>,
@@ -97,6 +114,10 @@ export async function previewCall(
   const params = new URLSearchParams(location.search);
   const fixture = params.get("state");
   if (command === "get_settings") return { ...settings };
+  if (command === "cover_preview") {
+    const hue = [...String(args.id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+    return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${hue} 70% 58%)"/><stop offset="1" stop-color="hsl(${(hue + 70) % 360} 60% 22%)"/></linearGradient></defs><rect width="300" height="300" fill="url(#g)"/><circle cx="190" cy="120" r="78" fill="hsl(${(hue + 180) % 360} 80% 74%)"/><path d="M0 210 90 150 170 215 230 175 300 230V300H0Z" fill="#0008"/></svg>`)}`;
+  }
   if (command === "save_settings") {
     settings = { ...(args.settings as Settings) };
     return null;
@@ -164,6 +185,15 @@ export async function previewCall(
     const ids = (args.ids as string[]) ?? [];
     return ids.map((id) => sounds.find((s) => s.id === id)).filter(Boolean);
   }
+  if (command === "project_match_open")
+    return params.get("fl") === "off"
+      ? { status: "closed", project: null, live: false, restart: false }
+      : { status: "open", live: true, restart: false, project: { name: "PROJECT 136", bpm: 124, key: "A minor", modified: Date.now() } };
+  if (command === "project_match_recent")
+    return [["PROJECT 136 X EDIT vocal chop final master v2", 136, "F minor"], ["PROJECT 136 X EDIT vocal chop final master v3", 136, "C major"], ["Bangkok House", 126, "D minor"]].map(([name, bpm, key], i) => ({ name, bpm, key, modified: Date.now() - i * 9e7 }));
+  if (command === "project_match_pick") return { name: "SKB ID", bpm: 118, key: "E minor", modified: Date.now() };
+  if (command === "matching_packs")
+    return packs.map((p) => ({ id: p.id, count: sounds.filter((s) => s.packId === p.id && fits(s, args.query as Query)).length })).filter((p) => p.count).sort((a, b) => b.count - a.count);
   if (command === "library_search") {
     if (fixture === "loading") return new Promise(() => {});
     if (fixture === "error")
@@ -180,6 +210,7 @@ export async function previewCall(
                   .includes(String(q.text).toLowerCase())) &&
               (!q.pack || s.packId === q.pack) &&
               (!q.favorites || s.favorite) &&
+              (!q.folderPath || `${s.folderPath}/`.startsWith(`${q.folderPath}/`)) &&
               (!q.categoryId ||
                 s.categoryIds?.includes(String(q.categoryId))) &&
               (!q.instrument || q.instrument === s.instrument) &&
@@ -193,13 +224,16 @@ export async function previewCall(
               (!q.keyMode || s.key?.endsWith(" " + String(q.keyMode))) &&
               (!q.key || q.key === s.key) &&
               (!q.bpmMin || s.bpm! >= Number(q.bpmMin)) &&
-              (!q.bpmMax || s.bpm! <= Number(q.bpmMax)),
+              (!q.bpmMax || s.bpm! <= Number(q.bpmMax)) &&
+              fits(s, q as unknown as Query),
           );
     const sorted = [...filtered].sort((a, b) =>
       q.sort === "name"
         ? a.name.localeCompare(b.name)
         : q.sort === "bpm"
           ? a.bpm! - b.bpm!
+          : q.sort === "match" && q.matchBpm
+            ? Math.abs(a.bpm! - Number(q.matchBpm)) - Math.abs(b.bpm! - Number(q.matchBpm))
           : q.sort === "duration"
             ? a.duration - b.duration
             : b.createdAt - a.createdAt,
@@ -323,6 +357,23 @@ export async function previewCall(
     if (args.action === "seek") playback.position = Number(args.value);
     last = performance.now();
     return null;
+  }
+  if (command === "remote_request" && args.path === "/v1/ai/chat") {
+    // UI preview only: a canned answer, with real searches over the fixtures.
+    const { messages } = args.body as { messages: { content: string }[] };
+    const asked = messages.at(-1)!.content;
+    await new Promise((done) => setTimeout(done, 900));
+    if (/error|พัง/i.test(asked)) throw new Error("The model returned an answer the server cannot use");
+    const none = { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" };
+    if (/เทคนิค|tip/i.test(asked)) return { reply: "ตัดย่านต่ำของเบสลงเล็กน้อยตรงจังหวะที่คิกลง แล้วใช้ sidechain สั้นๆ ให้คิกโผล่ชัด", play: false, searches: [] };
+    return {
+      reply: "เริ่มจากกลองที่จังหวะแน่น แล้ววางเบสหนาๆ ไว้ข้างใต้ ลองฟังสองกลุ่มนี้ก่อน",
+      play: /เปิด|play/i.test(asked),
+      searches: [
+        { title: "กลองจังหวะแน่น", filters: { ...none, instruments: ["Drums"] } },
+        { title: "เบสหนาๆ", filters: { ...none, instruments: ["Bass"], bpmMin: 120, bpmMax: 128, key: "A minor", text: "deep" } },
+      ],
+    };
   }
   if (command === "remote_request" && args.method === "GET") {
     const path = String(args.path);

@@ -512,7 +512,7 @@ pub struct FlProject {
 }
 
 /// "PROJECT 136 (autosaved on 3-12-26 at 18h12)" -> ("PROJECT 136", true).
-fn project_name(path: &Path) -> (String, bool) {
+pub(crate) fn project_name(path: &Path) -> (String, bool) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     for marker in [" (autosaved", " (overwritten"] {
         if let Some(i) = stem.find(marker) {
@@ -522,7 +522,7 @@ fn project_name(path: &Path) -> (String, bool) {
     (stem, false)
 }
 
-fn modified_ms(path: &Path) -> u64 {
+pub(crate) fn modified_ms(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -547,7 +547,7 @@ pub struct OpenProject {
 /// The project name in FL's window title: "Song.flp - FL Studio 2025",
 /// "FL Studio 2025 - Song", "Song *" all give "Song"; a title naming no
 /// project gives None.
-fn title_project(title: &str) -> Option<String> {
+pub(crate) fn title_project(title: &str) -> Option<String> {
     let mut name = title.trim().to_string();
     for sep in [" - ", " – ", " — "] {
         if let Some((a, b)) = name.split_once(sep) {
@@ -565,7 +565,7 @@ fn title_project(title: &str) -> Option<String> {
     }
 }
 
-fn fl_is_running() -> bool {
+pub(crate) fn fl_is_running() -> bool {
     #[cfg(target_os = "windows")]
     return crate::fl_windows::fl_running();
     #[allow(unreachable_code)]
@@ -578,7 +578,7 @@ fn fl_is_running() -> bool {
 
 /// The newest file of the named project among FL's recent projects (every FL
 /// version's list) and its autosaves.
-fn project_file(home: &Path, fl_data: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn project_file(home: &Path, fl_data: &Path, name: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xml) = std::fs::read_to_string(home.join("Library/Preferences/Image-Line/reg.xml")) {
         candidates.extend(r9_cloud_library::flp::all_recent_projects(&xml));

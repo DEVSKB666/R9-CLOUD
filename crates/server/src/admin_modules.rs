@@ -796,7 +796,7 @@ fn defaults(key: &str) -> Option<Value> {
         "packs.featured" => json!({"ids": []}),
         // Which jobs the AI may do, and how many AI calls a day at most. The model
         // is chosen from the router's live list in its own endpoint.
-        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "collections": true, "digest": true, "dailyLimit": 500}),
+        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "chat": true, "collections": true, "digest": true, "dailyLimit": 500}),
         _ => return None,
     })
 }
@@ -906,6 +906,7 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         "productName": setting(&s, "branding").await["productName"],
         "featuredPackIds": setting(&s, "packs.featured").await["ids"],
         "aiSearch": crate::ai_jobs::search_available(&s).await,
+        "aiChat": crate::ai_chat::available(&s).await,
         // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
         "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,

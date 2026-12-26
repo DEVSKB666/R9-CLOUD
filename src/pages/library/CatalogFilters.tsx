@@ -1,4 +1,6 @@
 import { SavedFilters } from "./SavedFilters";
+import { ProjectMatch } from "./ProjectMatch";
+import { NO_MATCH, tempoLabel } from "./matchState";
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronDown, Disc3, Drum, Gauge, Minus, Music2, Repeat, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -172,6 +174,11 @@ export function CatalogFilters({ w }: { w: Workspace }) {
       label: `${w.query.bpmMin ?? "…"}–${w.query.bpmMax ?? "…"} BPM`,
       clear: { bpmMin: undefined, bpmMax: undefined },
     });
+  if (w.query.matchBpm != null)
+    chips.push({
+      label: [`${t("Fits")} ${tempoLabel(w.query.matchBpm)}`, w.query.matchKey].filter(Boolean).join(", "),
+      clear: { ...NO_MATCH, sort: undefined },
+    });
   if (w.query.downloaded)
     chips.push({ label: t("Downloaded"), clear: { downloaded: false } });
   for (const type of w.query.types ?? [])
@@ -190,6 +197,7 @@ export function CatalogFilters({ w }: { w: Workspace }) {
         }}
       />
       <div className="catalog-filter-bar" aria-label={t("Search filters")}>
+        <ProjectMatch w={w} />
         <button
           className={`catalog-filter ${w.query.downloaded ? "active" : ""}`}
           aria-pressed={!!w.query.downloaded}

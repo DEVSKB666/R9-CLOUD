@@ -95,10 +95,12 @@ export function GlassPopover({
   open,
   onOpenChange,
   className = "",
+  align = "end",
 }: {
   trigger: ReactNode;
   children: ReactNode;
   label: string;
+  align?: "start" | "end";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   className?: string;
@@ -112,7 +114,7 @@ export function GlassPopover({
           aria-label={t(label)}
           sideOffset={10}
           collisionPadding={12}
-          align="end"
+          align={align}
           // Closed because another menu was opened: leave the focus there.
           // Taking it back would close the new menu at once.
           onCloseAutoFocus={(event) => {

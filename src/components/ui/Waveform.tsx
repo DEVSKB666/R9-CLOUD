@@ -2,6 +2,7 @@ import { t } from "../../lib/i18n";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { call, time } from "../../lib/api";
 import { WaveCanvas } from "./WaveCanvas";
+import { PackPoster } from "../art/PackPoster";
 import type { WaveformLevelV4 } from "../../hooks/waveforms";
 
 const COVER_RETRY_EVENT = "r9-covers-retry";
@@ -146,6 +147,7 @@ function cursorTime(seconds: number) {
   return `${time(milliseconds / 1000)}.${String(milliseconds % 1000).padStart(3, "0")}`;
 }
 
+let lastRowWidth = 0;
 export const Waveform = memo(function Waveform({
   values,
   envelope,
@@ -161,7 +163,8 @@ export const Waveform = memo(function Waveform({
 }: Props) {
   const [drag, setDrag] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const [paintWidth, setPaintWidth] = useState(0);
+  // Rows of one list are equally wide: start from the last one instead of drawing twice.
+  const [paintWidth, setPaintWidth] = useState(() => (large ? 0 : lastRowWidth));
   const surface = useRef<HTMLDivElement>(null);
   const pointer = useRef<number | null>(null);
   const scrubFrame = useRef<number | null>(null);
@@ -186,11 +189,14 @@ export const Waveform = memo(function Waveform({
   useEffect(() => {
     if (!surface.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width > 0) setPaintWidth(Math.round(entry.contentRect.width));
+      const width = Math.round(entry.contentRect.width);
+      if (width <= 0) return;
+      if (!large) lastRowWidth = width;
+      setPaintWidth(width);
     });
     observer.observe(surface.current);
     return () => observer.disconnect();
-  }, []);
+  }, [large]);
 
   const data = envelope ?? values;
   const channels = envelope && Number.isInteger(lanes) && lanes >= 1 && lanes <= 8 ? lanes : 1;
@@ -304,15 +310,6 @@ export const Waveform = memo(function Waveform({
     </div>
   );
 });
-/** Two letters for a pack without artwork: "DVRKCLOUD Melodic Bass" → "DM". */
-export function monogram(name: string): string {
-  const words = name
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .filter((w) => w && !/^(vol|the|of|and|sample|samples|pack|by)$/i.test(w));
-  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "").slice(0, 2)).toUpperCase();
-}
-
 export function PackArt({
   color = "mint",
   name = "",
@@ -386,16 +383,7 @@ export function PackArt({
       className={`pack-art ${color} ${small ? "small" : ""}`}
       aria-hidden="true"
     >
-      <div className="art-orbit" />
-      <div className="art-lines" />
-      {small && name && <span className="art-monogram">{monogram(name)}</span>}
-      {!small && (
-        <>
-          <span className="art-label">{t("R9-CLOUD COLLECTION")}</span>
-          <strong>{name}</strong>
-          <span className="art-number">{t("R9 / SOUND SERIES")}</span>
-        </>
-      )}
+      <PackPoster name={name || color} />
     </div>
   );
 }

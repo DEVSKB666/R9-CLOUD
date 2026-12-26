@@ -89,6 +89,12 @@ pub struct SearchQuery {
     pub folder_path: Option<String>,
     pub downloaded: bool,
     pub bpm_max: Option<f64>,
+    /// Fit a project (see `project_match`): its tempo, how many BPM away a sound
+    /// may be, whether half and double time count, and its key ("F minor").
+    pub match_bpm: Option<f64>,
+    pub match_range: Option<f64>,
+    pub match_half_double: bool,
+    pub match_key: Option<String>,
     pub favorites: bool,
     pub collection_id: Option<String>,
     /// Only these sounds (a featured collection from the server), at most 200.
@@ -104,6 +110,14 @@ pub struct SearchQuery {
 pub struct SearchResult {
     pub samples: Vec<Sample>,
     pub total: u64,
+}
+
+/// How many sounds of a pack a search finds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackCount {
+    pub id: String,
+    pub count: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -248,6 +262,8 @@ pub struct Settings {
     pub language: String,
     pub theme: String,
     pub density: String,
+    /// Layout of the sample library: list, compact, gallery or folder.
+    pub sample_view: String,
     pub text_scale: u32,
     pub autoplay: bool,
     pub keyboard_shortcuts: bool,
@@ -272,6 +288,7 @@ impl Default for Settings {
             language: "th".into(),
             theme: "dark".into(),
             density: "comfortable".into(),
+            sample_view: "list".into(),
             text_scale: 100,
             autoplay: false,
             keyboard_shortcuts: true,

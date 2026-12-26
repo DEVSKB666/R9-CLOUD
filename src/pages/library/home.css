@@ -18,7 +18,7 @@
 .home-cover:hover .pack-art { transform: translateY(-5px); box-shadow: 0 12px 24px #0006; }
 .home-cover:active .pack-art { transform: translateY(-1px); }
 .home-cover strong { margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--font-scale)); font-weight: 550; }
-.home-cover small { color: var(--dim); font-size: calc(12px * var(--font-scale)); font-variant-numeric: tabular-nums; }
+.home-cover small { color: var(--muted); font-size: calc(12px * var(--font-scale)); font-variant-numeric: tabular-nums; }
 .home-cover:hover strong { color: var(--signal); }
 .home-rail .home-slide { position: absolute; top: calc(8px + var(--cover) / 2 - 17px); min-width: 34px; min-height: 34px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--panel-solid); border: 1px solid var(--glass-border); }
 .home-slide.is-left { left: 2px; }
@@ -31,9 +31,6 @@
   .home-cover small { display: none; }
   .home-cover strong { margin-top: 5px; font-size: calc(12px * var(--font-scale)); }
 }
-/* The drawn covers of packs without artwork: only the mark fits at this size. */
-.home-cover .art-label, .home-cover .art-number { display: none; }
-@media (max-height: 760px), (max-width: 1023px) { .home-cover .pack-art:not(.cover-art) strong { display: none; } }
 /* The smallest window: one slim row, so sounds stay in view. */
 @media (max-height: 620px) {
   .home-shelf { --cover: 46px; margin: 0 0 6px; }

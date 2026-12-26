@@ -43,7 +43,7 @@ const NOT_ARTISTS: &[&str] = &[
 // ------------------------------------------------------------------ helpers
 
 /// The JSON object in a model reply (it may sit inside a code fence or prose).
-fn json_in(content: &str) -> Option<Value> {
+pub(crate) fn json_in(content: &str) -> Option<Value> {
     let start = content.find('{')?;
     let end = content.rfind('}')?;
     serde_json::from_str(content.get(start..=end)?).ok()
@@ -535,7 +535,7 @@ pub struct SearchInput {
     text: String,
 }
 
-fn key_ok(key: &str) -> bool {
+pub(crate) fn key_ok(key: &str) -> bool {
     let k = key.trim();
     let root = k.chars().next().is_some_and(|c| ('A'..='G').contains(&c));
     let rest = &k[k.chars().next().map(char::len_utf8).unwrap_or(0)..];
@@ -545,7 +545,11 @@ fn key_ok(key: &str) -> bool {
 
 /// The model's filters, kept to what the catalog understands.
 pub(crate) fn parse_search(content: &str) -> Value {
-    let v = json_in(content).unwrap_or(Value::Null);
+    search_filters(&json_in(content).unwrap_or(Value::Null))
+}
+
+/// One set of filters from a model, kept to what the catalog understands.
+pub(crate) fn search_filters(v: &Value) -> Value {
     let list = |field: &str, max: usize, canon: &dyn Fn(&str) -> Option<&'static str>| -> Vec<&'static str> {
         let mut out: Vec<&'static str> = Vec::new();
         for item in v[field].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(Value::as_str) {

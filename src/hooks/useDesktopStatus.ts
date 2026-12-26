@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call } from "../lib/api";
+import { call, isUiPreview } from "../lib/api";
 import { configureUpdates } from "../lib/updates";
 
 type Announcement = {
@@ -21,6 +21,8 @@ type DesktopStatus = {
   updates?: { channel: string; minimumVersion: string; latest: { version: string; notes: string; publishedAt: string } | null };
   /** Feature switches the Admin turns on and off without a new release. */
   flags?: Record<string, boolean>;
+  /** The assistant can answer now: switched on in the Admin and within today's limit. */
+  aiChat?: boolean;
 };
 
 const READ_UNTIL = "r9.desktop-announcements.read-until";
@@ -103,6 +105,7 @@ export function useDesktopStatus() {
     supportEmail: status?.supportEmail,
     serviceStatus: status?.serviceStatus ?? "ok",
     flags: status?.flags ?? {},
+    aiChat: isUiPreview || status?.aiChat === true,
     announcements: (status?.announcements ?? []).map((announcement) => ({
       ...announcement,
       read: announcement.createdAt <= readUntil,

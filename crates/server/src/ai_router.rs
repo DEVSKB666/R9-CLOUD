@@ -189,13 +189,20 @@ pub(crate) async fn classify_pack(s: &AppState, api_key: &str, model: &str, pack
 
 /// One AI question and its text answer. Every call counts toward the daily limit.
 pub(crate) async fn chat(s: &AppState, api_key: &str, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String> {
+    converse(s, api_key, model, system, vec![json!({"role": "user", "content": user})], max_tokens).await
+}
+
+/// A conversation and the AI's next answer. Counts as one call.
+pub(crate) async fn converse(s: &AppState, api_key: &str, model: &str, system: &str, messages: Vec<Value>, max_tokens: u32) -> Result<String> {
     record_call(s).await?;
+    let mut all = vec![json!({"role": "system", "content": system})];
+    all.extend(messages);
     let body = json!({
         "model": model,
         "stream": false,
         "temperature": 0,
         "max_tokens": max_tokens,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "messages": all,
     });
     let data = get_json(s, api_key, "/chat/completions", Some(body), 45).await?;
     Ok(data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?.to_owned())

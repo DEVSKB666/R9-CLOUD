@@ -25,9 +25,10 @@ import { setAiResult } from "../lib/search/aiSearch";
 import { useDelivery } from "../hooks/useDelivery";
 import { onSignInNeeded } from "../lib/account";
 import { useWindowLayout } from "../hooks/useWindowLayout";
-import { controlPlayback, usePlayback } from "../hooks/playback";
+import { controlPlayback } from "../hooks/playback";
+import { SceneStage } from "../themes/SceneStage";
+import { ScenePicker } from "../themes/ScenePicker";
 import { useEffects } from "../motion/EffectsProvider";
-const Aurora = lazy(() => import("../components/reactbits/Aurora"));
 import { AnimatedList, ClickSpark, Dock, GradientText } from "../components/reactbits";
 import { brand } from "../launch/members";
 // Settings and sign-in load on demand so the library opens fast.
@@ -48,6 +49,7 @@ import type { Page, Sample } from "../lib/types";
 import { PackArt } from "../components/ui/Waveform";
 import { AnimatedIcon, type AnimatedIconName } from "../components/icons/AnimatedIcon";
 import { LibraryView } from "../pages/library/LibraryView";
+import { useFlTempo } from "../pages/library/matchState";
 import { AccountMenu } from "./shell/AccountMenu";
 import { SyncBar } from "./shell/SyncBar";
 import { Player } from "./shell/Player";
@@ -57,6 +59,7 @@ import { UpdateBanner } from "./shell/UpdateBanner";
 import { RequiredUpdate } from "./shell/RequiredUpdate";
 import { WindowControls } from "./shell/WindowControls";
 import { CommandPalette } from "./shell/CommandPalette";
+import { Assistant, AssistantButton } from "./assistant/Assistant";
 import {
   GlassPopover,
   IconButton,
@@ -64,6 +67,7 @@ import {
 } from "../components/ui/Primitives";
 export default function App() {
   const w = useWorkspace();
+  useFlTempo();
   const delivery = useDelivery(w.notify, w.refreshAll);
   const layout = useWindowLayout();
   const [signIn, setSignIn] = useState(false),
@@ -71,6 +75,7 @@ export default function App() {
     [collapsed, setCollapsed] = useState(false),
     [inspectorOpen, setInspectorOpen] = useState(false),
     [notificationsOpen, setNotificationsOpen] = useState(false),
+    [assistantOpen, setAssistantOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
   // What a guest was doing when asked to sign in; it continues afterwards.
   const afterSignIn = useRef<(() => void) | undefined>(undefined);
@@ -153,7 +158,7 @@ export default function App() {
 
   return (
     <ClickSpark>
-    <NightStage />
+    <SceneStage />
     <div
       className="app"
       data-layout={layout.mode}
@@ -256,6 +261,7 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <AssistantButton w={w} open={assistantOpen} onToggle={() => setAssistantOpen((v) => !v)} />
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -279,6 +285,7 @@ export default function App() {
                 <AnimatedIcon name="refresh" size={17} />
               )}
             </IconButton>
+            <ScenePicker />
             <GlassPopover
               label="Notifications"
               open={notificationsOpen}
@@ -433,6 +440,16 @@ export default function App() {
           </div>
         )}
       </div>
+      <Assistant
+        w={w}
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        delivery={delivery}
+        onDetails={(sample) => {
+          if (!soundsPage) navigate("library");
+          details(sample);
+        }}
+      />
       <Player w={w} delivery={delivery} />
       {inlineInspector && w.selected && (
         <aside className="inspector">
@@ -509,28 +526,6 @@ export default function App() {
       )}
     </div>
     </ClickSpark>
-  );
-}
-/** Aurora backdrop that brightens and speeds up while a sound plays. */
-function NightStage() {
-  const { level, visible } = useEffects();
-  const { playing } = usePlayback();
-  return (
-    <div className="night-stage" data-playing={playing} aria-hidden="true">
-      <div className="night-stage-static" />
-      {level === "full" && (
-        <Suspense fallback={null}>
-        <Aurora
-          colorStops={playing ? ["#3A2E8C", "#7CF0D6", "#FFB23F"] : ["#2A2170", "#3A2E8C", "#FFB23F"]}
-          amplitude={playing ? 1.35 : 0.85}
-          blend={0.55}
-          speed={playing ? 1.6 : 0.5}
-          paused={!visible}
-          still={!playing}
-        />
-        </Suspense>
-      )}
-    </div>
   );
 }
 function PageTransition({ id, children }: { id: string; children: ReactNode }) {

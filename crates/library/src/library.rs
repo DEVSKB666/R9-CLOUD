@@ -366,6 +366,10 @@ impl Library {
             "Invalid list density"
         );
         ensure!(
+            ["list", "compact", "gallery", "folder"].contains(&settings.sample_view.as_str()),
+            "Invalid library view"
+        );
+        ensure!(
             [90, 100, 110, 120].contains(&settings.text_scale),
             "Choose a supported text size"
         );
@@ -892,6 +896,7 @@ impl Library {
                 values.push(Value::Text(path.clone()));
             }
         }
+        crate::project_match::conditions(query, &mut conditions, &mut values);
         (conditions, values)
     }
 
@@ -1234,23 +1239,27 @@ impl Library {
             params_from_iter(values.iter()),
             |row| row.get(0),
         )?;
+        let closest = crate::project_match::closest_first(query).filter(|_| query.sort.as_deref() == Some("match"));
         let sort = match query.sort.as_deref() {
+            Some("match") if closest.is_some() => closest.as_deref().unwrap_or_default(),
             Some("name") => "json_extract(s.payload,'$.name') COLLATE NOCASE",
             Some("bpm") => "json_extract(s.payload,'$.bpm')",
             Some("duration") => "json_extract(s.payload,'$.duration')",
             _ => "json_extract(s.payload,'$.createdAt') DESC,s.id",
         };
         let index = match query.sort.as_deref() {
-            Some("name") => "sample_name_idx",
-            Some("bpm") => "sample_bpm_idx",
-            Some("duration") => "sample_duration_idx",
-            _ => "sample_recent_idx",
+            // No index holds the distance to a project's tempo.
+            Some("match") if closest.is_some() => "",
+            Some("name") => "INDEXED BY sample_name_idx",
+            Some("bpm") => "INDEXED BY sample_bpm_idx",
+            Some("duration") => "INDEXED BY sample_duration_idx",
+            _ => "INDEXED BY sample_recent_idx",
         };
         values.push(Value::Integer(
             query.limit.unwrap_or(100).clamp(1, MAX_PAGE) as i64
         ));
         values.push(Value::Integer(query.offset.min(10_000_000) as i64));
-        let mut stmt = db.prepare(&format!("SELECT s.payload,s.source_path,s.vault_path FROM samples s INDEXED BY {index} WHERE {where_sql} ORDER BY {sort} LIMIT ? OFFSET ?"))?;
+        let mut stmt = db.prepare(&format!("SELECT s.payload,s.source_path,s.vault_path FROM samples s {index} WHERE {where_sql} ORDER BY {sort} LIMIT ? OFFSET ?"))?;
         let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -1267,6 +1276,20 @@ impl Library {
             samples.push(sample);
         }
         Ok(SearchResult { samples, total })
+    }
+
+    /// The packs with the most sounds for this search, whatever pack is open.
+    pub fn matching_packs(&self, query: &SearchQuery) -> Result<Vec<PackCount>> {
+        let db = self.connect()?;
+        self.ensure_facets(&db)?;
+        let query = SearchQuery { pack: None, folder_path: None, ..query.clone() };
+        let (conditions, values) = Self::filter_sql(&query, Skip::default());
+        let mut stmt = db.prepare(&format!(
+            "SELECT COALESCE(NULLIF(json_extract(s.payload,'$.packId'),''),json_extract(s.payload,'$.pack')) p,count(*) n FROM samples s WHERE {} GROUP BY p HAVING p IS NOT NULL ORDER BY n DESC,p LIMIT 6",
+            conditions.join(" AND ")
+        ))?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| Ok(PackCount { id: r.get(0)?, count: r.get(1)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn update(&self, id: &str, patch: SamplePatch) -> Result<Sample> {
