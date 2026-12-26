@@ -751,8 +751,7 @@ fn main() {
             app.manage(dl_manager.clone());
             {
                 let dm = dl_manager.clone();
-                let api_url = library.settings()?.api_url.clone();
-                tauri::async_runtime::spawn(async move { dm.init_shared_creds(api_url).await });
+                tauri::async_runtime::spawn(async move { dm.init_shared_creds().await });
             }
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {

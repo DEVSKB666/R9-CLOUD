@@ -69,9 +69,9 @@ impl DownloadManager {
 
     /// Fetch shared credentials from the R9-CLOUD server and merge with local.
     /// Called once on app startup — silent on failure.
-    pub async fn init_shared_creds(&self, api_url: String) {
+    pub async fn init_shared_creds(&self) {
         let local = self.creds.read().await.clone();
-        match shared_creds::fetch_and_merge(&api_url, &local).await {
+        match shared_creds::fetch_and_merge(&local).await {
             Ok(merged) => {
                 let changed = merged.has_deezer() != local.has_deezer()
                     || merged.has_tidal() != local.has_tidal()
