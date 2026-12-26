@@ -78,6 +78,7 @@ export const NAV: NavGroup[] = [
       { href: "/notifications", label: "Notifications", icon: Bell, perm: "admin.read", keywords: "alert แจ้งเตือน" },
       { href: "/billing", label: "Billing", icon: CreditCard, perm: "billing.manage", when: (me) => me.billingEnabled, keywords: "plans orders credits" },
       { href: "/downloads", label: "ดาวน์โหลดเพลง", icon: Download, perm: "settings.write", keywords: "download music deezer tidal qobuz credentials เพลง" },
+      { href: "/download-logs", label: "ประวัติดาวน์โหลด", icon: Activity, perm: "admin.read", keywords: "download history logs ประวัติ โหลด" },
       { href: "/settings", label: "Settings", icon: Settings, perm: "admin.read", keywords: "flags maintenance ตั้งค่า" },
     ],
   },

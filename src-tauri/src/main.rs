@@ -643,6 +643,19 @@ async fn sign_in_google(
     let _ = window.set_focus();
     if let Ok(session) = &result {
         remember_account(&state, session);
+        // Refresh download credentials with new session token.
+        if let Some(dm) = window.try_state::<std::sync::Arc<downloader::manager::DownloadManager>>() {
+            let dm = dm.inner().clone();
+            if let Ok(settings) = state.library.settings() {
+                let http = state.http.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(Some(token)) = remote::access_token(&settings, &http).await {
+                        dm.set_access_token(Some(token)).await;
+                    }
+                    dm.init_shared_creds().await;
+                });
+            }
+        }
     }
     result
 }
@@ -752,7 +765,16 @@ fn main() {
             app.manage(dl_manager.clone());
             {
                 let dm = dl_manager.clone();
-                tauri::async_runtime::spawn(async move { dm.init_shared_creds().await });
+                let settings = library.settings().ok();
+                let http = state.http.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(s) = settings {
+                        if let Ok(Some(token)) = remote::access_token(&s, &http).await {
+                            dm.set_access_token(Some(token)).await;
+                        }
+                    }
+                    dm.init_shared_creds().await;
+                });
             }
             fl_link::start(app.handle(), &state);
             if let Some(window) = app.get_webview_window("main") {
