@@ -24,17 +24,21 @@ struct ServerCreds {
     qobuz_app_secret: Option<String>,
 }
 
-const SERVER_URL: &str = "https://r9cloud.com/api/v1/dl/creds";
+fn server_url() -> String {
+    let base = option_env!("R9_API_URL")
+        .or(option_env!("SAMPLEVAULT_API_URL"))
+        .unwrap_or("http://127.0.0.1:8787");
+    format!("{}/v1/dl/creds", base.trim_end_matches('/'))
+}
 
-/// Fetch shared credentials from the R9-CLOUD server.
-/// Merges with existing local credentials — local values take priority.
 pub async fn fetch_and_merge(local: &StreamingCredentials) -> Result<StreamingCredentials> {
+    let url = server_url();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
     let resp: ServerCreds = client
-        .get(SERVER_URL)
+        .get(&url)
         .send()
         .await
         .context("fetch shared credentials")?
