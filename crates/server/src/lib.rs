@@ -230,7 +230,7 @@ impl AppState {
             if let Err(_) = sqlx::query("SELECT id FROM download_logs LIMIT 0")
                 .execute(&state.db).await {
                 tracing::info!("creating download_logs table (migration 026)");
-                sqlx::query(include_str!("../migrations/026_download_logs.sql"))
+                sqlx::raw_sql(include_str!("../migrations/026_download_logs.sql"))
                     .execute(&state.db).await
                     .map_err(|e| anyhow::anyhow!("failed to create download_logs: {e}"))?;
             }
