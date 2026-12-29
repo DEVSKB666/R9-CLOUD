@@ -8,9 +8,12 @@ import {
   ExternalLink,
   Heart,
   Info,
+  MessageCircle,
+  Sparkles,
 } from "lucide-react";
 import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
+import { askLater } from "../assistant/chat";
 import type { Sample } from "../../lib/types";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { isOnThisComputer, requireAccount } from "../../lib/account";
@@ -59,6 +62,13 @@ export function SoundActions({
             () => void workspace.play(sample),
           )}
           {item("Sound details", <Info size={16} />, () => onDetails(sample))}
+          {sample.source === "cloud" &&
+            item("Find sounds that fit", <Sparkles size={16} />, () =>
+              askLater(`${t("Find sounds that go with")} ${sample.name}${sample.key ? ` (${sample.key}` : ""}${sample.bpm ? `${sample.key ? ", " : " ("}${sample.bpm} BPM` : ""}${sample.key || sample.bpm ? ")" : ""}`),
+            )}
+          {item("Ask the assistant about it", <MessageCircle size={16} />, () =>
+            askLater(sample.source === "cloud" ? `${t("Tell me about the sound")} ${sample.name}` : t("Tell me about the sound I have selected")),
+          )}
           {item(
             sample.favorite ? "Remove favorite" : "Favorite",
             <Heart size={16} />,

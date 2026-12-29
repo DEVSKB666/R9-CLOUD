@@ -75,7 +75,6 @@ export default function App() {
     [collapsed, setCollapsed] = useState(false),
     [inspectorOpen, setInspectorOpen] = useState(false),
     [notificationsOpen, setNotificationsOpen] = useState(false),
-    [assistantOpen, setAssistantOpen] = useState(false),
     [paletteOpen, setPaletteOpen] = useState(false);
   // What a guest was doing when asked to sign in; it continues afterwards.
   const afterSignIn = useRef<(() => void) | undefined>(undefined);
@@ -261,7 +260,7 @@ export default function App() {
             )}
           </div>
           <div className="topbar-actions">
-            <AssistantButton w={w} open={assistantOpen} onToggle={() => setAssistantOpen((v) => !v)} />
+            <AssistantButton w={w} />
             <StemsJobIndicator onOpen={() => navigate("stems")} />
             <IconButton
               label={
@@ -442,8 +441,6 @@ export default function App() {
       </div>
       <Assistant
         w={w}
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
         delivery={delivery}
         onDetails={(sample) => {
           if (!soundsPage) navigate("library");
