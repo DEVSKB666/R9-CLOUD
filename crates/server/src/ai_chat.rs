@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn only_a_conversation_ending_in_a_question_is_sent() {
-        let input = |list: &[(&str, &str)]| Input { messages: list.iter().map(|(r, c)| Message { role: (*r).into(), content: (*c).into() }).collect(), context: Context::default() };
+        let input = |list: &[(&str, &str)]| Input { messages: list.iter().map(|(r, c)| Message { role: (*r).into(), content: (*c).into() }).collect(), context: Context::default(), protocol: None, tool_rounds: Vec::new(), skills: Vec::new() };
         assert_eq!(conversation(&input(&[("user", "a"), ("assistant", "b"), ("user", "c")])).unwrap().len(), 3);
         assert!(conversation(&input(&[])).is_err());
         assert!(conversation(&input(&[("user", "a"), ("assistant", "b")])).is_err());
