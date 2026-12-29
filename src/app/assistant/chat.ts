@@ -226,8 +226,10 @@ export async function ask(text: string, context: ChatContext, env: Omit<SkillEnv
         rounds.push({ calls, results });
         continue;
       }
-      if (reply.say !== undefined || reply.blocks) {
-        const answer: Answer = { text: reply.say ?? "", blocks: reply.blocks ?? [], followUps: reply.followUps ?? [], checked: reply.checked, found: [] };
+      if (reply.say !== undefined || reply.blocks || reply.skills) {
+        // Skills asked for after the last round have nothing left to run: say so rather than show nothing.
+        const text = reply.say ?? (reply.skills ? "I could not find that in the results, so I will not guess." : "");
+        const answer: Answer = { text, blocks: reply.blocks ?? [], followUps: reply.followUps ?? [], checked: reply.checked, found: [] };
         patch(id, { answer });
         void save();
         const play = answer.blocks.find((b) => b.type === "sounds" || b.type === "kit");
