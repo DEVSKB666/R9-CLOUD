@@ -48,6 +48,7 @@ pub mod pack_registry;
 pub mod pack_genre;
 pub mod ai_chat;
 pub mod ai_jobs;
+pub mod ai_skills;
 pub mod ai_studio;
 pub mod app_updates;
 pub mod ai_router;
