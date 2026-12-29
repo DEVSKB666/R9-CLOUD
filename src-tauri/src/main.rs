@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod assistant_history;
 mod downloader;
+mod music_info;
 mod listen_source;
 mod stream_player;
 mod appearance;
@@ -907,6 +909,19 @@ fn main() {
             security::commands::security_clear_events,
             security::commands::security_perform_full_check,
             downloader::commands::downloader_search,
+            music_info::music_find_song,
+            music_info::music_song,
+            music_info::music_artist,
+            music_info::music_similar_artists,
+            music_info::music_charts,
+            music_info::music_analyze_preview,
+            music_info::music_play_preview,
+            music_info::music_analyze_file,
+            assistant_history::assistant_history_list,
+            assistant_history::assistant_history_open,
+            assistant_history::assistant_history_save,
+            assistant_history::assistant_history_delete,
+            assistant_history::assistant_history_clear,
             downloader::commands::downloader_search_url,
             downloader::commands::downloader_enqueue,
             downloader::commands::downloader_list_jobs,

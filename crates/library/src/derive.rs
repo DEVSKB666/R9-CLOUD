@@ -302,7 +302,8 @@ pub fn waveform_level(floats: &[f32], channels: usize, bins: usize) -> WaveformL
     WaveformLevel { bins, min, max, rms, bands }
 }
 
-fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
+/// Integrated loudness (EBU R128, LUFS) and sample peak of interleaved samples.
+pub fn loudness(floats: &[f32], channels: usize, rate: u32) -> (Option<f64>, f32) {
     let peak = floats.iter().fold(0f32, |p, v| p.max(v.abs()));
     let lufs = ebur128::EbuR128::new(channels as u32, rate, ebur128::Mode::I)
         .ok()
