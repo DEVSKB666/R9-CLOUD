@@ -262,7 +262,7 @@ pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
 /// Admin: whether the AI lookup is set up.
 pub async fn status(State(s): State<AppState>, _staff: crate::rbac::Staff<crate::rbac::perm::Read>) -> ApiResult<Json<Value>> {
     let limit = crate::admin_modules::setting(&s, "ai").await["dailyLimit"].as_i64().unwrap_or(500);
-    Ok(Json(json!({ "configured": key(&s).await?.is_some(), "model": model(&s).await?, "callsToday": calls_today(&s).await?, "dailyLimit": limit })))
+    Ok(Json(json!({ "configured": key(&s).await?.is_some(), "model": model(&s).await?, "callsToday": calls_today(&s).await?, "dailyLimit": limit, "chatFeedback": crate::ai_chat::feedback_summary(&s).await })))
 }
 
 /// Admin: the models 9router offers, to choose from.

@@ -679,6 +679,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/collections/featured", get(ai_studio::featured))
         .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/ai/chat", post(ai_chat::chat))
+        .route("/v1/ai/chat/feedback", post(ai_chat::feedback))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))
         .route("/v1/me", get(routes::me))

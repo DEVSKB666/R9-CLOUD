@@ -277,9 +277,112 @@ pub(crate) async fn available(s: &AppState) -> bool {
     matches!(task_ready(s, "chat").await, Ok(Some(_)))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Feedback {
+    rating: String,
+    #[serde(default)]
+    skills: Vec<String>,
+    #[serde(default)]
+    checked: String,
+}
+
+/// Days of feedback kept: older days drop off.
+const FEEDBACK_DAYS: i64 = 30;
+
+/// The feedback counts with one more rating added (pure, for tests).
+fn add_feedback(mut stored: Value, today: i64, up: bool, skills: &[&str], checked: &str) -> Value {
+    if !stored.is_object() {
+        stored = json!({});
+    }
+    let days = stored["days"].as_object().cloned().unwrap_or_default();
+    let mut days: serde_json::Map<String, Value> = days.into_iter().filter(|(d, _)| d.parse::<i64>().is_ok_and(|d| today - d < FEEDBACK_DAYS)).collect();
+    let day = days.entry(today.to_string()).or_insert_with(|| json!({ "up": 0, "down": 0, "skills": {}, "checked": {} }));
+    let side = if up { "up" } else { "down" };
+    day[side] = json!(day[side].as_i64().unwrap_or(0) + 1);
+    for skill in skills {
+        let entry = &mut day["skills"][*skill];
+        *entry = json!({ "up": entry["up"].as_i64().unwrap_or(0) + i64::from(up), "down": entry["down"].as_i64().unwrap_or(0) + i64::from(!up) });
+    }
+    if !checked.is_empty() {
+        day["checked"][checked] = json!(day["checked"][checked].as_i64().unwrap_or(0) + 1);
+    }
+    json!({ "days": days })
+}
+
+/// `POST /v1/ai/chat/feedback`: a thumbs up or down on an answer. Only the
+/// rating, the names of the skills used and whether claims were cut are
+/// counted, per day; no words of the conversation reach the server.
+pub async fn feedback(State(s): State<AppState>, crate::auth::User(user): crate::auth::User, Json(input): Json<Feedback>) -> ApiResult<Json<Value>> {
+    let up = match input.rating.as_str() {
+        "up" => true,
+        "down" => false,
+        _ => return Err(ApiError::bad("Rate with up or down")),
+    };
+    if limiter().check_key(&format!("{}:feedback", user.sub)).is_err() {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many ratings; try again in a minute".into()));
+    }
+    let skills: Vec<&str> = input.skills.iter().filter_map(|n| crate::ai_skills::skill(n).map(|s| s.name)).take(12).collect();
+    let checked = ["ok", "fixed", "cut"].into_iter().find(|c| *c == input.checked).unwrap_or("");
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key='ai.feedback'").fetch_optional(&s.db).await?;
+    let stored = stored.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
+    let next = add_feedback(stored, crate::routes::now() / DAY_MS, up, &skills, checked);
+    sqlx::query("INSERT INTO app_settings(key,value,updated_by,updated_at) VALUES('ai.feedback',$1,'system',$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+        .bind(next.to_string())
+        .bind(crate::routes::now())
+        .execute(&s.db)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The last 30 days of ratings, summed, for Admin.
+pub(crate) async fn feedback_summary(s: &AppState) -> Value {
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key='ai.feedback'").fetch_optional(&s.db).await.ok().flatten();
+    let stored: Value = stored.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
+    summarise(&stored, crate::routes::now() / DAY_MS)
+}
+
+fn summarise(stored: &Value, today: i64) -> Value {
+    let (mut up, mut down) = (0, 0);
+    let mut skills: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut checked: HashMap<String, i64> = HashMap::new();
+    for (d, day) in stored["days"].as_object().into_iter().flatten() {
+        if !d.parse::<i64>().is_ok_and(|d| today - d < FEEDBACK_DAYS) {
+            continue;
+        }
+        up += day["up"].as_i64().unwrap_or(0);
+        down += day["down"].as_i64().unwrap_or(0);
+        for (name, v) in day["skills"].as_object().into_iter().flatten() {
+            let e = skills.entry(name.clone()).or_default();
+            e.0 += v["up"].as_i64().unwrap_or(0);
+            e.1 += v["down"].as_i64().unwrap_or(0);
+        }
+        for (name, n) in day["checked"].as_object().into_iter().flatten() {
+            *checked.entry(name.clone()).or_default() += n.as_i64().unwrap_or(0);
+        }
+    }
+    let mut skills: Vec<Value> = skills.into_iter().map(|(name, (u, d))| json!({ "skill": name, "up": u, "down": d })).collect();
+    skills.sort_by_key(|v| std::cmp::Reverse(v["up"].as_i64().unwrap_or(0) + v["down"].as_i64().unwrap_or(0)));
+    json!({ "days": FEEDBACK_DAYS, "up": up, "down": down, "skills": skills, "checked": checked })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_counts_ratings_per_day_and_forgets_old_days() {
+        let a = add_feedback(Value::Null, 100, true, &["key_info", "find_song"], "ok");
+        let b = add_feedback(a, 100, false, &["find_song"], "cut");
+        let c = add_feedback(b, 140, true, &[], "");
+        let sum = summarise(&c, 140);
+        assert_eq!((sum["up"].as_i64(), sum["down"].as_i64()), (Some(1), Some(0)), "day 100 is older than 30 days: {sum}");
+        let recent = summarise(&add_feedback(add_feedback(Value::Null, 100, true, &["key_info"], "ok"), 101, false, &["key_info"], "cut"), 101);
+        assert_eq!((recent["up"].as_i64(), recent["down"].as_i64()), (Some(1), Some(1)));
+        assert_eq!(recent["skills"][0], json!({"skill": "key_info", "up": 1, "down": 1}));
+        assert_eq!(recent["checked"]["cut"], 1);
+        assert!(!recent.to_string().contains("question"), "no words are stored");
+    }
 
     #[test]
     fn an_answer_keeps_only_known_filters() {

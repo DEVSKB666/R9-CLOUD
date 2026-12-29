@@ -22,6 +22,46 @@ export interface AiStatus {
   model: string;
   callsToday: number;
   dailyLimit: number;
+  /** Thumbs up and down on the assistant's answers: counts only, no words. */
+  chatFeedback?: {
+    days: number;
+    up: number;
+    down: number;
+    skills: { skill: string; up: number; down: number }[];
+    checked: Record<string, number>;
+  };
+}
+
+/** How users rated the assistant, and which skills the low ratings came from. */
+function ChatFeedback({ f }: { f: NonNullable<AiStatus["chatFeedback"]> }) {
+  const total = f.up + f.down;
+  const cut = (f.checked.cut ?? 0) + (f.checked.fixed ?? 0);
+  return (
+    <div className="grid gap-2 border-t border-border px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <span className="font-medium">คะแนนผู้ช่วย {f.days} วันล่าสุด</span>
+        {total ? (
+          <>
+            <Badge>ชอบ {formatNumber(f.up)}</Badge>
+            <Badge>ไม่ชอบ {formatNumber(f.down)}</Badge>
+            <span className="text-muted">{Math.round((f.up / total) * 100)}% ชอบ</span>
+          </>
+        ) : (
+          <span className="text-muted">ยังไม่มีใครให้คะแนน</span>
+        )}
+        {cut ? <span className="text-muted">ระบบตรวจตัดหรือแก้ข้อมูลที่ไม่มีหลักฐาน {formatNumber(cut)} คำตอบ</span> : null}
+      </div>
+      {f.skills.length ? (
+        <ul className="flex flex-wrap gap-1.5 text-[12px] text-muted">
+          {f.skills.slice(0, 8).map((s) => (
+            <li key={s.skill} className="rounded-md border border-border px-2 py-0.5">
+              {s.skill} · {s.up}/{s.up + s.down}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 /** The jobs the AI does, in the words a team member would use. */
@@ -32,7 +72,7 @@ const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit">; label: str
   { key: "descriptions", label: "เขียนคำอธิบายและแท็กของแพ็ก", description: "ร่างคำอธิบายสั้นและแท็กให้แพ็กที่ยังว่าง ผู้ใช้เห็นในแอป แก้ทับได้เสมอ" },
   { key: "artists", label: "หาศิลปินของแพ็ก", description: "อ่านชื่อศิลปินจากชื่อแพ็ก ผูกกับหน้าศิลปิน หรือสร้างหน้าร่างให้ตรวจก่อนเผยแพร่" },
   { key: "search", label: "ค้นหาด้วยภาษาธรรมดาในแอป", description: "ผู้ใช้พิมพ์ประโยคธรรมดา AI แปลงเป็นตัวกรองแนว ชนิด BPM และคีย์" },
-  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามเป็นบทสนทนา AI แนะนำและค้นเสียงให้ แก้หรือลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน" },
+  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามได้ทุกเรื่องเกี่ยวกับเพลง ตัวเลขทุกตัวต้องมาจากคลังเสียง Deezer การวัดเสียงในเครื่อง หรือการคำนวณ ข้อมูลที่ไม่มีหลักฐานถูกตัดออก สิ่งที่เปลี่ยนข้อมูลผู้ใช้ต้องกดยืนยัน ลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน คำถามหนึ่งใช้การเรียก AI 2-4 ครั้ง" },
   { key: "collections", label: "ร่างคอลเลกชันประจำสัปดาห์", description: "ทุกวันจันทร์ AI จัดชุดเสียงตามธีมให้ทีมตรวจ เผยแพร่เมื่อทีมกดเท่านั้น" },
   { key: "digest", label: "สรุปประจำวันทาง Discord", description: "ทุกเช้า 8 โมง ส่งสรุปผู้ใช้ใหม่ การฟัง งานของ AI และสิ่งที่ต้องจัดการ" },
 ];
@@ -74,6 +114,7 @@ function Connection({ editable }: { editable: boolean }) {
           <Meter label="การเรียก AI วันนี้" used={d.callsToday} total={Math.max(d.dailyLimit, 1)} format={(v) => formatNumber(v)} warnAt={0.8} critAt={0.98} />
         </div>
       ) : null}
+      {d?.chatFeedback ? <ChatFeedback f={d.chatFeedback} /> : null}
       {editable ? (
         <div className="grid gap-4 border-t border-border p-4">
           <form
