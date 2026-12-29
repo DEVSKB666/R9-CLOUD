@@ -211,6 +211,21 @@ fn known_line(context: &Context) -> String {
     if known.is_empty() { String::new() } else { format!("What you know already: {}.", known.join("; ")) }
 }
 
+/// `[file:N]` refs the app put in a question for files the user dropped.
+fn file_refs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("[file:") {
+        let tail = &rest[at + 6..];
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() && digits.len() <= 3 && tail[digits.len()..].starts_with(']') {
+            out.push(format!("file:{digits}"));
+        }
+        rest = &tail[digits.len()..];
+    }
+    out
+}
+
 /// One step of a protocol-2 question: ask for skills, or answer from their results.
 ///
 /// The first step of a question (no tool rounds yet) counts as the user's
@@ -230,6 +245,13 @@ async fn skills_turn(s: &AppState, user: &str, input: &Input, mut messages: Vec<
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "AI_CHAT_LIMIT", "You have used today's questions; ask again tomorrow".into()));
     }
     let refs = skills::known_refs(rounds);
+    // Files the user dropped on the panel can be pointed at from the start.
+    let refs: Vec<String> = refs.into_iter().chain(input.messages.last().into_iter().flat_map(|m| file_refs(&m.content))).fold(Vec::new(), |mut out, r| {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+        out
+    });
     let calls: Vec<Value> = rounds.iter().flat_map(|r| r.calls.iter().cloned()).collect();
     let question = input.messages.last().map(|m| m.content.clone()).unwrap_or_default();
     let known = known_line(&input.context);
@@ -369,6 +391,12 @@ fn summarise(stored: &Value, today: i64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_can_be_pointed_at_and_nothing_else_is() {
+        assert_eq!(file_refs("Analyse the file I dropped [file:1] and [file:12]"), ["file:1", "file:12"]);
+        assert!(file_refs("[file:] [file:x] [file:1234] file:2 [file:3").is_empty());
+    }
 
     #[test]
     fn feedback_counts_ratings_per_day_and_forgets_old_days() {

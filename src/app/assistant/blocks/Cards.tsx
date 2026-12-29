@@ -377,8 +377,8 @@ export function BlockCard(props: CardProps) {
     case "kit": return item ? <KitCard item={item as never} i={i} renderSounds={renderSounds} /> : null;
     case "help": return <HelpCard id={ref} i={i} w={w} />;
     case "sounds": case "similar": {
-      const found = (item as unknown as Found | undefined)?.samples ? (item as unknown as Found) : item?.samples ? { title: t("Similar sounds"), filters: { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" }, wider: false, samples: item.samples as Sample[], total: (item.samples as Sample[]).length } : undefined;
-      return found ? <div className="assist-sounds">{renderSounds(found)}{block.type === "similar" && <Source>{t("Close by sound fingerprint, medium accuracy")}</Source>}</div> : null;
+      const found = item as unknown as Found | undefined;
+      return found?.samples ? <div className="assist-sounds">{renderSounds(found)}{block.type === "similar" && <Source>{t("Close by sound fingerprint, medium accuracy")}</Source>}</div> : null;
     }
     case "project": return item ? (
       <Card i={i} className="assist-project" icon={<Disc3 size={15} />} title={t("Your FL Studio project")}>

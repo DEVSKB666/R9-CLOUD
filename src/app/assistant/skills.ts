@@ -118,9 +118,10 @@ async function buildKit(args: Record<string, unknown>, env: SkillEnv): Promise<S
   };
   const slots = await Promise.all(
     SLOTS.map(async (slot) => {
-      for (const query of kitAttempts(slot, brief)) {
+      const tries = kitAttempts(slot, brief);
+      for (const query of tries) {
         const r = await call<SearchResult>("library_search", { query: { text: "", offset: 0, limit: PER_SLOT, hideDemo: env.hideDemo, ...query } as Partial<Query> }).catch(() => null);
-        if (r?.samples.length) return { slot, samples: r.samples, exact: query === kitAttempts(slot, brief)[0] };
+        if (r?.samples.length) return { slot, samples: r.samples, exact: query === tries[0] };
       }
       return { slot, samples: [] as Sample[], exact: false };
     }),
@@ -147,7 +148,9 @@ async function similarSounds(args: Record<string, unknown>, env: SkillEnv): Prom
   const samples = await call<Sample[]>("samples_by_ids", { ids: reply.results.map((r) => r.id) });
   const match = new Map(reply.results.map((r) => [r.id, r.match]));
   const ref = `similar:${env.store.items.size + 1}`;
-  env.store.items.set(ref, { of: target, samples, match: Object.fromEntries(match) });
+  // Shaped like a search, so the card lists the sounds the same way.
+  const found: Found = { title: target.name, filters: { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" }, wider: false, samples, total: samples.length };
+  env.store.items.set(ref, found);
   const refs = keepSounds(env.store, samples);
   return { ok: true, refs: [ref, ...refs], data: { ref, of: soundFact(target), basis: "sound fingerprint, medium accuracy", sounds: samples.map((s) => ({ ...soundFact(s), matchPercent: match.get(s.id) })) } };
 }
