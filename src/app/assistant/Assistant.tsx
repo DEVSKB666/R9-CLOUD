@@ -1,18 +1,73 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, ArrowUp, GripVertical, LoaderCircle, MessageCircle, Pause, Play, RotateCcw, Sparkles, Square, SquarePen, X } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUp,
+  BookOpen,
+  Check,
+  FileAudio,
+  GripVertical,
+  History,
+  KeyRound,
+  ListMusic,
+  LoaderCircle,
+  Maximize2,
+  MessageCircle,
+  Minimize2,
+  Music2,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  SquarePen,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+  Wand2,
+  X,
+} from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
 import { IconButton } from "../../components/ui/Primitives";
 import { PackArt } from "../../components/ui/Waveform";
 import { useSamplePlayback } from "../../hooks/playback";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { requireAccount } from "../../lib/account";
+import { call } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { setAiResult } from "../../lib/search/aiSearch";
 import type { Sample } from "../../lib/types";
 import { useEffects } from "../../motion/EffectsProvider";
 import { tempoLabel, usable, useProjectMatch } from "../../pages/library/matchState";
 import { SoundActions, type Delivery } from "../shell/SoundActions";
-import { MAX_QUESTION, ask, clearChat, filterLabels, searchQuery, stop, takeFailed, useChat, type ChatContext, type Found, type Turn } from "./chat";
+import { BlockCard } from "./blocks/Cards";
+import {
+  MAX_QUESTION,
+  addFile,
+  ask,
+  chatStore,
+  clearChat,
+  clearHistory,
+  deleteHistory,
+  filterLabels,
+  listHistory,
+  openHistory,
+  rate,
+  searchQuery,
+  setAccount,
+  setOpen,
+  setWide,
+  stop,
+  takeFailed,
+  takeQueued,
+  toggleOpen,
+  useChat,
+  type ChatContext,
+  type Found,
+  type HistoryItem,
+  type Turn,
+} from "./chat";
 import "./assistant.css";
 
 interface Props {
@@ -21,13 +76,15 @@ interface Props {
   onDetails: (sample: Sample) => void;
 }
 
+const AUDIO = /\.(wav|mp3|flac|aiff?|m4a|ogg)$/i;
+
 /** Opens and closes the assistant, from the top bar. */
-export function AssistantButton({ w, open, onToggle }: { w: Workspace; open: boolean; onToggle: () => void }) {
-  const { turns } = useChat();
+export function AssistantButton({ w }: { w: Workspace }) {
+  const { turns, open } = useChat();
   // Out of today's answers: a conversation already going stays readable.
   if (!w.aiChat && !open && !turns.length) return null;
   return (
-    <button type="button" className="assistant-button" data-assistant-trigger aria-expanded={open} onClick={onToggle} title={t("Ask the assistant")}>
+    <button type="button" className="assistant-button" data-assistant-trigger aria-expanded={open} onClick={toggleOpen} title={`${t("Ask the assistant")} (⌘J)`}>
       <MessageCircle size={17} />
       <span>{t("Assistant")}</span>
     </button>
@@ -35,26 +92,35 @@ export function AssistantButton({ w, open, onToggle }: { w: Workspace; open: boo
 }
 
 /** The conversation, floating above the page. It stays open while the pages under it change. */
-export function Assistant({ w, delivery, onDetails, open, onClose }: Props & { open: boolean; onClose: () => void }) {
+export function Assistant({ w, delivery, onDetails }: Props) {
   const { level } = useEffects();
-  // Another account must not read this conversation.
+  const { open, wide } = useChat();
+  // Another account must not read this conversation, nor its history.
   const user = w.session.authenticated ? w.session.userId : undefined;
-  const lastUser = useRef(user);
+  useEffect(() => setAccount(user), [user]);
+  // ⌘J / Ctrl+J opens and closes the assistant, unless shortcuts are off.
   useEffect(() => {
-    if (lastUser.current && lastUser.current !== user) clearChat();
-    lastUser.current = user;
-  }, [user]);
+    const onKey = (e: KeyboardEvent) => {
+      if (w.preferences?.keyboardShortcuts === false) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        toggleOpen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [w.preferences?.keyboardShortcuts]);
   const close = () => {
-    onClose();
+    setOpen(false);
     document.querySelector<HTMLElement>("[data-assistant-trigger]")?.focus();
   };
-  const move = level === "full" ? { opacity: 0, y: 16, scale: 0.97 } : { opacity: 0 };
+  const move = level === "full" ? { opacity: 0, x: wide ? 24 : 0, y: wide ? 0 : 16, scale: wide ? 1 : 0.97 } : { opacity: 0 };
   return (
     <AnimatePresence initial={false}>
       {open && (
-        <motion.section className="assistant" role="dialog" aria-label={t("Assistant")}
-          initial={level === "off" ? false : move} animate={{ opacity: 1, y: 0, scale: 1 }} exit={level === "off" ? undefined : move}
-          transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
+        <motion.section className="assistant" data-wide={wide} role="dialog" aria-label={t("Assistant")}
+          initial={level === "off" ? false : move} animate={{ opacity: 1, x: 0, y: 0, scale: 1 }} exit={level === "off" ? undefined : { ...move, transition: { duration: 0.14 } }}
+          transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
           onKeyDown={(e) => {
             // Escape in the sound menu closes only the menu.
             if (e.key === "Escape" && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) close();
@@ -66,10 +132,21 @@ export function Assistant({ w, delivery, onDetails, open, onClose }: Props & { o
   );
 }
 
+/** What the assistant can do, as a map of example questions. */
+const CAN_DO: { icon: typeof Music2; title: string; ideas: string[] }[] = [
+  { icon: Music2, title: "Songs", ideas: ["What is the BPM and key of Blinding Lights?", "Who sounds like Illenium?"] },
+  { icon: KeyRound, title: "Keys and chords", ideas: ["Which keys mix with A minor?", "Make lo-fi chords in D minor"] },
+  { icon: ListMusic, title: "Your library", ideas: ["Build me a trap kit at 140 BPM", "Find a kick that fits my project"] },
+  { icon: Wand2, title: "Tempo and mixing", ideas: ["Delay times at 128 BPM", "How do I make my 808 cut through?"] },
+  { icon: BookOpen, title: "The app", ideas: ["How do I split stems?", "How do I connect FL Studio?"] },
+];
+
 function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: () => void }) {
-  const { turns, busy } = useChat();
+  const { turns, busy, wide, files } = useChat();
   const { project } = useProjectMatch();
   const [text, setText] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -81,7 +158,7 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
     const box = log.current;
     const turn = box?.lastElementChild as HTMLElement | null;
     if (box && turn && last) box.scrollTop = turn.offsetTop - box.offsetTop - 8;
-  }, [last?.id, last?.answer, last?.error]);
+  }, [last?.id, last?.answer, last?.error, last?.steps.length]);
 
   const bpm = usable(project?.bpm) ? project.bpm : undefined;
   // Names of the user's own files stay on this computer.
@@ -92,35 +169,95 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
   const send = async (question: string) => {
     if (busy || !question.trim() || !requireAccount(() => void send(question))) return;
     setText("");
-    const play = await ask(question, context, w.preferences?.showDemoSounds === false);
+    setShowHistory(false);
+    const play = await ask(question, context, { hideDemo: w.preferences?.showDemoSounds === false, project: project ?? null });
     if (play) void w.play(play);
   };
-  const ideas = bpm
-    ? ["Find a kick that fits my project", "Which bass suits this tempo?", "Play me a dark pad"]
-    : ["Find a punchy house kick", "I'm making lo-fi, where do I start?", "Play me a dark pad"];
+  // A question asked from a sound's menu, waiting for the panel.
+  useEffect(() => {
+    const queued = takeQueued();
+    if (queued) void send(queued);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A file dropped on the panel is measured here; it is not uploaded.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let alive = true;
+    void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+      getCurrentWebview()
+        .onDragDropEvent((event) => {
+          const panel = document.querySelector(".assistant");
+          const p = event.payload;
+          const inside = "position" in p && panel ? (() => {
+            const r = panel.getBoundingClientRect();
+            const x = p.position.x / devicePixelRatio, y = p.position.y / devicePixelRatio;
+            return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+          })() : false;
+          if (p.type === "enter" || p.type === "over") setDropping(inside);
+          else if (p.type === "leave") setDropping(false);
+          else if (p.type === "drop") {
+            setDropping(false);
+            if (!inside) return;
+            const file = p.paths.find((path) => AUDIO.test(path));
+            if (!file) return w.notify(t("Choose an audio file (WAV, MP3, FLAC, AIFF, M4A, OGG)"), true);
+            const ref = addFile(file);
+            void send(`${t("Analyse the file I dropped")} [${ref}]`);
+          }
+        })
+        .then((stop) => {
+          if (alive) unlisten = stop;
+          else stop();
+        }),
+    );
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ctx = useMemo(() => ({ w, prepare: (s: Sample) => delivery.prepare(s), store: chatStore(), files: new Map(files) }), [w, delivery, files, turns.length]);
   return (
     <>
       <header>
         <Sparkles size={17} />
         <h2>{t("Assistant")}</h2>
-        {turns.length > 0 && <IconButton label="New conversation" onClick={() => { clearChat(); field.current?.focus(); }}><SquarePen size={16} /></IconButton>}
+        <IconButton label="History" aria-pressed={showHistory} onClick={() => setShowHistory((v) => !v)}><History size={16} /></IconButton>
+        {turns.length > 0 && <IconButton label="New conversation" onClick={() => { clearChat(); setShowHistory(false); field.current?.focus(); }}><SquarePen size={16} /></IconButton>}
+        <IconButton label={wide ? "Make smaller" : "Make larger"} onClick={() => setWide(!wide)}>{wide ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>
         <IconButton label="Close" onClick={onClose}><X size={17} /></IconButton>
       </header>
-      <div className="assistant-log" role="log" aria-label={t("Conversation")} ref={log} tabIndex={0}>
-        {turns.length === 0 && (
-          <div className="assistant-empty">
-            <p>{t("Say what you are making or the sound you have in mind. I search your library and you can listen right here.")}</p>
-            {ideas.map((idea) => <button key={idea} type="button" onClick={() => void send(t(idea))}>{t(idea)}</button>)}
-          </div>
-        )}
-        {turns.map((turn) => (
-          <Exchange key={turn.id} turn={turn} w={w} delivery={delivery} onDetails={onDetails} onRetry={() => { const again = takeFailed(turn.id); if (again) void send(again); }} />
-        ))}
-      </div>
+      {showHistory ? (
+        <HistoryList onOpen={async (id) => { await openHistory(id); setShowHistory(false); }} />
+      ) : (
+        <div className={`assistant-log ${dropping ? "is-dropping" : ""}`} role="log" aria-label={t("Conversation")} ref={log} tabIndex={0}>
+          {turns.length === 0 && (
+            <div className="assistant-empty">
+              <p>{t("Ask anything about music: songs, keys, chords, tempo, your library or the app. Every number comes from real data, and I say so when I cannot find it.")}</p>
+              <div className="assistant-cando">
+                {CAN_DO.map(({ icon: Icon, title, ideas }) => (
+                  <section key={title}>
+                    <h3><Icon size={14} aria-hidden="true" />{t(title)}</h3>
+                    {ideas.map((idea) => <button key={idea} type="button" onClick={() => void send(t(idea))}>{t(idea)}</button>)}
+                  </section>
+                ))}
+              </div>
+              <p className="assistant-trust"><ShieldCheck size={14} aria-hidden="true" />{t("Downloads, chords into FL and favourites wait for your OK. Drop an audio file here to measure it; it is not uploaded.")}</p>
+            </div>
+          )}
+          {turns.map((turn) => (
+            <Exchange key={turn.id} turn={turn} w={w} delivery={delivery} onDetails={onDetails} ctx={ctx} onAsk={(q) => void send(q)}
+              onRetry={() => { const again = takeFailed(turn.id); if (again) void send(again); }} />
+          ))}
+          {dropping && <div className="assistant-drop" aria-hidden="true"><FileAudio size={28} /><span>{t("Drop to measure BPM, key and loudness")}</span></div>}
+        </div>
+      )}
       <form onSubmit={(e) => { e.preventDefault(); void send(text); }}>
         {known.length > 0 && <p className="assistant-known" title={known.join(", ")}>{t("Sent with your question")}: {known.join(", ")}</p>}
         <div className="assistant-field">
-          <textarea ref={field} rows={1} value={text} maxLength={MAX_QUESTION} placeholder={t("Ask for a sound or a tip")} aria-label={t("Your question")}
+          <textarea ref={field} rows={1} value={text} maxLength={MAX_QUESTION} placeholder={t("Ask about a song, a key, a sound or the app")} aria-label={t("Your question")}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -128,6 +265,12 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
                 void send(text);
               }
             }} />
+          {isTauri() && (
+            <IconButton label="Analyse an audio file" onClick={async () => {
+              const path = await call<string | null>("stems_pick_file").catch(() => null);
+              if (path) void send(`${t("Analyse the file I dropped")} [${addFile(path)}]`);
+            }}><FileAudio size={16} /></IconButton>
+          )}
           {busy
             ? <button type="button" className="assistant-send" onClick={() => { const back = stop(); if (back && !text) setText(back); }} aria-label={t("Stop")} title={t("Stop")}><Square size={13} fill="currentColor" /></button>
             : <button type="submit" className="assistant-send" disabled={!text.trim()} aria-label={t("Send")} title={t("Send")}><ArrowUp size={18} /></button>}
@@ -137,10 +280,58 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
   );
 }
 
-function Exchange({ turn, w, delivery, onDetails, onRetry }: Props & { turn: Turn; onRetry: () => void }) {
+function HistoryList({ onOpen }: { onOpen: (id: string) => void }) {
+  const [items, setItems] = useState<HistoryItem[] | null>(null);
+  const reload = () => void listHistory().then(setItems);
+  useEffect(reload, []);
+  return (
+    <div className="assistant-log assistant-history" aria-label={t("History")}>
+      <div className="assistant-history-head">
+        <h3>{t("Past conversations")}</h3>
+        {items?.length ? <button type="button" className="assist-button" onClick={() => void clearHistory().then(reload)}><Trash2 size={14} />{t("Delete all")}</button> : null}
+      </div>
+      <p className="assistant-note">{t("Kept on this computer only, for this account.")}</p>
+      {items === null ? <p className="assistant-waiting"><LoaderCircle size={15} className="spin" />{t("Loading…")}</p> : !items.length ? <p className="assistant-note">{t("No conversations yet.")}</p> : (
+        <ul>
+          {items.map((h) => (
+            <li key={h.id}>
+              <button type="button" className="assistant-history-open" onClick={() => onOpen(h.id)}>
+                <strong>{h.title}</strong>
+                <small>{new Date(h.updated).toLocaleString()} · {h.turns} {t("questions")}</small>
+              </button>
+              <IconButton label="Delete conversation" onClick={() => void deleteHistory(h.id).then(reload)}><Trash2 size={15} /></IconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Names of the skills, as the steps show them while they run. */
+const STEP_NAMES: Record<string, string> = {
+  search_sounds: "Searched your library", build_kit: "Built a kit from your library", project_now: "Asked FL Studio", similar_sounds: "Found similar sounds",
+  find_song: "Searched Deezer", song_details: "Read the song on Deezer", analyze_song: "Measured the preview", artist_info: "Read the artist on Deezer",
+  similar_artists: "Found related artists", charts: "Read Deezer's chart", analyze_file: "Measured your file", key_info: "Worked out the key",
+  chord_info: "Worked out the chord", tempo_math: "Worked out the tempo", transpose: "Transposed the chords", make_chords: "Made the chords", app_help: "Read the app guide",
+};
+
+function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: Props & { turn: Turn; onRetry: () => void; ctx: Parameters<typeof BlockCard>[0]["ctx"]; onAsk: (q: string) => void }) {
+  const store = chatStore();
+  const steps = turn.steps.filter((s) => STEP_NAMES[s.name]);
   return (
     <article className="assistant-turn">
-      <p className="assistant-question">{turn.question}</p>
+      <p className="assistant-question">{turn.question.replace(/\s*\[file:\d+\]$/, "")}</p>
+      {steps.length > 0 && (
+        <ol className="assistant-steps" aria-label={t("What the assistant did")}>
+          {steps.map((s, n) => (
+            <motion.li key={n} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} className={s.ok ? "" : "is-failed"}>
+              {s.ok ? <Check size={12} /> : <X size={12} />}{t(STEP_NAMES[s.name]!)}
+            </motion.li>
+          ))}
+          {!turn.answer && !turn.error && <li className="is-running"><LoaderCircle size={12} className="spin" />{t("Working…")}</li>}
+        </ol>
+      )}
       {turn.error ? (
         <div className="assistant-error" role="alert">
           <span>{t(turn.error)}</span>
@@ -149,16 +340,28 @@ function Exchange({ turn, w, delivery, onDetails, onRetry }: Props & { turn: Tur
       ) : turn.answer ? (
         <>
           {turn.answer.text && <p className="assistant-answer">{turn.answer.text}</p>}
-          {turn.answer.found.map((found, i) => <Results key={i} found={found} w={w} delivery={delivery} onDetails={onDetails} />)}
+          {turn.answer.checked === "cut" && <p className="assistant-checked"><ShieldCheck size={13} aria-hidden="true" />{t("A claim the results did not show was taken out.")}</p>}
+          {turn.answer.blocks.map((block, i) => (
+            <BlockCard key={i} block={block} store={store} w={w} ctx={ctx} i={i}
+              renderSounds={(found) => <Results found={found} w={w} delivery={delivery} onDetails={onDetails} />} />
+          ))}
+          {turn.answer.found.map((found, i) => <Results key={`f${i}`} found={found} w={w} delivery={delivery} onDetails={onDetails} />)}
+          <div className="assistant-after">
+            {turn.answer.followUps.map((q) => <button key={q} type="button" className="assistant-follow" onClick={() => onAsk(q)}>{q}<ArrowRight size={13} /></button>)}
+            <span className="assistant-rate" role="group" aria-label={t("Was this helpful?")}>
+              <IconButton label="Helpful" aria-pressed={turn.rating === "up"} disabled={!!turn.rating} onClick={() => void rate(turn.id, "up")}><ThumbsUp size={14} /></IconButton>
+              <IconButton label="Not helpful" aria-pressed={turn.rating === "down"} disabled={!!turn.rating} onClick={() => void rate(turn.id, "down")}><ThumbsDown size={14} /></IconButton>
+            </span>
+          </div>
         </>
       ) : (
-        <p className="assistant-waiting"><LoaderCircle size={15} className="spin" />{t("Thinking")}</p>
+        !steps.length && <p className="assistant-waiting"><LoaderCircle size={15} className="spin" />{t("Thinking")}</p>
       )}
     </article>
   );
 }
 
-function Results({ found, w, delivery, onDetails }: Props & { found: Found }) {
+function Results({ found, w, delivery, onDetails }: Omit<Props, "delivery"> & { delivery: Props["delivery"]; found: Found }) {
   const labels = filterLabels(found.filters);
   const title = found.title || labels.join(", ");
   const showAll = () => {
@@ -170,12 +373,12 @@ function Results({ found, w, delivery, onDetails }: Props & { found: Found }) {
   return (
     <section className="assistant-found" aria-label={title}>
       <h3>{title}</h3>
-      <p className="assistant-filters">{labels.join(", ")}</p>
+      {labels.length > 0 && <p className="assistant-filters">{labels.join(", ")}</p>}
       {found.wider && <p className="assistant-note">{t("Nothing matched everything, so the search was widened.")}</p>}
       {found.samples.length ? (
         <>
           <ul>{found.samples.map((s) => <SoundLine key={s.id} s={s} w={w} delivery={delivery} onDetails={onDetails} />)}</ul>
-          <button type="button" className="assistant-all" onClick={showAll}>{t("Show in the library")} ({found.total.toLocaleString()})<ArrowRight size={14} /></button>
+          {labels.length > 0 && <button type="button" className="assistant-all" onClick={showAll}>{t("Show in the library")} ({found.total.toLocaleString()})<ArrowRight size={14} /></button>}
         </>
       ) : <p className="assistant-note">{t("Your library has no sound like this yet.")}</p>}
     </section>

@@ -107,6 +107,46 @@ const readonly = () => {
 const fits = (s: Sample, q: Query) =>
   q.matchBpm == null || q.kind === "One-shot" ||
   (q.matchHalfDouble ? [1, 0.5, 2] : [1]).some((speed) => Math.abs((s.bpm ?? 0) / speed - q.matchBpm!) <= (q.matchRange ?? 5));
+/** UI preview only: a song as Deezer describes one, with an abstract cover (no real artwork). */
+const PREVIEW_SONG = {
+  ref: "song:1", id: 1, title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", seconds: 200, bpm: 171, released: "2019-11-29",
+  preview: "https://cdnt-preview.dzcdn.net/preview.mp3", link: "https://www.deezer.com/track/1",
+  cover: "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d6e"/><stop offset="1" stop-color="#3a0d4f"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="270" cy="150" r="90" fill="#ffb23f" opacity=".85"/></svg>`),
+};
+
+/** UI preview only: the model's two steps (ask for skills, then answer), so every card can be seen. */
+function previewSkills(asked: string, rounds: { calls: { name: string }[]; results: { refs?: string[] }[] }[]) {
+  const refs = rounds.flatMap((r) => r.results.flatMap((x) => x.refs ?? []));
+  const first = (prefix: string) => refs.find((r) => r.startsWith(prefix));
+  const want = (name: string, args: Record<string, unknown>) => ({ name, args, effect: "read" });
+  if (!rounds.length) {
+    if (/bpm|คีย์|key/i.test(asked) && /blinding|เพลง|song/i.test(asked)) return { skills: [want("find_song", { query: "Blinding Lights" })] };
+    if (/mix|เข้ากับ|camelot/i.test(asked)) return { skills: [want("key_info", { key: "A minor" })] };
+    if (/คอร์ด|chord/i.test(asked)) return { skills: [want("make_chords", { key: "D minor", style: "Lo-fi / Jazz" })] };
+    if (/delay|ms/i.test(asked)) return { skills: [want("tempo_math", { bpm: 128 })] };
+    if (/kit|ชุด/i.test(asked)) return { skills: [want("build_kit", { genre: "Trap", bpm: 140, key: "F minor" })] };
+    if (/file:\d/.test(asked)) return { skills: [want("analyze_file", { file: asked.match(/file:\d+/)![0] })] };
+    if (/คล้าย|like|sounds like/i.test(asked)) return { skills: [want("artist_info", { query: "The Weeknd" })] };
+    if (/stems|ยังไง|how/i.test(asked)) return { skills: [want("app_help", { topic: "stems" })] };
+    return { skills: [want("search_sounds", { title: "กลองจังหวะแน่น", instruments: ["Drums"] })] };
+  }
+  if (rounds.length === 1 && first("songs:")) return { skills: [want("song_details", { song: "song:1" }), want("analyze_song", { song: "song:1" })] };
+  if (rounds.length === 1 && first("artist:")) return { skills: [want("similar_artists", { artist: "artist:1" })] };
+  const block = (type: string, prefix: string) => (first(prefix) ? [{ type, ref: first(prefix) }] : []);
+  if (first("song:")) return { say: "Blinding Lights ของ The Weeknd อยู่ที่ 171 BPM ตามข้อมูล Deezer ส่วนคีย์วัดจากเสียงตัวอย่างได้ F minor", blocks: [{ type: "song", ref: "song:1" }], followUps: ["คีย์ไหนเข้ากับ F minor"], checked: "ok" };
+  if (first("key:")) return { say: "A minor อยู่ที่ 8A บนวงล้อ Camelot มิกซ์เข้ากับ 7A, 9A และ 8B", blocks: block("key", "key:"), followUps: ["ทำคอร์ดใน A minor ให้หน่อย"], checked: "ok" };
+  if (first("chords:")) return { say: "นี่คือคอร์ด lo-fi สี่ห้องใน D minor จากระบบคอร์ดของแอป กดฟังหรือส่งเข้า FL ได้", blocks: [...block("progression", "chords:"), { type: "action", label: "ใส่ลง FL", call: { name: "send_chords_to_fl", args: { chords: first("chords:"), withBass: true }, effect: "confirm" } }], followUps: [], checked: "ok" };
+  if (first("tempo:")) return { say: "ที่ 128 BPM โน้ต 1/8 ยาว 234.38 ms", blocks: block("tempo", "tempo:"), followUps: [], checked: "ok" };
+  if (first("kit:")) {
+    const sounds = refs.filter((r) => r.startsWith("sound:")).slice(0, 6);
+    return { say: "จัดชุดเสียง trap 140 BPM จากคลังของคุณให้แล้ว", blocks: [...block("kit", "kit:"), { type: "action", label: "เพิ่มทั้งชุดในรายการโปรด", call: { name: "favorite", args: { sounds }, effect: "confirm" } }], followUps: ["หา 808 ที่หนักกว่านี้"], checked: "ok" };
+  }
+  if (first("analysis:")) return { say: "ไฟล์ของคุณอยู่ที่ 124 BPM คีย์ A minor ความดัง -9.2 LUFS", blocks: block("analysis", "analysis:"), followUps: ["หาเสียงที่เข้ากับไฟล์นี้"], checked: "ok" };
+  if (first("artists:")) return { say: "ศิลปินที่ Deezer จัดว่าใกล้กับ The Weeknd มีตามนี้", blocks: [{ type: "artist", ref: "artist:1" }, ...block("artists", "artists:")], followUps: [], checked: "ok" };
+  if (first("help:")) return { say: "ทำตามนี้ได้เลย", blocks: block("help", "help:"), followUps: [], checked: "ok" };
+  return { say: "เริ่มจากกลองชุดนี้ก่อน", blocks: block("sounds", "search:"), followUps: [], checked: "ok" };
+}
+
 export async function previewCall(
   command: string,
   args: Record<string, unknown>,
@@ -360,11 +400,12 @@ export async function previewCall(
   }
   if (command === "remote_request" && args.path === "/v1/ai/chat") {
     // UI preview only: a canned answer, with real searches over the fixtures.
-    const { messages } = args.body as { messages: { content: string }[] };
-    const asked = messages.at(-1)!.content;
-    await new Promise((done) => setTimeout(done, 900));
+    const body = args.body as { messages: { content: string }[]; protocol?: number; toolRounds?: { calls: { name: string }[]; results: { refs?: string[] }[] }[] };
+    const asked = body.messages.at(-1)!.content;
+    await new Promise((done) => setTimeout(done, 700));
     if (/error|พัง/i.test(asked)) throw new Error("The model returned an answer the server cannot use");
     const none = { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" };
+    if (body.protocol === 2) return previewSkills(asked, body.toolRounds ?? []);
     if (/เทคนิค|tip/i.test(asked)) return { reply: "ตัดย่านต่ำของเบสลงเล็กน้อยตรงจังหวะที่คิกลง แล้วใช้ sidechain สั้นๆ ให้คิกโผล่ชัด", play: false, searches: [] };
     return {
       reply: "เริ่มจากกลองที่จังหวะแน่น แล้ววางเบสหนาๆ ไว้ข้างใต้ ลองฟังสองกลุ่มนี้ก่อน",
@@ -375,6 +416,15 @@ export async function previewCall(
       ],
     };
   }
+  if (command === "remote_request" && args.path === "/v1/ai/chat/feedback") return { ok: true };
+  if (command === "music_find_song" || command === "music_charts") return { songs: [PREVIEW_SONG, { ...PREVIEW_SONG, ref: "song:2", id: 2, title: "Save Your Tears", seconds: 215 }] };
+  if (command === "music_song") return { ...PREVIEW_SONG, genres: ["Pop", "R&B"], label: "Republic Records" };
+  if (command === "music_analyze_preview") return { ref: String(args.song), bpm: 171, key: "F minor", seconds: 30, source: "preview" };
+  if (command === "music_artist") return { ref: "artist:1", id: 1, name: "The Weeknd", picture: PREVIEW_SONG.cover, fans: 2400000, top: [PREVIEW_SONG] };
+  if (command === "music_similar_artists") return { artists: ["Dua Lipa", "Doja Cat", "Bruno Mars", "SZA"].map((name, i) => ({ ref: `artist:${i + 2}`, id: i + 2, name, picture: PREVIEW_SONG.cover })) };
+  if (command === "music_analyze_file") return { bpm: 124, key: "A minor", seconds: 192.4, lufs: -9.2, peakDb: -0.4, rate: 44100, channels: 2, source: "file" };
+  if (command === "music_play_preview") return { playing: false, position: 0, duration: 30 };
+  if (command.startsWith("assistant_history_")) return command === "assistant_history_list" ? [] : null;
   if (command === "remote_request" && args.method === "GET") {
     const path = String(args.path);
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};
