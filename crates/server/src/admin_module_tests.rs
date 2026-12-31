@@ -944,3 +944,106 @@ async fn catalog_snapshot_lists_published_sounds_then_their_waveforms() {
     let long = "x".repeat(101);
     assert_eq!(call(&s, "GET", &format!("/v1/catalog/snapshot?after={long}"), CUSTOMER, Value::Null).await.0, StatusCode::BAD_REQUEST);
 }
+
+/// A published sound as an import leaves it: in its pack, with where it came from and what is known of it.
+async fn import_sound(s: &AppState, id: &str, pack: &str, source: Value, payload: Value) {
+    sqlx::query("INSERT INTO samples(id,pack_id,name,filename,bytes,status,sha256,created_at) VALUES($1,$2,'Kick','kick.wav',10,'published',$1,0)").bind(id).bind(pack).execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO source_assets(sample_id,root_id,file_id,payload) VALUES($1,'r',$1,$2)").bind(id).bind(source.to_string()).execute(&s.db).await.unwrap();
+    sqlx::query("INSERT INTO asset_registry(id,asset_kind,logical_key,pack_id,created_at) VALUES($1,'sample',$2,$3,0)").bind(id).bind(format!("drive:r:{id}")).bind(pack).execute(&s.db).await.unwrap();
+    for table in ["asset_metadata_base", "asset_metadata_effective"] {
+        sqlx::query(&format!("INSERT INTO {table}(asset_id,payload) VALUES($1,$2)")).bind(id).bind(payload.to_string()).execute(&s.db).await.unwrap();
+    }
+    let mut tx = s.db.begin().await.unwrap();
+    crate::sources::event_tx(&mut tx, id, "upsert").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Here so that CI also runs these queries on PostgreSQL.
+#[tokio::test]
+async fn organizing_packs_moves_what_is_misplaced_and_leaves_the_rest() {
+    let (_dir, s) = setup().await;
+    let (settled, named) = (crate::pack_registry::identity("Settled Pack").0, crate::pack_registry::identity("Loose Pack").0);
+    for (id, title) in [(settled.as_str(), "Settled Pack"), ("loose", "Loose Pack"), ("zipped", "Logic")] {
+        sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,$2,'published',1)").bind(id).bind(title).execute(&s.db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO canonical_packs(id,title) VALUES($1,'Settled Pack')").bind(&settled).execute(&s.db).await.unwrap();
+    // An archive in a pack's Drive folder belongs to that pack.
+    let catalog = &s.sources.catalog;
+    catalog.add_root("root_main", "Drive", true, true).unwrap();
+    let root = catalog.roots().unwrap().remove(0);
+    for (id, name, parent, kind) in [("drive_pack", "Artist - Main Pack", "root_main", "application/vnd.google-apps.folder"), ("drive_zip", "Logic.zip", "drive_pack", "application/zip")] {
+        let file = r9_cloud_library::cloud::DriveFile { id: id.into(), name: name.into(), parents: vec![parent.into()], mime_type: kind.into(), version: "1".into(), ..Default::default() };
+        catalog.upsert(&root, &file, "initial").unwrap();
+    }
+    let main = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"drive:root_main:drive_pack"));
+    let known = |folder: &str| json!({"folderPath": folder, "waveform": [0.25, 0.5]});
+    for (id, pack, entry, folder) in [
+        ("settled1", settled.as_str(), None, "Kicks"),
+        ("loose1", "loose", None, "Drums/Kicks"),
+        ("loose2", "loose", None, ""),
+        ("zipped1", "zipped", Some("Drums/kick.wav"), "Drums"),
+        ("zipped2", "zipped", Some("Vocals/ah.wav"), "Vocals"),
+    ] {
+        let source = entry.map_or(json!({"id": id}), |entry| json!({"archive": "drive_zip", "entry": entry}));
+        import_sound(&s, id, pack, source, known(folder)).await;
+    }
+
+    assert_eq!(crate::pack_registry::reconcile_catalog(&s).await.unwrap(), 4);
+    for (id, moved, folder) in [
+        ("settled1", None, "Kicks"),
+        ("loose1", Some((&named, "Loose Pack")), "Drums/Kicks"),
+        ("loose2", Some((&named, "Loose Pack")), ""),
+        ("zipped1", Some((&main, "Artist - Main Pack")), "Logic/Drums"),
+        ("zipped2", Some((&main, "Artist - Main Pack")), "Logic/Vocals"),
+    ] {
+        let mut expected = known(folder);
+        if let Some((pack, title)) = moved {
+            for (field, value) in [("packId", pack.as_str()), ("pack", title), ("packSeriesId", pack), ("packSeriesName", title), ("packProduct", "")] {
+                expected[field] = json!(value);
+            }
+        }
+        let pack: String = sqlx::query_scalar("SELECT pack_id FROM samples WHERE id=$1").bind(id).fetch_one(&s.db).await.unwrap();
+        assert_eq!(&pack, moved.map_or(&settled, |(pack, _)| pack), "{id}");
+        for table in ["asset_metadata_base", "asset_metadata_effective"] {
+            let payload: String = sqlx::query_scalar(&format!("SELECT payload FROM {table} WHERE asset_id=$1")).bind(id).fetch_one(&s.db).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&payload).unwrap(), expected, "{id} in {table}");
+        }
+    }
+    let alias: String = sqlx::query_scalar("SELECT target_id FROM canonical_pack_aliases WHERE alias_id='loose'").fetch_one(&s.db).await.unwrap();
+    assert_eq!(alias, named, "what still arrives for the old pack follows");
+    assert_eq!(crate::pack_registry::reconcile_catalog(&s).await.unwrap(), 0, "everything is in its place");
+}
+
+#[tokio::test]
+async fn sorting_sounds_rests_until_the_catalog_changes() {
+    let (_dir, s) = setup().await;
+    let mut watch = crate::sources::CatalogWatch::default();
+    for id in ["first", "second"] {
+        import_sound(&s, id, "00000000-0000-4000-8000-000000000004", json!({"id": id}), json!({"filename": "Kick_01.wav", "folderPath": "Kicks"})).await;
+        assert!(watch.changed(&s).await.unwrap().is_some(), "the {id} sound is new");
+        for _ in 0..3 {
+            crate::taxonomy_admin::work_when_changed(&s, &mut watch).await.unwrap();
+        }
+        let sorted: String = sqlx::query_scalar("SELECT payload FROM asset_metadata_base WHERE asset_id=$1").bind(id).fetch_one(&s.db).await.unwrap();
+        assert!(sorted.contains("\"taxonomyVersion\":1"), "{sorted}");
+        assert_eq!(watch.changed(&s).await.unwrap(), None, "all is sorted: nothing to read");
+    }
+}
+
+#[tokio::test]
+async fn a_full_cache_is_not_added_up_again_for_every_sound() {
+    use crate::pilot_media_cache::{still_has_room, Tier};
+    let (_dir, s) = setup().await;
+    let nearly_full = 4 * 1024 * 1024 * 1024_i64 - 100;
+    sqlx::query("INSERT INTO pilot_audio_cache(object_key,tier,bytes,accessed_at,ready,etag) VALUES('a','prefix',$1,0,1,'')").bind(nearly_full).execute(&s.db).await.unwrap();
+    let mut refused = std::collections::HashMap::new();
+    assert!(still_has_room(&s, &mut refused, Tier::Prefix, 100).await);
+    assert!(!still_has_room(&s, &mut refused, Tier::Prefix, 200).await);
+    // From here only less than that, or another kind, is worth asking about.
+    sqlx::query("DELETE FROM pilot_audio_cache").execute(&s.db).await.unwrap();
+    for (tier, bytes, room) in [(Tier::Prefix, 200, false), (Tier::Prefix, 300, false), (Tier::Prefix, 199, true), (Tier::Archive, 200, true)] {
+        assert_eq!(still_has_room(&s, &mut refused, tier, bytes).await, room, "{bytes} bytes");
+    }
+    refused.clear();
+    assert!(still_has_room(&s, &mut refused, Tier::Prefix, 200).await, "the next round asks again");
+}

@@ -8,7 +8,7 @@ use std::{collections::HashMap, sync::{Mutex, OnceLock}, time::Duration};
 const GIB: u64 = 1024 * 1024 * 1024;
 pub(crate) const PREFIX: u64 = 256 * 1024;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Tier { Prefix, Archive, Seek }
 
 impl Tier {
@@ -111,10 +111,20 @@ pub(crate) async fn contains(s: &AppState, key: &str) -> Result<bool> {
         .bind(key).fetch_optional(&s.db).await? == Some(1))
 }
 
-pub(crate) async fn has_room(s: &AppState, tier: Tier, bytes: u64) -> Result<bool> {
+async fn has_room(s: &AppState, tier: Tier, bytes: u64) -> Result<bool> {
     let used: i64 = sqlx::query_scalar("SELECT CAST(COALESCE(SUM(bytes),0) AS BIGINT) FROM pilot_audio_cache WHERE tier=$1")
         .bind(tier.name()).fetch_one(&s.db).await?;
     Ok((used as u64).saturating_add(bytes) <= tier.limit())
+}
+
+/// Room for one object after another. What is as big as one already refused is
+/// refused too: asking adds up the whole cache, and a full one was asked about
+/// every sound in the catalog.
+pub(crate) async fn still_has_room(s: &AppState, refused: &mut HashMap<Tier, u64>, tier: Tier, bytes: u64) -> bool {
+    if refused.get(&tier).is_some_and(|least| bytes >= *least) { return false; }
+    let room = has_room(s, tier, bytes).await;
+    if matches!(room, Ok(false)) { refused.insert(tier, bytes); }
+    room.unwrap_or(false)
 }
 
 pub(crate) async fn status(s: &AppState) -> Result<serde_json::Value> {

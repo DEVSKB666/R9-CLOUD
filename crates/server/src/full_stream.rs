@@ -689,6 +689,7 @@ async fn scoped_media(
 async fn prefill(s: AppState) {
     use crate::pilot_media_cache::{self as cache, Tier};
     let mut cursor = String::new();
+    let mut refused = HashMap::new();
     loop {
         let page = sqlx::query("SELECT s.id,s.bytes,a.version,sa.payload FROM samples s
             JOIN packs p ON p.id=s.pack_id JOIN asset_registry a ON a.id=s.id JOIN source_assets sa ON sa.sample_id=s.id
@@ -697,6 +698,7 @@ async fn prefill(s: AppState) {
         let Ok(page) = page else { tokio::time::sleep(Duration::from_secs(10)).await; continue; };
         if page.is_empty() {
             cursor.clear();
+            refused.clear();
             tokio::time::sleep(Duration::from_secs(300)).await;
             continue;
         }
@@ -711,7 +713,7 @@ async fn prefill(s: AppState) {
             let tier = if archive { Tier::Archive } else { Tier::Prefix };
             let length = if archive { size } else { size.min(cache::PREFIX) };
             let key = cache::object_key(tier, &id, &version, 0, length);
-            if cache::contains(&s, &key).await.unwrap_or(true) || !cache::has_room(&s, tier, length).await.unwrap_or(false) {
+            if cache::contains(&s, &key).await.unwrap_or(true) || !cache::still_has_room(&s, &mut refused, tier, length).await {
                 continue;
             }
             while GLOBAL.get().is_some_and(|sem| sem.available_permits() < 16) {
