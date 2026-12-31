@@ -917,6 +917,7 @@ fn main() {
             music_info::music_analyze_preview,
             music_info::music_play_preview,
             music_info::music_analyze_file,
+            music_info::music_open_link,
             assistant_history::assistant_history_list,
             assistant_history::assistant_history_open,
             assistant_history::assistant_history_save,

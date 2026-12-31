@@ -226,10 +226,16 @@ pub async fn music_analyze_preview(app: tauri::AppHandle, song: String) -> Respo
     blocking(move || {
         let audio = r9_cloud_library::audio::decode_long(&path)?;
         let found = r9_cloud_library::audio::analyze(&audio);
+        // The key from several stretches of the preview, with how sure it is.
+        let key = r9_cloud_library::audio::song_key(&audio, 6, 8.0);
         Ok(json!({
             "ref": format!("song:{id}"),
             "bpm": found.bpm.map(|b| (b * 10.0).round() / 10.0),
-            "key": found.key,
+            "key": key.key.or(found.key),
+            "keySecond": key.second,
+            "keyConfidence": key.confidence,
+            "keyWindows": key.windows,
+            "keyAgreeing": key.agreeing,
             "seconds": (audio.duration() * 10.0).round() / 10.0,
             "source": "preview",
         }))
@@ -253,11 +259,17 @@ pub async fn music_analyze_file(path: String) -> Response<Value> {
         ensure!(path.is_file(), "Choose an audio file");
         let audio = r9_cloud_library::audio::decode_long(&path)?;
         let found = r9_cloud_library::audio::analyze(&audio.middle(30.0));
+        // The whole song's key from stretches across it, with how sure it is.
+        let key = r9_cloud_library::audio::song_key(&audio, 10, 10.0);
         let (lufs, peak) = r9_cloud_library::derive::loudness(&audio.samples, audio.channels as usize, audio.sample_rate);
         let peak_db = if peak > 0.0 { (20.0 * f64::from(peak).log10() * 10.0).round() / 10.0 } else { -144.0 };
         Ok(json!({
             "bpm": found.bpm.map(|b| (b * 10.0).round() / 10.0),
-            "key": found.key,
+            "key": key.key.or(found.key),
+            "keySecond": key.second,
+            "keyConfidence": key.confidence,
+            "keyWindows": key.windows,
+            "keyAgreeing": key.agreeing,
             "seconds": (audio.duration() * 10.0).round() / 10.0,
             "lufs": lufs.map(|l| (l * 10.0).round() / 10.0),
             "peakDb": peak_db,
@@ -269,9 +281,29 @@ pub async fn music_analyze_file(path: String) -> Response<Value> {
     .await
 }
 
+/// Open a page the assistant cited in the system browser: https only, no
+/// credentials in the address, nothing local.
+#[tauri::command]
+pub fn music_open_link(url: String) -> Response<()> {
+    let url = url.trim();
+    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default();
+    let local = host.is_empty() || host.contains('@') || host == "localhost" || host.starts_with("127.") || host.starts_with("[::") || host.ends_with(".local");
+    if local || url.len() > 2000 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Only https web pages open from the assistant".into());
+    }
+    open::that(url).map_err(err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_public_https_pages_open() {
+        for bad in ["http://example.com", "file:///etc/passwd", "https://localhost:1420", "https://127.0.0.1/x", "https://user@host/x", "https://", "javascript:alert(1)", "https://a b"] {
+            assert!(music_open_link(bad.into()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_track_keeps_only_what_deezer_said() {

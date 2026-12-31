@@ -3,7 +3,7 @@
  * the card. Each takes its targets from the conversation's store: an id the
  * model made up has nothing behind it, so it cannot reach anything.
  */
-import { call } from "../../lib/api";
+import { call, remote } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import type { Progression } from "../../lib/music/progression";
 import type { Sample } from "../../lib/types";
@@ -17,6 +17,8 @@ export interface ActionContext {
   prepare: (s: Sample) => Promise<void>;
   store: Store;
   files: Map<string, string>;
+  /** A picture the user asked for, to show on its card. */
+  onImage?: (made: { prompt: string; images: { src: string }[]; model: string }) => void;
 }
 
 const refs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : typeof v === "string" ? [v] : []);
@@ -30,6 +32,7 @@ export function actionTitle(c: SkillCall, store: Store): string {
     case "download_song": return t("Download song");
     case "send_chords_to_fl": return t("Put in FL");
     case "split_stems": return t("Split stems");
+    case "make_image": return t("Make the picture");
     default: return c.name;
   }
 }
@@ -70,6 +73,14 @@ export async function runAction(c: SkillCall, ctx: ActionContext): Promise<strin
     await startStems(path, buildOptions(["vocals", "drums", "bass"], "track", false));
     ctx.w.navigate("stems");
     return t("Splitting: follow it on the Stems page");
+  }
+  if (c.name === "make_image") {
+    const prompt = typeof c.args.prompt === "string" ? c.args.prompt : "";
+    if (!prompt) throw new Error(t("Describe the picture first"));
+    const made = await remote<{ prompt: string; images: { src: string }[]; model: string }>("POST", "/v1/ai/image", { prompt, size: typeof c.args.size === "string" ? c.args.size : undefined });
+    ctx.store.items.set(`image:${ctx.store.items.size + 1}`, made);
+    ctx.onImage?.(made);
+    return t("Picture made");
   }
   throw new Error(t("This action is not available"));
 }

@@ -68,6 +68,11 @@ export const SKILL_NAMES = [
   "play", "open_page", "show_in_library",
   "favorite", "prepare_sound", "download_song", "send_chords_to_fl", "split_stems",
 ];
+/** Skills that need the server to allow the web or pictures. */
+export const WEB_SKILLS = ["web_search", "read_page"];
+export const IMAGE_SKILLS = ["make_image"];
+/** What this app can run, given what the server allows. */
+export const offeredSkills = (web: boolean, images: boolean) => [...SKILL_NAMES, ...(web ? WEB_SKILLS : []), ...(images ? IMAGE_SKILLS : [])];
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -270,6 +275,39 @@ function makeChords(args: Record<string, unknown>, env: SkillEnv): SkillResult {
   return { ok: true, refs: [ref], data: { ref, key: p.key, style: p.style, bars: p.symbols, source: "the app's chord engine (the same as the Chords page)" } };
 }
 
+export interface WebPage {
+  ref: string;
+  title: string;
+  url: string;
+  snippet: string;
+  published?: string;
+  /** The page's text once read_page has read it. */
+  text?: string;
+}
+
+/** The web through the server's 9router: pages with their links, never the model's memory. */
+async function webSearch(args: Record<string, unknown>, env: SkillEnv): Promise<SkillResult> {
+  const reply = await remote<{ query: string; results: Omit<WebPage, "ref">[] }>("POST", "/v1/ai/web/search", { query: str(args.query), fresh: args.fresh === true });
+  const n = env.store.items.size + 1;
+  const pages: WebPage[] = reply.results.map((r, i) => ({ ...r, ref: `page:${n}.${i + 1}` }));
+  for (const p of pages) env.store.items.set(p.ref, p);
+  const ref = `web:${n}`;
+  env.store.items.set(ref, { query: reply.query, pages });
+  if (!pages.length) return { ok: true, refs: [ref], data: { ref, query: reply.query, found: 0, note: "The web search found nothing" } };
+  return { ok: true, refs: [ref, ...pages.map((p) => p.ref)], data: { ref, query: reply.query, pages: pages.map(({ ref, title, url, snippet, published }) => ({ ref, title, url, snippet, published })) } };
+}
+
+/** One page a search returned, read in full so a fact can be checked. */
+async function readPage(args: Record<string, unknown>, env: SkillEnv): Promise<SkillResult> {
+  const page = env.store.items.get(str(args.page)) as WebPage | undefined;
+  if (!page?.url) return fail("That page is not in this conversation");
+  const reply = await remote<{ url: string; title: string; text: string }>("POST", "/v1/ai/web/read", { url: page.url });
+  const read: WebPage = { ...page, title: reply.title || page.title, text: reply.text };
+  env.store.items.set(page.ref, read);
+  // The model reads the page; the store keeps it for the sources card.
+  return { ok: true, refs: [page.ref], data: { ref: page.ref, url: page.url, title: read.title, text: reply.text.slice(0, 7000) } };
+}
+
 function appHelp(args: Record<string, unknown>, env: SkillEnv): SkillResult {
   const topic = guideTopic(str(args.topic));
   if (!topic) return { ok: true, data: { covered: false, topics: GUIDE_IDS } };
@@ -302,6 +340,8 @@ export async function runSkill(c: SkillCall, env: SkillEnv): Promise<SkillResult
       case "transpose": return transpose(c.args, env);
       case "make_chords": return makeChords(c.args, env);
       case "app_help": return appHelp(c.args, env);
+      case "web_search": return await webSearch(c.args, env);
+      case "read_page": return await readPage(c.args, env);
       // Shown or offered by the answer; nothing to compute now.
       default: return { ok: true, data: { offered: c.name } };
     }

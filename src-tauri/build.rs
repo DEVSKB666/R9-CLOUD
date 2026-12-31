@@ -121,6 +121,7 @@ fn main() {
             "music_analyze_preview",
             "music_play_preview",
             "music_analyze_file",
+            "music_open_link",
             "assistant_history_list",
             "assistant_history_open",
             "assistant_history_save",

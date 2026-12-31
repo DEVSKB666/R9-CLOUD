@@ -69,7 +69,7 @@ const emptySession: Session = {
 import { isOnThisComputer, requireAccount, setSignedIn } from "../lib/account";
 import { connectionAlerts, type CatalogConnection } from "../lib/connectionAlerts";
 export function useWorkspace() {
-  const { maintenance, supportEmail, serviceStatus, aiChat, announcements, markAnnouncementsRead } = useDesktopStatus();
+  const { maintenance, supportEmail, serviceStatus, aiChat, aiWeb, aiImages, announcements, markAnnouncementsRead } = useDesktopStatus();
   const openPackRef = useRef<(id: string) => void>(() => {});
   const [preferences, setPreferences] = useState<Settings | null>(null),
     [page, setPage] = useState<Page>(() => (isUiPreview && (new URLSearchParams(location.search).get("page") as Page)) || "library"),
@@ -495,6 +495,8 @@ export function useWorkspace() {
     supportEmail,
     serviceStatus,
     aiChat,
+    aiWeb,
+    aiImages,
     catalogRevision,
     syncing,
     syncProgress,

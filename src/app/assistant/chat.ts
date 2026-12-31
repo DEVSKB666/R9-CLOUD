@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { call, errorMessage, remote } from "../../lib/api";
 import { chips, toQuery, type AiFilters } from "../../lib/search/aiSearch";
 import type { Query, Sample, SearchResult } from "../../lib/types";
-import { newStore, runSkill, SKILL_NAMES, type SkillCall, type SkillEnv, type SkillResult, type Store } from "./skills";
+import { newStore, offeredSkills, runSkill, type SkillCall, type SkillEnv, type SkillResult, type Store } from "./skills";
 
 export type ChatFilters = AiFilters & { kind: string | null };
 export interface Found {
@@ -29,6 +29,8 @@ export interface Answer {
   followUps: string[];
   /** "fixed" or "cut": the server took out claims the results did not show. */
   checked?: string;
+  /** A second model read the answer against the results. */
+  verified?: { ok: boolean; problem?: string | null } | null;
   /** First-protocol answers: searches shown under the text. */
   found: Found[];
 }
@@ -59,6 +61,7 @@ interface Reply {
   blocks?: Block[];
   followUps?: string[];
   checked?: string;
+  verified?: Answer["verified"];
 }
 
 /** Limits the server also holds. */
@@ -193,7 +196,7 @@ interface Round {
 }
 
 /** Ask, with the answered turns before it. Resolves to the sound to play, when the user asked to hear one. */
-export async function ask(text: string, context: ChatContext, env: Omit<SkillEnv, "store" | "files">): Promise<Sample | undefined> {
+export async function ask(text: string, context: ChatContext, env: Omit<SkillEnv, "store" | "files"> & { web?: boolean; images?: boolean }): Promise<Sample | undefined> {
   const question = text.trim().slice(0, MAX_QUESTION);
   if (!question || state.busy) return;
   const past = state.turns.filter((turn) => turn.answer).slice(-PAST_TURNS);
@@ -211,7 +214,7 @@ export async function ask(text: string, context: ChatContext, env: Omit<SkillEnv
   const rounds: Round[] = [];
   try {
     for (;;) {
-      const reply = await remote<Reply>("POST", "/v1/ai/chat", { messages, context, protocol: 2, skills: SKILL_NAMES, toolRounds: rounds });
+      const reply = await remote<Reply>("POST", "/v1/ai/chat", { messages, context, protocol: 2, skills: offeredSkills(env.web === true, env.images === true), toolRounds: rounds });
       if (mine !== request) return;
       if (reply.skills?.length && rounds.length < MAX_ROUNDS) {
         const calls = reply.skills;
@@ -229,7 +232,7 @@ export async function ask(text: string, context: ChatContext, env: Omit<SkillEnv
       if (reply.say !== undefined || reply.blocks || reply.skills) {
         // Skills asked for after the last round have nothing left to run: say so rather than show nothing.
         const text = reply.say ?? (reply.skills ? "I could not find that in the results, so I will not guess." : "");
-        const answer: Answer = { text, blocks: reply.blocks ?? [], followUps: reply.followUps ?? [], checked: reply.checked, found: [] };
+        const answer: Answer = { text, blocks: reply.blocks ?? [], followUps: reply.followUps ?? [], checked: reply.checked, verified: reply.verified ?? null, found: [] };
         patch(id, { answer });
         void save();
         const play = answer.blocks.find((b) => b.type === "sounds" || b.type === "kit");

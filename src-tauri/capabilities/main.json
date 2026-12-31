@@ -133,6 +133,7 @@
     "allow-music-analyze-preview",
     "allow-music-play-preview",
     "allow-music-analyze-file",
+    "allow-music-open-link",
     "allow-assistant-history-list",
     "allow-assistant-history-open",
     "allow-assistant-history-save",

@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { ArrowRight, BookOpen, Check, Disc3, ExternalLink, FileAudio, Gauge, Heart, KeyRound, ListMusic, LoaderCircle, Music2, Pause, Play, Sparkles, UserRound, Wand2 } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, BookOpen, Check, Disc3, ExternalLink, FileAudio, Gauge, Globe, Heart, ImageIcon, KeyRound, ListMusic, LoaderCircle, Music2, Pause, Play, Sparkles, UserRound, Wand2 } from "lucide-react";
 import { call, errorMessage } from "../../../lib/api";
 import { t } from "../../../lib/i18n";
 import type { Progression } from "../../../lib/music/progression";
@@ -38,6 +38,18 @@ export interface CardProps {
 /** Where a card's facts came from, always shown. */
 function Source({ children }: { children: ReactNode }) {
   return <p className="assist-source">{children}</p>;
+}
+
+/** A link to a public page, opened in the system browser. */
+function WebLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+  return (
+    <a className={className} href={href} rel="noreferrer" onClick={(e) => {
+      e.preventDefault();
+      void call("music_open_link", { url: href }).catch(() => {});
+    }}>
+      {children}
+    </a>
+  );
 }
 
 /** Each card arrives a little after the one before; at once when motion is reduced. */
@@ -132,7 +144,7 @@ function SongCard({ song, i, analysis }: { song: Song; i: number; analysis?: Rec
       )}
       <Source>
         Deezer{analysis ? ` · * ${t("measured from the 30-second preview on this computer")}` : ""}
-        {song.link && <a href={song.link} target="_blank" rel="noreferrer">{t("Open on Deezer")}<ExternalLink size={11} /></a>}
+        {song.link && <WebLink href={song.link}>{t("Open on Deezer")}<ExternalLink size={11} /></WebLink>}
       </Source>
     </Card>
   );
@@ -170,7 +182,7 @@ function ArtistCard({ artist, i }: { artist: Artist; i: number }) {
           {artist.top.map((s) => <li key={s.ref}><span>{s.title}</span><PreviewButton song={s} /></li>)}
         </ol>
       ) : null}
-      <Source>Deezer{artist.link && <a href={artist.link} target="_blank" rel="noreferrer">{t("Open on Deezer")}<ExternalLink size={11} /></a>}</Source>
+      <Source>Deezer{artist.link && <WebLink href={artist.link}>{t("Open on Deezer")}<ExternalLink size={11} /></WebLink>}</Source>
     </Card>
   );
 }
@@ -277,6 +289,7 @@ function TempoCard({ data, i }: { data: Record<string, unknown>; i: number }) {
 
 function AnalysisCard({ data, i }: { data: Record<string, unknown>; i: number }) {
   const fromFile = data.source !== undefined && String(data.source).includes("file");
+  const sure = typeof data.keyConfidence === "number" ? Math.round(data.keyConfidence * 100) : null;
   return (
     <Card i={i} className="assist-analysis" icon={<FileAudio size={15} />} title={t(fromFile ? "Your file" : "Measured from the preview")}>
       <dl className="assist-facts is-big">
@@ -284,6 +297,15 @@ function AnalysisCard({ data, i }: { data: Record<string, unknown>; i: number })
         <div><dt>{t("Key")}</dt><dd>{data.key != null ? String(data.key) : "–"}{data.camelot ? <em> {String(data.camelot)}</em> : null}</dd></div>
         {data.seconds ? <div><dt>{t("Length")}</dt><dd>{minutes(Number(data.seconds))}</dd></div> : null}
       </dl>
+      {sure !== null && data.key != null && (
+        <div className="assist-sure" role="img" aria-label={`${t("Key confidence")} ${sure}%`}>
+          <span className="assist-sure-track"><span style={{ width: `${sure}%` }} className={sure >= 70 ? "is-high" : sure >= 40 ? "is-mid" : "is-low"} /></span>
+          <small>
+            {t("Key confidence")} {sure}% · {String(data.keyAgreeing)}/{String(data.keyWindows)} {t("stretches agree")}
+            {data.keySecond ? ` · ${t("next closest")} ${String(data.keySecond)}` : ""}
+          </small>
+        </div>
+      )}
       {"lufs" in data && <LoudnessMeter lufs={data.lufs as number | null} peakDb={data.peakDb as number | null} />}
       {"lufs" in data && <p className="assist-stretch">{data.lufs != null ? `${data.lufs} LUFS` : "– LUFS"} · {t("peak")} {String(data.peakDb)} dB</p>}
       <Source>{t(fromFile ? "Measured from your file on this computer; it was not uploaded" : "Measured from Deezer's 30-second preview on this computer, so it is an estimate")}</Source>
@@ -322,29 +344,71 @@ function HelpCard({ id, i, w }: { id: string; i: number; w: Workspace }) {
 /** A button for something that changes data: nothing happens until it is pressed. */
 export function ActionCard({ block, ctx, i }: { block: Block; ctx: ActionContext; i: number }) {
   const [state, setState] = useState<{ status: "ready" | "busy" | "done" | "error"; note?: string }>({ status: "ready" });
+  const [picture, setPicture] = useState<{ prompt: string; images: { src: string }[] } | null>(null);
   if (!block.call) return null;
   const title = block.label || actionTitle(block.call, ctx.store);
+  const isImage = block.call.name === "make_image";
   const go = async () => {
     setState({ status: "busy" });
     try {
-      setState({ status: "done", note: await runAction(block.call!, ctx) });
+      setState({ status: "done", note: await runAction(block.call!, { ...ctx, onImage: setPicture }) });
     } catch (e) {
       setState({ status: "error", note: errorMessage(e) });
     }
   };
   return (
-    <Card i={i} className={`assist-action is-${state.status}`} icon={state.status === "done" ? <Check size={15} /> : <Heart size={15} />} title={title}>
-      {state.status === "done" ? <p role="status">{state.note}</p> : (
+    <Card i={i} className={`assist-action is-${state.status} ${isImage ? "is-image" : ""}`} icon={state.status === "done" ? <Check size={15} /> : isImage ? <ImageIcon size={15} /> : <Heart size={15} />} title={title}>
+      {isImage && typeof block.call.args.prompt === "string" && <p className="assist-prompt">“{block.call.args.prompt}”</p>}
+      {state.status === "done" ? (
         <>
-          <p className="assist-action-note">{t("Nothing happens until you press the button.")}</p>
+          {picture?.images.map((img, n) => (
+            <figure key={n} className="assist-picture">
+              <img src={img.src} alt={picture.prompt} draggable={false} />
+              <a className="assist-button" href={img.src} download={`r9-picture-${n + 1}.png`}><ArrowDownToLine size={14} />{t("Save picture")}</a>
+            </figure>
+          ))}
+          <p role="status">{state.note}</p>
+        </>
+      ) : (
+        <>
+          {state.status === "busy" && isImage ? <div className="assist-picture-wait" aria-label={t("Making the picture")}><span /><span /><span /></div> : <p className="assist-action-note">{t(isImage ? "Making a picture uses the AI quota. It starts when you press the button." : "Nothing happens until you press the button.")}</p>}
           <div className="assist-card-actions">
             <button type="button" className="assist-button is-primary" disabled={state.status === "busy"} onClick={() => void go()}>
-              {state.status === "busy" ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}{title}
+              {state.status === "busy" ? <LoaderCircle size={14} className="spin" /> : isImage ? <Wand2 size={14} /> : <Check size={14} />}{title}
             </button>
           </div>
           {state.status === "error" && <p className="assist-action-error" role="alert">{state.note}</p>}
         </>
       )}
+    </Card>
+  );
+}
+
+/** The pages an answer used, with their real addresses. */
+function SourcesCard({ item, store, i }: { item: { query: string; pages: { ref: string; title: string; url: string; snippet: string; published?: string }[] }; store: Store; i: number }) {
+  const host = (url: string) => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  };
+  const pages = item.pages.map((p) => ({ ...p, read: !!(store.items.get(p.ref) as { text?: string } | undefined)?.text }));
+  return (
+    <Card i={i} className="assist-sources" icon={<Globe size={15} />} title={t("Sources")}>
+      <ol>
+        {pages.map((p) => (
+          <li key={p.ref}>
+            <WebLink href={p.url}>
+              <span className="assist-source-num" aria-hidden="true">{pages.indexOf(p) + 1}</span>
+              <strong title={p.title}>{p.title || host(p.url)}</strong>
+              <ExternalLink size={11} />
+            </WebLink>
+            <small>{host(p.url)}{p.published ? ` · ${p.published}` : ""}{p.read ? ` · ${t("read in full")}` : ""}</small>
+          </li>
+        ))}
+      </ol>
+      <Source>{t("Searched the web")}: “{item.query}”</Source>
     </Card>
   );
 }
@@ -376,6 +440,7 @@ export function BlockCard(props: CardProps) {
     case "analysis": return item ? <AnalysisCard data={item} i={i} /> : null;
     case "kit": return item ? <KitCard item={item as never} i={i} renderSounds={renderSounds} /> : null;
     case "help": return <HelpCard id={ref} i={i} w={w} />;
+    case "sources": return item && Array.isArray((item as { pages?: unknown }).pages) ? <SourcesCard item={item as never} store={store} i={i} /> : null;
     case "sounds": case "similar": {
       const found = item as unknown as Found | undefined;
       return found?.samples ? <div className="assist-sounds">{renderSounds(found)}{block.type === "similar" && <Source>{t("Close by sound fingerprint, medium accuracy")}</Source>}</div> : null;
