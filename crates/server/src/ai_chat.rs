@@ -379,11 +379,12 @@ async fn skills_turn(s: &AppState, user: &str, input: &Input, messages: Vec<Valu
     if rounds.is_empty() && !take_turn(user, crate::routes::now() / DAY_MS) {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "AI_CHAT_LIMIT", "You have used today's questions; ask again tomorrow".into()));
     }
-    answer_step(s, key, model, input, messages, &offered).await
+    let settings = crate::admin_modules::setting(s, "ai").await;
+    answer_step(s, key, model, settings, input, messages, &offered).await
 }
 
 /// `skills_turn` once the user may ask.
-pub(crate) async fn answer_step(s: &AppState, key: String, model: String, input: &Input, mut messages: Vec<Value>, offered: &[String]) -> ApiResult<Value> {
+pub(crate) async fn answer_step(s: &AppState, key: String, model: String, settings: Value, input: &Input, mut messages: Vec<Value>, offered: &[String]) -> ApiResult<Value> {
     use crate::ai_skills as skills;
     let rounds = &input.tool_rounds;
     let question = input.messages.last().map(|m| m.content.clone()).unwrap_or_default();
@@ -399,7 +400,6 @@ pub(crate) async fn answer_step(s: &AppState, key: String, model: String, input:
     let refs_note = if refs.is_empty() { String::new() } else { format!("Refs you may point at: {}.\n", refs.join(", ")) };
     messages.extend(skills::rounds_for_model(rounds));
     let system = skills::instructions(offered, &known, rounds.len(), &refs_note);
-    let settings = crate::admin_modules::setting(s, "ai").await;
     let planner = Some(crate::ai_web::chosen(&settings, "plannerModel")).filter(|m| !m.is_empty()).unwrap_or_else(|| model.clone());
     let step = Step { s, key, model, settings, clock: Clock(Instant::now()), rounds, question };
     let say = |to: String, messages: Vec<Value>, seconds: u64| {
