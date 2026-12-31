@@ -307,16 +307,54 @@ pub fn parse_answer(content: &str, refs: &[String]) -> Option<Answer> {
         if let Some(say) = broken_say(content) {
             return Some(Answer::words(say));
         }
-        let say = tidy(content);
-        return (!say.is_empty() && !content.contains('{')).then(|| Answer::words(say));
+        let (say, follow_ups) = without_fields(&tidy(content));
+        return (!say.is_empty() && !content.contains('{')).then(|| Answer { follow_ups, ..Answer::words(say) });
     };
-    let say = tidy(value["say"].as_str().unwrap_or_default());
+    let (say, asked) = without_fields(&tidy(value["say"].as_str().unwrap_or_default()));
     let blocks = blocks_of(&value, refs);
     let follow_ups: Vec<String> = value["followUps"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(Value::as_str).map(|f| line(f, 80)).filter(|f| !f.is_empty()).take(MAX_FOLLOW_UPS).collect();
+    let follow_ups = if follow_ups.is_empty() { asked } else { follow_ups };
     // Named in `sources`, or in a block of that type.
     let named = value["blocks"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter(|b| b["type"] == "sources").flat_map(|b| b["refs"].as_array().map(Vec::as_slice).unwrap_or_default().iter().chain(std::iter::once(&b["ref"])));
     let sources: Vec<String> = value["sources"].as_array().map(Vec::as_slice).unwrap_or_default().iter().chain(named).filter_map(Value::as_str).filter(|r| refs.iter().any(|x| x == r)).map(str::to_owned).collect();
     (!say.is_empty() || !blocks.is_empty()).then(|| Answer { say, blocks, follow_ups, sources, creative: value["creative"] == true })
+}
+
+/// The words of an answer without the fields some models write into them
+/// ("sources: …", "followUps: …"), and the questions those held. The pages an
+/// answer rests on come from the results, never from what it says they are.
+fn without_fields(text: &str) -> (String, Vec<String>) {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let field = R.get_or_init(|| Regex::new(r#"(?i)^[-*"\s]*(say|answer|sources?|blocks|follow[- ]?ups?|creative|แหล่งที่มา|แหล่งข้อมูล|แหล่งอ้างอิง|อ้างอิง|คำถามต่อยอด)"?\s*[:\x{FF1A}]\s*(.*)$"#).unwrap());
+    let mut kept: Vec<&str> = Vec::new();
+    let mut asks: Vec<String> = Vec::new();
+    let mut inside = String::new();
+    for l in text.lines() {
+        let l = l.trim();
+        let rest = match field.captures(l) {
+            Some(c) => {
+                inside = c[1].to_lowercase();
+                c.get(2).map_or("", |m| m.as_str())
+            }
+            None => l,
+        };
+        let item = rest.trim_start_matches(|c: char| "-•–*".contains(c)).trim();
+        if inside.is_empty() || inside == "say" || inside == "answer" {
+            kept.push(rest);
+        } else if inside.starts_with("follow") || inside == "คำถามต่อยอด" {
+            match serde_json::from_str::<Vec<String>>(rest) {
+                Ok(list) => asks.extend(list),
+                Err(_) => asks.push(item.trim_start_matches(|c: char| c.is_ascii_digit() || ".)[\"' ".contains(c)).trim_end_matches(|c: char| "]\"', ".contains(c)).to_owned()),
+            }
+        } else if rest.is_empty() || item.len() < rest.len() || item.contains("://") || item.contains(".com") || field.is_match(l) {
+            // Still in that field: an empty line, one of its items or a link.
+        } else {
+            inside.clear();
+            kept.push(rest);
+        }
+    }
+    let asks = asks.iter().map(|a| line(a, 80)).filter(|a| !a.is_empty()).take(MAX_FOLLOW_UPS).collect();
+    (kept.join("\n").trim().to_owned(), asks)
 }
 
 /// The words of an answer whose JSON is broken: a line break inside the text,
@@ -345,6 +383,43 @@ fn tidy(text: &str) -> String {
 pub fn asks_to_create(question: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?i)แต่ง|เขียน|คิดชื่อ|ตั้งชื่อ|เนื้อเพลง|เนื้อร้อง|กลอน|แปล|แคปชั่น|แคปชัน|ร่าง|ไอเดีย|write|compose|lyrics|translate|rewrite|caption|poem|ideas?").unwrap()).is_match(question)
+}
+
+/// A greeting, thanks, or a question about the assistant itself: nothing in it
+/// has to be looked up.
+pub fn small_talk(question: &str) -> bool {
+    static HELLO: OnceLock<Regex> = OnceLock::new();
+    static SELF: OnceLock<Regex> = OnceLock::new();
+    let hello = HELLO.get_or_init(|| {
+        Regex::new(r"(?i)^(?:(?:สวัสดี|หวัดดี|ดีจ้า|ฮัลโหล|ขอบคุณ|ขอบใจ|โอเค|เยี่ยม|เก่งมาก|ดีมาก|สุดยอด|ฝันดี|ครับ|ค่ะ|คะ|จ้า|จ้ะ|นะ|มาก|เลย|ผม|ๆ|hello|hi|hey|thanks?(?: you)?|thx|okay|ok|good (?:morning|evening|night))|[\s!.,~?])+").unwrap()
+    });
+    let about_itself = SELF.get_or_init(|| {
+        Regex::new(r"(?i)^(?:(?:เธอ|คุณ|นาย|แก|ผู้ช่วย|บอท)\s*(?:เป็นใคร|คือใคร|คืออะไร|ชื่ออะไร)|(?:เธอ|คุณ|นาย|แก|ผู้ช่วย|บอท)?\s*(?:ทำอะไร|ช่วยอะไร|ทำไร|ช่วยไร)(?:ผม|ฉัน|เรา|หนู)?\s*(?:ให้)?\s*ได้บ้าง|what can you do|who are you)[\s?!.ครับค่ะคะนะๆ]*$").unwrap()
+    });
+    let rest = &question[hello.find(question).map_or(0, |m| m.end())..];
+    rest.trim().is_empty() || about_itself.is_match(rest.trim())
+}
+
+/// Whether the question asks for a fact: who, when, how much, why, the latest.
+pub fn asks_for_facts(question: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)ใคร|เมื่อไ|เมื่อใด|ตอนไหน|ปีไหน|ปีอะไร|วันไหน|ที่ไหน|กี่|เท่าไ|เท่าใด|ทำไม|เพราะอะไร|อย่างไร|ยังไง|คืออะไร|อะไรคือ|หมายถึง|แปลว่า|ประวัติ|ต่างกัน|ดีกว่า|รีวิว|อันไหน|ตัวไหน|จริงไหม|จริงมั้ย|(?-u:\b)(?:who|what|when|where|why|how|which|explain|difference|history|vs)(?-u:\b)").unwrap()
+    })
+    .is_match(question)
+        || asks_for_now(question)
+}
+
+/// Whether the answer changes over time, so only recent pages will do.
+pub fn asks_for_now(question: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)ล่าสุด|ตอนนี้|ปัจจุบัน|วันนี้|เดือนนี้|ปีนี้|ข่าว|ราคา|(?-u:\b)(?:latest|current|currently|now|today|price|news)(?-u:\b)").unwrap()).is_match(question)
+}
+
+/// Whether an answer says that nothing was found.
+pub fn not_found(say: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)ไม่พบ|ไม่เจอ|ไม่มีข้อมูล|ไม่ปรากฏ|ไม่มีหลักฐาน|ไม่แน่ชัด|ไม่ได้ระบุ|not found|no information").unwrap()).is_match(say)
 }
 
 /// The pages a result holds, and whether each was read in full.
@@ -404,6 +479,12 @@ pub fn parse_skills(content: &str, offered: &[String], refs: &[String]) -> Vec<V
     value["skills"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter_map(|c| check_call(c, offered, refs)).take(MAX_SKILLS_PER_ROUND).collect()
 }
 
+/// The calls among `asked` whose results are not already here.
+pub fn new_calls(asked: Vec<Value>, rounds: &[ToolRound]) -> Vec<Value> {
+    let had = |call: &Value| rounds.iter().any(|r| r.calls.iter().zip(&r.results).any(|(c, result)| c["name"] == call["name"] && c["args"] == call["args"] && result["ok"] == true));
+    asked.into_iter().filter(|call| !had(call)).collect()
+}
+
 // ----------------------------------------------------------- the fact check
 
 /// Thai digits as the ASCII ones: "๑๗๑" and "171" are the same number.
@@ -439,6 +520,28 @@ fn fraction_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?-u:\b)(?:[0-9]{1,2}/(?:1|2|4|8|16|32|64)|24/7)(?-u:\b)").unwrap())
 }
+
+/// Web addresses, with or without their scheme.
+fn link_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r#"(?i)https?://[^\s<>"'()\x{0E00}-\x{0E7F}]+|(?-u:\b)(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|app|dev|fm|tv|me|info|edu|gov|th|uk|jp|de)(?-u:\b)(?:/[^\s<>"'()\x{0E00}-\x{0E7F}]*)?"#).unwrap()
+    })
+}
+
+/// Names of two words or more in Latin letters: people, products, titles.
+fn name_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?-u:\b)[A-Z][A-Za-z0-9'’.&-]*(?: (?:of |the |and |de |la |van |von )?[A-Z][A-Za-z0-9'’.&-]*)+").unwrap())
+}
+
+/// Words of the craft that are written with capitals but name nobody.
+const CRAFT: &[&str] = &[
+    "attack", "release", "threshold", "ratio", "gain", "knee", "make", "makeup", "low", "high", "mid", "side", "pass", "cut", "shelf", "band", "bell", "filter", "bus", "master", "mix", "mixer", "mixing", "mastering", "compressor", "compression", "limiter", "multiband",
+    "equalizer", "reverb", "delay", "chorus", "phaser", "flanger", "distortion", "saturation", "sidechain", "chain", "send", "return", "insert", "track", "dry", "wet", "piano", "roll", "step", "sequencer", "channel", "rack", "playlist", "pattern", "clip", "loop", "one", "shot",
+    "kick", "snare", "hat", "clap", "bass", "sub", "lead", "pad", "pluck", "chord", "chords", "arp", "melody", "vocal", "vocals", "drum", "drums", "hook", "verse", "bridge", "intro", "outro", "drop", "build", "peak", "level", "meter", "stereo", "width", "phase", "noise", "gate",
+    "future", "deep", "tech", "house", "trance", "techno", "trap", "hip", "hop", "lo-fi", "rock", "soul", "funk", "jazz", "major", "minor", "camelot", "wheel", "bpm", "daw", "midi", "the", "and",
+];
 
 /// Numbers producers use as names or grid sizes: drum machines, steps and bars.
 const NOT_FACTS: &[u32] = &[808, 909, 707, 606, 303, 101, 404, 16, 32, 64];
@@ -546,6 +649,7 @@ pub struct Evidence {
     numbers: Vec<f64>,
     keys: Vec<(u8, bool)>,
     text: String,
+    lower: String,
 }
 
 impl Evidence {
@@ -557,7 +661,23 @@ impl Evidence {
         let text = plain_digits(&text);
         let numbers = numbers_in(&text);
         let keys = keys_in(&text).iter().map(|k| k.key).collect();
-        Self { numbers, keys, text }
+        let lower = text.to_lowercase();
+        Self { numbers, keys, text, lower }
+    }
+
+    /// Names in `say` with a word that is nowhere in the evidence. A hint, not
+    /// a verdict: a name may be spelled another way there.
+    pub fn unknown_names(&self, say: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for m in name_re().find_iter(say) {
+            let name = m.as_str().trim_end_matches(['.', '-', '&', '\'']);
+            let words: Vec<String> = name.split([' ', '-', '.', '&']).map(str::to_lowercase).filter(|w| w.chars().count() >= 3 && !w.chars().all(|c| c.is_ascii_digit())).collect();
+            let said = words.iter().any(|w| !CRAFT.contains(&w.as_str()));
+            if said && words.iter().any(|w| !self.lower.contains(w.as_str())) && !out.iter().any(|x| x == name) {
+                out.push(name.to_owned());
+            }
+        }
+        out
     }
 
     fn shows(&self, value: f64, slack: f64) -> bool {
@@ -612,6 +732,15 @@ impl Evidence {
     pub fn unsupported(&self, say: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut settled: Vec<Range<usize>> = fraction_re().find_iter(say).map(|m| m.range()).collect();
+        for m in link_re().find_iter(say) {
+            settled.push(m.range());
+            // An address nobody returned was made up.
+            let link = m.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?', '/']);
+            let bare = link.to_lowercase().trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").to_owned();
+            if !self.lower.contains(&bare) {
+                out.push(link.to_owned());
+            }
+        }
         for c in time_re().captures_iter(say) {
             let part = |n: usize| c.get(n).and_then(|m| m.as_str().parse::<f64>().ok());
             let Some(whole) = c.get(0) else { continue };
@@ -769,7 +898,9 @@ pub fn instructions(offered: &[String], known: &str, round: usize, refs_note: &s
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let last = if round >= MAX_ROUNDS {
+    let last = if round == 0 {
+        " Nothing has been looked up for this question yet: unless it is a greeting, about yourself, or something to write, your reply now is {\"skills\": [...]}."
+    } else if round >= MAX_ROUNDS {
         " This is the last step: no more skills. Give the final answer now from what you have."
     } else if round + 1 == MAX_ROUNDS {
         " One more round of skills is left at most."
@@ -957,6 +1088,50 @@ mod tests {
         assert_eq!(sources(&["page:1.4".into()], &search("its words")), ["page:1.4"], "else the ones it names");
         assert_eq!(sources(&["web:1".into()], &search("its words")), ["page:1.1", "page:1.2", "page:1.3"]);
         assert!(sources(&["page:1.1".into()], &[]).is_empty());
+    }
+
+    #[test]
+    fn fields_written_into_the_words_are_not_part_of_them() {
+        let a = parse_answer("ใช้กดเสียงเบสตอนคิกมา\nsources:\n- https://made.up/page\n- https://also.made.up\n\nfollowUps:\n- ตั้งค่ายังไง\n- ใช้กับเสียงไหนได้บ้าง", &[]).unwrap();
+        assert_eq!((a.say.as_str(), a.follow_ups.len()), ("ใช้กดเสียงเบสตอนคิกมา", 2));
+        assert_eq!(a.follow_ups[0], "ตั้งค่ายังไง");
+        let b = parse_answer("คำตอบ\nfollowUps: [\"ถามต่อ\", \"อีกข้อ\"]", &[]).unwrap();
+        assert_eq!((b.say.as_str(), b.follow_ups.join("|").as_str()), ("คำตอบ", "ถามต่อ|อีกข้อ"));
+        let c = parse_answer("{\"say\": \"คำตอบ\\nแหล่งที่มา: https://x.example/a\\nเพิ่มเติมอีกนิด\", \"followUps\": [\"ต่อ\"]}", &[]).unwrap();
+        assert_eq!((c.say.as_str(), c.follow_ups.join("|").as_str()), ("คำตอบ\nเพิ่มเติมอีกนิด", "ต่อ"));
+        assert_eq!(parse_answer("say: สั้นๆ", &[]).unwrap().say, "สั้นๆ");
+        assert_eq!(parse_answer("ตั้งค่า: เริ่มที่ค่ากลาง\n- ฟังเทียบ", &[]).unwrap().say, "ตั้งค่า: เริ่มที่ค่ากลาง\n- ฟังเทียบ");
+    }
+
+    #[test]
+    fn only_talk_needs_no_looking_up() {
+        for talk in ["สวัสดีครับ", "สวัสดี ทำอะไรได้บ้าง", "ขอบคุณมากครับ!", "hello", "คุณคือใคร", "ช่วยอะไรผมได้บ้างครับ", "Hi, what can you do?"] {
+            assert!(small_talk(talk), "{talk}");
+        }
+        for question in ["สวัสดี นายกไทยคือใคร", "นายกรัฐมนตรีไทยตอนนี้คือใคร", "hi who produced this", "เพลงนี้ชื่ออะไร", "high hat คืออะไร", "ขอบคุณภาษาญี่ปุ่นพูดว่าอะไร"] {
+            assert!(!small_talk(question), "{question}");
+        }
+        assert!(asks_for_facts("นายกรัฐมนตรีไทยตอนนี้คือใคร") && asks_for_facts("What is sidechain compression") && asks_for_facts("Blinding Lights กี่ BPM") && asks_for_facts("FL Studio ล่าสุด"));
+        assert!(!asks_for_facts("หา kick แน่นๆ") && !asks_for_facts("show me drums"), "\"show\" is not \"how\"");
+        assert!(asks_for_now("ราคา FL Studio") && !asks_for_now("ใครแต่งเพลงนี้"));
+        assert!(not_found("ค้นแล้วไม่พบข้อมูลเพลงนี้") && !not_found("เจอแล้ว"));
+    }
+
+    #[test]
+    fn made_up_links_and_names_are_found() {
+        let e = evidence(json!({"pages": [{"url": "https://www.image-line.com/fl-studio/download", "text": "Image-Line released it. Douglas Shearer worked at MGM studios."}]}));
+        assert!(e.unsupported("ดูที่ image-line.com/fl-studio หรือ https://www.image-line.com/fl-studio/download/").is_empty());
+        assert_eq!(e.unsupported("อ่านต่อที่ https://www.izotope.com/en/learn/2024.html ได้เลย"), ["https://www.izotope.com/en/learn/2024.html"], "one claim, not its numbers too");
+        assert_eq!(cut_claims("ใช้ได้เลย อ่านต่อที่ https://made.up/x ครับ", &["https://made.up/x".to_owned()]), "ใช้ได้เลย ครับ");
+        assert!(e.unknown_names("Image Line กับ Douglas Shearer ที่ MGM Studios ตั้ง Low Cut กับ High Pass Filter").is_empty(), "{:?}", e.unknown_names("Image Line กับ Douglas Shearer ที่ MGM Studios ตั้ง Low Cut กับ High Pass Filter"));
+        assert_eq!(e.unknown_names("คนแรกคือ Walter White ที่ Bell Labs"), ["Walter White", "Bell Labs"]);
+    }
+
+    #[test]
+    fn what_is_already_here_is_not_fetched_again() {
+        let call = |q: &str| json!({"name": "web_search", "args": {"query": q}, "effect": "read"});
+        let rounds = [ToolRound { calls: vec![call("a"), call("b")], results: vec![json!({"ok": true}), json!({"ok": false})] }];
+        assert_eq!(new_calls(vec![call("a"), call("b"), call("c")], &rounds), [call("b"), call("c")], "one that failed may be tried again");
     }
 
     #[test]
