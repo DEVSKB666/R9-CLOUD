@@ -101,6 +101,10 @@ async fn main() -> anyhow::Result<()> {
         r9_cloud_server::sampledrive::sync_cli(&state, page).await?;
         return Ok(());
     }
+    // Ask the assistant real questions and print what a user would get (never the key).
+    if std::env::args().nth(1).as_deref() == Some("--ai-selftest") {
+        return r9_cloud_server::ai_selftest::run(&state, std::env::args().nth(2)).await;
+    }
     if std::env::args().nth(1).as_deref()==Some("--zip-report") {
         for root in state.sources.catalog.roots()? {println!("{}: mode={}, enabled={}",root.name,r9_cloud_server::drive_extract::zip_mode(&state,&root).await?,root.enabled);}
         return Ok(());

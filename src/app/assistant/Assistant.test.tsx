@@ -189,7 +189,7 @@ it("says when claims were cut, and rates with no words of the conversation", asy
 function webServer() {
   vi.mocked(call).mockImplementation(async (command, args) => {
     const a = args as { path: string; body: Body & { query?: string } };
-    if (command === "remote_request" && a.path === "/v1/ai/web/search") return { query: a.body.query, results: [{ title: "Blinding Lights key", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM" }] };
+    if (command === "remote_request" && a.path === "/v1/ai/web/search") return { query: a.body.query, results: [{ title: "Song key and BPM database", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM" }] };
     if (command === "remote_request" && a.path === "/v1/ai/chat") return answer(a.body);
     if (command === "project_match_open") return { status: "closed", live: false, restart: false, project: null };
     if (command === "assistant_history_list") return [];
@@ -216,6 +216,6 @@ it("searches the web when allowed, lists the real pages it used and shows the se
   await ask("Blinding Lights key");
   await screen.findByText(t("Sources"));
   expect(asked()[0]!.skills).toContain("web_search");
-  expect(screen.getByText("Blinding Lights key")).toBeTruthy();
+  expect(screen.getByText("Song key and BPM database")).toBeTruthy();
   expect(screen.getByText(t("A second AI checked this answer against the sources."))).toBeTruthy();
 });

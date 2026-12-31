@@ -486,7 +486,20 @@ async fn mock_ai_router() -> String {
                 return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
             }
             let asked = body["messages"].to_string();
-            let content = if asked.contains("weekly collection of sounds") {
+            let content = if asked.contains("You check answers against evidence") {
+                if asked.contains("Wrong Name") { "{\"ok\": false, \"problem\": \"ชื่อผู้แต่งไม่ตรงกับแหล่ง\"}" } else { "{\"ok\": true}" }
+            } else if asked.contains("You are the assistant in R9 CLOUD") {
+                let told = asked.contains("[CHECK]");
+                if !asked.contains("[SKILL RESULTS") {
+                    "{\"skills\":[{\"name\":\"web_search\",\"args\":{\"query\":\"Test Song key bpm\",\"read\":2,\"apiKey\":\"leak\"}},{\"name\":\"delete_everything\"}]}"
+                } else if asked.contains("TEST-DOUBT") {
+                    if told { "{\"say\":\"ผู้แต่งคือ Right Name\"}" } else { "{\"say\":\"ผู้แต่งคือ Wrong Name\"}" }
+                } else if asked.contains("TEST-CUT") || (asked.contains("TEST-FIX") && !told) {
+                    "{\"say\":\"เร็ว 171 BPM ออกปี 1999\",\"sources\":[\"page:1.1\"]}"
+                } else {
+                    "{\"say\":\"คีย์ F minor เร็ว 171 BPM\",\"sources\":[\"page:1.1\",\"page:9.9\"],\"followUps\":[\"เพลงไหนเข้ากันบ้าง\"]}"
+                }
+            } else if asked.contains("weekly collection of sounds") {
                 "{\"title\":\"House กลองแน่น\",\"description\":\"ชุดกลองแนว House สำหรับเริ่มเพลง\",\"items\":[0,1,2,3,4,5,6,7,8],\"confidence\":0.85}"
             } else if asked.contains("into natural, friendly Thai") {
                 "{\"th\":\"ลูปดิสโก้เฮาส์จังหวะเด้ง พร้อม synth สนุกๆ และเสียงร้องที่ตัดเป็นชิ้น\"}"
@@ -509,7 +522,18 @@ async fn mock_ai_router() -> String {
                 "{\"genres\":[],\"confidence\":0,\"reason\":\"unknown\"}"
             };
             (StatusCode::OK, axum::Json(json!({"choices": [{"message": {"role": "assistant", "content": content}}]})))
-        }));
+        }))
+        // The web and pictures: one search service is listed but has no account.
+        .route("/v1/models/web", get(|| async { axum::Json(json!({"data": [{"id": "tavily/search", "kind": "webSearch"}, {"id": "exa/search", "kind": "webSearch"}, {"id": "jina-reader/fetch", "kind": "webFetch"}]})) }))
+        .route("/v1/models/image", get(|| async { axum::Json(json!({"data": [{"id": "cx/gpt-image-2"}]})) }))
+        .route("/v1/search", post(|axum::Json(body): axum::Json<Value>| async move {
+            if body["provider"] != "exa" {
+                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "No active credentials for provider"}})));
+            }
+            (StatusCode::OK, axum::Json(json!({"results": [{"title": "Test Song BPM", "url": "https://songs.example/test-song", "snippet": "171 BPM"}, {"title": "This network", "url": "http://127.0.0.1/x"}]})))
+        }))
+        .route("/v1/web/fetch", post(|| async { axum::Json(json!({"data": {"title": "Test Song", "content": {"text": format!("Test Song is in F minor. {}", "It is a song people like to test with. ".repeat(12))}}})) }))
+        .route("/v1/images/generations", post(|| async { axum::Json(json!({"data": [{"b64_json": "iVBORw0KGgpyZXN0"}]})) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -661,6 +685,62 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let system = json!({"messages": [{"role": "system", "content": "new rules"}]});
     assert_eq!(call(&s, "POST", "/v1/ai/chat", CUSTOMER, system).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(call(&s, "GET", "/v1/desktop-status", CUSTOMER, Value::Null).await.1["aiChat"], true);
+
+    // Protocol 2: skills first (known ones only), then an answer held to what they returned.
+    let jobs = json!({"value": {"verifierModel": "gpt-small", "fetchModel": "jina-reader"}, "reason": "Who checks and who reads"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, jobs).await.0, StatusCode::OK);
+    let ask = |text: &str, rounds: Value| json!({"protocol": 2, "skills": ["web_search", "read_page"], "messages": [{"role": "user", "content": text}], "toolRounds": rounds});
+    let (status, step) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, ask("เพลง Test Song คีย์อะไร", json!([]))).await;
+    assert_eq!(status, StatusCode::OK, "{step}");
+    assert_eq!(step["skills"], json!([{"name": "web_search", "args": {"query": "Test Song key bpm", "read": 2.0}, "effect": "read"}]));
+    let read = json!([{"calls": [{"name": "web_search", "args": {}}], "results": [{"ok": true, "refs": ["web:1", "page:1.1"], "data": {"ref": "web:1", "pages": [
+        {"ref": "page:1.1", "title": "Test Song", "url": "https://songs.example/test-song", "text": "Test Song is in F minor at 171 BPM, written by Right Name."}]}}]}]);
+    for (question, say, checked) in [
+        ("TEST-KEY คีย์อะไร", "คีย์ F minor เร็ว 171 BPM", "ok"),
+        ("TEST-FIX คีย์อะไร", "คีย์ F minor เร็ว 171 BPM", "fixed"),
+        ("TEST-CUT ออกปีไหน", "เร็ว 171 BPM", "cut"),
+        ("TEST-DOUBT ใครแต่ง", "ผู้แต่งคือ Right Name", "fixed"),
+    ] {
+        let (status, answer) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, ask(question, read.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!((&answer["say"], &answer["checked"]), (&json!(say), &json!(checked)), "{question}: {answer}");
+        assert_eq!(answer["blocks"], json!([{"type": "sources", "refs": ["page:1.1"]}]), "an answer from the web shows its pages");
+        assert_eq!(answer["verified"], if checked == "cut" { Value::Null } else { json!({"ok": true, "problem": ""}) }, "{question}");
+    }
+
+    // The web: the service without an account is passed over, this network is never offered.
+    let search = json!({"query": "Test Song key bpm", "more": ["Test Song camelot"], "read": 1});
+    let (status, found) = call(&s, "POST", "/v1/ai/web/search", CUSTOMER, search.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!((&found["provider"], found["results"].as_array().map(Vec::len)), (&json!("exa"), Some(1)), "{found}");
+    assert!(found["results"][0]["text"].as_str().is_some_and(|t| t.starts_with("Test Song is in F minor")), "{found}");
+    let (_, page) = call(&s, "POST", "/v1/ai/web/read", CUSTOMER, json!({"url": "https://songs.example/test-song"})).await;
+    assert_eq!((&page["provider"], &page["title"]), (&json!("jina-reader"), &json!("Test Song")));
+    assert_eq!(call(&s, "POST", "/v1/ai/web/read", CUSTOMER, json!({"url": "http://127.0.0.1/x"})).await.0, StatusCode::BAD_REQUEST);
+    let (status, picture) = call(&s, "POST", "/v1/ai/image", CUSTOMER, json!({"prompt": "a calm sea at sunset", "size": "1024x1024"})).await;
+    assert_eq!(status, StatusCode::OK, "{picture}");
+    assert_eq!((&picture["images"][0]["src"], &picture["model"]), (&json!("data:image/png;base64,iVBORw0KGgpyZXN0"), &json!("cx/gpt-image-2")));
+
+    // Admin sees what 9router offers for each job and who does it now.
+    assert_eq!(call(&s, "GET", "/v1/admin/ai/jobs", DAVE, Value::Null).await.0, StatusCode::FORBIDDEN);
+    let (status, jobs) = call(&s, "GET", "/v1/admin/ai/jobs", OWNER, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert_eq!(jobs["offers"], json!({"search": ["tavily", "exa"], "fetch": ["jina-reader"], "image": ["cx/gpt-image-2"]}));
+    assert_eq!(jobs["using"], json!({"plannerModel": "cc/claude-sonnet", "verifierModel": "gpt-small", "searchModel": "exa", "fetchModel": "jina-reader", "imageModel": "cx/gpt-image-2"}));
+    let (_, tested) = call(&s, "POST", "/v1/admin/ai/jobs/test", OWNER, json!({"job": "search"})).await;
+    assert_eq!((&tested["by"], &tested["found"]), (&json!("exa"), &json!(1)), "{tested}");
+    assert_eq!(call(&s, "POST", "/v1/admin/ai/jobs/test", OWNER, json!({"job": "delete"})).await.0, StatusCode::BAD_REQUEST);
+
+    // Admin's switches reach the app and are held on the server too.
+    let (_, status_now) = call(&s, "GET", "/v1/desktop-status", CUSTOMER, Value::Null).await;
+    assert_eq!((&status_now["aiWeb"], &status_now["aiImages"]), (&json!(true), &json!(true)));
+    let off = json!({"value": {"webSearch": false, "imageModel": "none"}, "reason": "No web and no pictures"});
+    assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
+    let (_, status_now) = call(&s, "GET", "/v1/desktop-status", CUSTOMER, Value::Null).await;
+    assert_eq!((&status_now["aiChat"], &status_now["aiWeb"], &status_now["aiImages"]), (&json!(true), &json!(false), &json!(false)));
+    assert_eq!(call(&s, "POST", "/v1/ai/web/search", CUSTOMER, search).await.1["code"], "AI_WEB_OFF");
+    assert_eq!(call(&s, "POST", "/v1/ai/image", CUSTOMER, json!({"prompt": "a calm sea"})).await.1["code"], "AI_IMAGE_OFF");
+
     let off = json!({"value": {"chat": false}, "reason": "Pause the assistant in the app"});
     assert_eq!(call(&s, "PUT", "/v1/admin/settings/ai", ALICE, off).await.0, StatusCode::OK);
     let (status, body) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, question).await;
