@@ -740,9 +740,10 @@ mod tests {
     #[test]
     fn a_song_key_comes_from_every_stretch_and_says_how_sure_it_is() {
         // A minor: Am, F, C, G, Am (A C E / F A C / C E G / G B D), two seconds each, twice.
-        let (a, c, d, e, f, g, b) = (220.0, 261.63, 293.66, 329.63, 349.23, 392.0, 246.94);
-        let chords: Vec<&[f32]> = vec![&[a, c, e], &[f, a, c], &[c, e, g], &[g, b, d], &[a, c, e]];
-        let song = progression(&[chords.clone(), chords].concat(), 2.0);
+        let (a, c, d, e, f, g, b): (f32, f32, f32, f32, f32, f32, f32) = (220.0, 261.63, 293.66, 329.63, 349.23, 392.0, 246.94);
+        let bars: [[f32; 3]; 5] = [[a, c, e], [f, a, c], [c, e, g], [g, b, d], [a, c, e]];
+        let chords: Vec<&[f32]> = bars.iter().chain(bars.iter()).map(|ch| ch.as_slice()).collect();
+        let song = progression(&chords, 2.0);
         let k = song_key(&song, 5, 4.0);
         let key = k.key.as_deref().unwrap_or_default();
         assert!(key == "A minor" || key == "C major", "the relative pair: {k:?}");

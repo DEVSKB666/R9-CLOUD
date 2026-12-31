@@ -190,6 +190,7 @@ it("offers the web only when the server allows it, and lists the real pages it u
     const a = args as { path: string; body: Body & { query?: string } };
     if (command === "remote_request" && a.path === "/v1/ai/web/search") return { query: a.body.query, results: [{ title: "Blinding Lights key", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM" }] };
     if (command === "remote_request" && a.path === "/v1/ai/chat") return answer(a.body);
+    if (command === "project_match_open") return { status: "closed", live: false, restart: false, project: null };
     if (command === "assistant_history_list") return [];
     return null;
   });
