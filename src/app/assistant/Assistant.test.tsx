@@ -185,7 +185,8 @@ it("says when claims were cut, and rates with no words of the conversation", asy
   expect((rated![1] as { body: object }).body).toEqual({ rating: "up", skills: [], checked: "cut" });
 });
 
-it("offers the web only when the server allows it, and lists the real pages it used", async () => {
+/** A server that answers with a web search, then the pages it found. */
+function webServer() {
   vi.mocked(call).mockImplementation(async (command, args) => {
     const a = args as { path: string; body: Body & { query?: string } };
     if (command === "remote_request" && a.path === "/v1/ai/web/search") return { query: a.body.query, results: [{ title: "Blinding Lights key", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM" }] };
@@ -195,19 +196,26 @@ it("offers the web only when the server allows it, and lists the real pages it u
     return null;
   });
   answer = async (body) => {
-    if (!body.toolRounds?.length) return { skills: [{ name: "web_search", args: { query: "Blinding Lights key bpm" }, effect: "read" }] };
+    if (!body.toolRounds?.length) return body.skills?.includes("web_search") ? { skills: [{ name: "web_search", args: { query: "Blinding Lights key bpm" }, effect: "read" }] } : { say: "ไม่พบข้อมูลนี้ จึงจะไม่เดา", blocks: [], followUps: [], checked: "ok" };
     const ref = body.toolRounds[0]!.results[0]!.refs![0]!;
     return { say: "เว็บบอกว่า F minor", blocks: [{ type: "sources", ref }], followUps: [], checked: "ok", verified: { ok: true } };
   };
+}
+
+it("does not offer the web when the server does not allow it", async () => {
+  webServer();
   await open({ aiWeb: false });
   await ask("Blinding Lights key");
-  await screen.findByText(/เว็บบอกว่า/);
+  await screen.findByText(/จึงจะไม่เดา/);
   expect(asked()[0]!.skills).not.toContain("web_search");
-  clearChat();
+});
+
+it("searches the web when allowed, lists the real pages it used and shows the second check", async () => {
+  webServer();
   await open({ aiWeb: true });
   await ask("Blinding Lights key");
   await screen.findByText(t("Sources"));
-  expect(asked().at(-2)!.skills).toContain("web_search");
+  expect(asked()[0]!.skills).toContain("web_search");
   expect(screen.getByText("Blinding Lights key")).toBeTruthy();
   expect(screen.getByText(t("A second AI checked this answer against the sources."))).toBeTruthy();
 });

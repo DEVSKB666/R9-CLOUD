@@ -367,14 +367,16 @@ pub fn cut_claims(say: &str, claims: &[String]) -> String {
         return say.to_owned();
     }
     let sentences = Regex::new(r"[^.!?\n。]+[.!?\n。]?").unwrap();
+    // Thai with no full stops at all is one long run: cut by clause there instead.
+    let one_run = !say.contains(['.', '!', '?', '\n', '。']);
     let mut kept = Vec::new();
     for sentence in sentences.find_iter(say).map(|m| m.as_str()) {
         if !claims.iter().any(|c| sentence.contains(c.as_str())) {
             kept.push(sentence.to_owned());
             continue;
         }
-        // A Thai sentence: keep the clauses (between spaces) that hold no claim.
-        if sentence.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+        // A Thai run: keep the clauses (between spaces) that hold no claim.
+        if one_run && sentence.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
             let clauses = thai_clauses(sentence);
             let rest: Vec<&str> = clauses.iter().copied().filter(|p| !claims.iter().any(|c| p.contains(c.as_str()))).collect();
             if !rest.is_empty() && rest.len() < clauses.len() {
@@ -382,7 +384,7 @@ pub fn cut_claims(say: &str, claims: &[String]) -> String {
             }
         }
     }
-    kept.concat().split_whitespace().collect::<Vec<_>>().join(" ")
+    kept.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A Thai sentence split where the writer left a space, with a number and its
