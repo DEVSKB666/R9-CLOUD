@@ -447,6 +447,17 @@ pub(crate) fn search_results(v: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The words a provider is searched with. A chat provider decides itself
+/// whether to search: asked a bare question it knows something about, it
+/// answers from memory and there is no page to show.
+fn search_words(provider: &str, query: &str) -> String {
+    if CHAT_SEARCH.iter().any(|(_, p)| *p == provider) {
+        format!("Search the web and answer only from the pages you find, citing them: {query}")
+    } else {
+        query.to_owned()
+    }
+}
+
 /// What a search found and who searched.
 pub(crate) struct Found {
     pub by: String,
@@ -465,7 +476,7 @@ pub(crate) async fn search_web(s: &AppState, key: &str, query: &str, fresh: bool
         if started.elapsed() > Duration::from_secs(28) {
             break;
         }
-        let mut body = json!({ "query": query, "max_results": MAX_RESULTS, "provider": provider });
+        let mut body = json!({ "query": search_words(&provider, query), "max_results": MAX_RESULTS, "provider": provider });
         if fresh {
             body["time_range"] = json!("month");
         }
@@ -645,13 +656,28 @@ async fn wikipedia(s: &AppState, query: &str) -> Vec<Value> {
             .await;
         let Ok(reply) = reply else { continue };
         let Ok(bytes) = crate::sampledrive::bounded_body(reply, 512 * 1024).await else { continue };
-        out.extend(wiki_results(lang, &serde_json::from_slice(&bytes).unwrap_or(Value::Null)));
+        out.extend(wiki_results(lang, &serde_json::from_slice(&bytes).unwrap_or(Value::Null)).into_iter().filter(|r| titled_for(query, r["title"].as_str().unwrap_or_default())));
         if out.len() >= 4 {
             break;
         }
     }
     out.truncate(MAX_RESULTS);
     out
+}
+
+/// Whether a title shares a word with what was searched. Wikipedia answers
+/// every search with some page that has the words somewhere: "Dry suit" for
+/// how to get a tight sub bass.
+fn titled_for(query: &str, title: &str) -> bool {
+    let (query, title) = (query.to_lowercase(), title.to_lowercase());
+    let name = title.strip_suffix("(wikipedia)").unwrap_or(&title);
+    name.split(|c: char| c.is_whitespace() || c.is_ascii_punctuation()).filter(|w| w.chars().count() >= 3 && !["the", "and", "for", "how", "what", "who", "why", "with", "from"].contains(w)).any(|w| {
+        let letters: Vec<char> = w.chars().collect();
+        // The start of a word is enough ("compression", "compressor"); Thai is written without spaces, so any piece of it.
+        let piece = letters.len().min(5);
+        let thai = letters.iter().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(c));
+        letters.windows(piece).take(if thai { usize::MAX } else { 1 }).any(|p| query.contains(&p.iter().collect::<String>()))
+    })
 }
 
 fn wiki_results(lang: &str, reply: &Value) -> Vec<Value> {
@@ -1133,6 +1159,18 @@ mod tests {
         assert_eq!(r[1]["snippet"], "from the page");
         let nested = json!({"data": {"results": [{"title": "t", "link": "https://a.example/b", "content": "c"}]}});
         assert_eq!(search_results(&nested)[0]["snippet"], "c");
+    }
+
+    #[test]
+    fn a_model_is_told_to_search_and_stray_pages_are_left_out() {
+        assert_eq!(search_words("tavily", "tight sub bass"), "tight sub bass");
+        assert!(search_words("antigravity", "tight sub bass").starts_with("Search the web") && search_words("gemini", "tight sub bass").ends_with(": tight sub bass"));
+        for (query, title) in [("Blinding Lights The Weeknd key", "Blinding Lights (Wikipedia)"), ("how does a compressor work", "Dynamic range compression"), ("ทำไมท้องฟ้าเป็นสีฟ้า", "ท้องฟ้า"), ("why is the sky blue", "Sky")] {
+            assert!(titled_for(query, title), "{query}: {title}");
+        }
+        for (query, title) in [("how to make tight sub bass", "Dry suit (Wikipedia)"), ("15% of 2490", "Body mass index"), ("ทำซับเบสให้แน่น", "ท้องฟ้า")] {
+            assert!(!titled_for(query, title), "{query}: {title}");
+        }
     }
 
     #[test]

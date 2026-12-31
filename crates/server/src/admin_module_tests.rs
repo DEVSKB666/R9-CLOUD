@@ -487,7 +487,7 @@ async fn mock_ai_router() -> String {
             }
             let asked = body["messages"].to_string();
             let content = if asked.contains("You check answers against evidence") {
-                if asked.contains("Wrong Name") { "{\"ok\": false, \"problem\": \"ชื่อผู้แต่งไม่ตรงกับแหล่ง\"}" } else { "{\"ok\": true}" }
+                if asked.contains("Wrong Name") { "{\"ok\": false, \"problem\": \"ชื่อผู้แต่งไม่ตรงกับแหล่ง\"}" } else { "{\"ok\": true, \"pages\": [\"page:1.1\", \"page:9.9\"]}" }
             } else if asked.contains("You are the assistant in R9 CLOUD") {
                 let told = asked.contains("[CHECK]");
                 if !asked.contains("[SKILL RESULTS") {
