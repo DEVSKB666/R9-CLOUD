@@ -281,17 +281,21 @@ pub async fn music_analyze_file(path: String) -> Response<Value> {
     .await
 }
 
-/// Open a page the assistant cited in the system browser: https only, no
-/// credentials in the address, nothing local.
+/// The address when it is a public web page: https on its own port, a real
+/// domain (no IP address), no credentials, nothing on this computer or network.
+fn public_page(raw: &str) -> Option<url::Url> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    let domain = url.domain()?.trim_end_matches('.');
+    let own_network = !domain.contains('.') || [".local", ".localhost", ".internal", ".lan", ".home.arpa"].iter().any(|end| domain.ends_with(end));
+    let plain = url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none();
+    (plain && !own_network && raw.len() <= 2000).then_some(url)
+}
+
+/// Open a page the assistant cited in the system browser.
 #[tauri::command]
 pub fn music_open_link(url: String) -> Response<()> {
-    let url = url.trim();
-    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default();
-    let local = host.is_empty() || host.contains('@') || host == "localhost" || host.starts_with("127.") || host.starts_with("[::") || host.ends_with(".local");
-    if local || url.len() > 2000 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("Only https web pages open from the assistant".into());
-    }
-    open::that(url).map_err(err)
+    let page = public_page(&url).ok_or("Only https web pages open from the assistant")?;
+    open::that(page.as_str()).map_err(err)
 }
 
 #[cfg(test)]
@@ -300,9 +304,13 @@ mod tests {
 
     #[test]
     fn only_public_https_pages_open() {
-        for bad in ["http://example.com", "file:///etc/passwd", "https://localhost:1420", "https://127.0.0.1/x", "https://user@host/x", "https://", "javascript:alert(1)", "https://a b"] {
-            assert!(music_open_link(bad.into()).is_err(), "{bad}");
+        for bad in [
+            "http://example.com", "file:///etc/passwd", "https://localhost:1420", "https://localhost./", "https://127.0.0.1/x", "https://2130706433/", "https://[::1]/", "https://user@example.com/x",
+            "https://example.com:8443/", "https://nas.local/", "https://router.lan/", "https://", "javascript:alert(1)", "https://a b",
+        ] {
+            assert!(public_page(bad).is_none(), "{bad}");
         }
+        assert_eq!(public_page(" https://songbpm.com/@the-weeknd/blinding-lights?q=1 ").unwrap().as_str(), "https://songbpm.com/@the-weeknd/blinding-lights?q=1");
     }
 
     #[test]

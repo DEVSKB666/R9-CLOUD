@@ -4,7 +4,7 @@
 //! the app is signed in with, or "guest"), readable by this user only. At most
 //! 30 are kept; the oldest go first. Nothing here is sent anywhere, and only
 //! the user deletes them (the assistant has no skill that can).
-use crate::{blocking, err, Response};
+use crate::{assistant_picture::is_picture, blocking, err, Response};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -14,12 +14,12 @@ const KEEP: usize = 30;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 
 /// An account id or conversation id safe to use as a file name.
-fn safe(id: &str) -> Result<&str> {
+pub(crate) fn safe(id: &str) -> Result<&str> {
     ensure!((1..=80).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !id.starts_with('.'), "Unknown conversation");
     Ok(id)
 }
 
-fn folder(app: &tauri::AppHandle, account: &str) -> Result<PathBuf> {
+pub(crate) fn folder(app: &tauri::AppHandle, account: &str) -> Result<PathBuf> {
     let dir = app.path().app_data_dir()?.join("assistant").join(safe(account)?);
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]
@@ -30,7 +30,7 @@ fn folder(app: &tauri::AppHandle, account: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("part");
     {
         use std::io::Write;
@@ -46,6 +46,18 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()?;
     }
     std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+/// Take one conversation away, with the pictures made in it.
+pub(crate) fn remove(dir: &Path, id: &str) -> Result<()> {
+    for entry in std::fs::read_dir(dir)?.filter_map(|e| e.ok()) {
+        let (path, name) = (entry.path(), entry.file_name());
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(id)) else { continue };
+        if rest == ".json" || (rest.starts_with('-') && is_picture(&path)) {
+            std::fs::remove_file(path)?;
+        }
+    }
     Ok(())
 }
 
@@ -91,7 +103,7 @@ pub async fn assistant_history_save(app: tauri::AppHandle, account: String, conv
         write_private(&dir.join(format!("{id}.json")), &bytes)?;
         for old in list_in(&dir)?.iter().skip(KEEP) {
             if let Some(old) = old["id"].as_str().and_then(|o| safe(o).ok()) {
-                let _ = std::fs::remove_file(dir.join(format!("{old}.json")));
+                let _ = remove(&dir, old);
             }
         }
         Ok(())
@@ -102,12 +114,7 @@ pub async fn assistant_history_save(app: tauri::AppHandle, account: String, conv
 #[tauri::command]
 pub async fn assistant_history_delete(app: tauri::AppHandle, account: String, id: String) -> Response<()> {
     let dir = folder(&app, &account).map_err(err)?;
-    let path = dir.join(format!("{}.json", safe(&id).map_err(err)?));
-    blocking(move || match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    })
-    .await
+    blocking(move || remove(&dir, safe(&id)?)).await
 }
 
 /// Delete every conversation of this account.
@@ -116,8 +123,9 @@ pub async fn assistant_history_clear(app: tauri::AppHandle, account: String) -> 
     let dir = folder(&app, &account).map_err(err)?;
     blocking(move || {
         for entry in std::fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
-            if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
-                std::fs::remove_file(entry.path())?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") || is_picture(&path) {
+                std::fs::remove_file(path)?;
             }
         }
         Ok(())
