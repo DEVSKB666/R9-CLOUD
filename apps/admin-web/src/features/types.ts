@@ -133,7 +133,13 @@ export interface SettingsResponse {
     flags: { plugins: boolean; backups: boolean; analytics: boolean; releases: boolean; billing: boolean };
     updates: { defaultChannel: "stable" | "beta"; minimumVersion?: string };
     "packs.featured": { ids: string[] };
-    ai: { model: string; genre: boolean; covers: boolean; sounds: boolean; descriptions: boolean; artists: boolean; search: boolean; chat: boolean; collections: boolean; digest: boolean; dailyLimit: number };
+    ai: {
+      model: string; genre: boolean; covers: boolean; sounds: boolean; descriptions: boolean; artists: boolean; search: boolean; chat: boolean; collections: boolean; digest: boolean; dailyLimit: number;
+      /** The assistant may search the web and read pages, and make pictures. */
+      webSearch: boolean; images: boolean;
+      /** A 9router model or provider per job; empty uses the chat model. */
+      plannerModel: string; verifierModel: string; searchModel: string; fetchModel: string; imageModel: string;
+    };
   };
   server: {
     authentication: { provider: string; adminWebSignIn: boolean; publicSignUp: boolean; accessTokenSeconds: number; adminSessionHours: number };

@@ -64,15 +64,27 @@ function ChatFeedback({ f }: { f: NonNullable<AiStatus["chatFeedback"]> }) {
   );
 }
 
+/** The jobs that can each use their own 9router model. */
+type JobModel = "plannerModel" | "verifierModel" | "searchModel" | "fetchModel" | "imageModel";
+const JOB_MODELS: { key: JobModel; label: string; hint: string; placeholder: string }[] = [
+  { key: "plannerModel", label: "วางแผนว่าจะใช้เครื่องมืออะไร", hint: "โมเดลที่คิดเก่ง เช่น Claude หรือ GPT รุ่นใหญ่", placeholder: "เว้นว่าง = ใช้โมเดลหลัก" },
+  { key: "verifierModel", label: "ตรวจคำตอบซ้ำกับแหล่งข้อมูล", hint: "ใช้คนละตัวกับโมเดลหลักจะจับข้อผิดพลาดได้ดีกว่า เช่น Gemini", placeholder: "เว้นว่าง = ไม่ตรวจซ้ำ" },
+  { key: "searchModel", label: "ค้นเว็บ", hint: "ผู้ให้บริการค้นเว็บใน 9router เช่น tavily, exa, brave-search, perplexity หรือ gemini", placeholder: "เว้นว่าง = ใช้โมเดลหลัก" },
+  { key: "fetchModel", label: "อ่านหน้าเว็บ", hint: "ผู้ให้บริการอ่านหน้าเว็บใน 9router เช่น jina-reader, firecrawl หรือ tavily", placeholder: "เช่น jina-reader" },
+  { key: "imageModel", label: "สร้างรูป", hint: "โมเดลสร้างรูปใน 9router เช่น ของ OpenAI หรือ Gemini ถ้าเว้นว่างปุ่มสร้างรูปจะไม่ขึ้น", placeholder: "เว้นว่าง = ปิดการสร้างรูป" },
+];
+
 /** The jobs the AI does, in the words a team member would use. */
-const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit">; label: string; description: string }[] = [
+const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit" | JobModel>; label: string; description: string }[] = [
   { key: "genre", label: "หาแนวเพลงของแพ็ก", description: "แพ็กที่ชื่อไม่บอกแนว AI ดูชื่อแพ็กและชื่อเสียงแล้วเลือกจากแนวที่มีในระบบ" },
   { key: "covers", label: "เลือกปกแพ็ก", description: "AI เลือกรูปปกจริงจาก Google Drive, ไฟล์ ZIP และผลค้นเว็บ พร้อมคิดคำค้นให้แม่นขึ้น" },
   { key: "sounds", label: "จัดหมวดเสียงที่ยังเป็น Other", description: "เติมเครื่องดนตรี ชนิดเสียง และแนว ให้เสียงที่ระบบแยกเองไม่ได้" },
   { key: "descriptions", label: "เขียนคำอธิบายและแท็กของแพ็ก", description: "ร่างคำอธิบายสั้นและแท็กให้แพ็กที่ยังว่าง ผู้ใช้เห็นในแอป แก้ทับได้เสมอ" },
   { key: "artists", label: "หาศิลปินของแพ็ก", description: "อ่านชื่อศิลปินจากชื่อแพ็ก ผูกกับหน้าศิลปิน หรือสร้างหน้าร่างให้ตรวจก่อนเผยแพร่" },
   { key: "search", label: "ค้นหาด้วยภาษาธรรมดาในแอป", description: "ผู้ใช้พิมพ์ประโยคธรรมดา AI แปลงเป็นตัวกรองแนว ชนิด BPM และคีย์" },
-  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามได้ทุกเรื่องเกี่ยวกับเพลง ตัวเลขทุกตัวต้องมาจากคลังเสียง Deezer การวัดเสียงในเครื่อง หรือการคำนวณ ข้อมูลที่ไม่มีหลักฐานถูกตัดออก สิ่งที่เปลี่ยนข้อมูลผู้ใช้ต้องกดยืนยัน ลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน คำถามหนึ่งใช้การเรียก AI 2-4 ครั้ง" },
+  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามได้ทุกเรื่อง ผู้ช่วยตอบภาษาไทยเสมอ ตัวเลขทุกตัวต้องมาจากคลังเสียง Deezer เว็บ การวัดเสียงในเครื่อง หรือการคำนวณ ข้อมูลที่ไม่มีหลักฐานถูกตัดออก สิ่งที่เปลี่ยนข้อมูลผู้ใช้ต้องกดยืนยัน ลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน คำถามหนึ่งใช้การเรียก AI 2-6 ครั้ง" },
+  { key: "webSearch", label: "ผู้ช่วยค้นเว็บและอ่านหน้าเว็บ", description: "ให้ผู้ช่วยค้นข้อมูลทั่วโลกผ่าน 9router แล้วอ่านหน้าเว็บจริงเพื่อยืนยัน ทุกคำตอบแสดงแหล่งที่มา คนละไม่เกิน 20 ครั้งต่อนาที" },
+  { key: "images", label: "ผู้ช่วยสร้างรูป", description: "ผู้ใช้กดยืนยันก่อนทุกครั้ง ต้องเลือกโมเดลสร้างรูปด้านล่าง คนละไม่เกิน 3 รูปต่อนาที" },
   { key: "collections", label: "ร่างคอลเลกชันประจำสัปดาห์", description: "ทุกวันจันทร์ AI จัดชุดเสียงตามธีมให้ทีมตรวจ เผยแพร่เมื่อทีมกดเท่านั้น" },
   { key: "digest", label: "สรุปประจำวันทาง Discord", description: "ทุกเช้า 8 โมง ส่งสรุปผู้ใช้ใหม่ การฟัง งานของ AI และสิ่งที่ต้องจัดการ" },
 ];
@@ -289,6 +301,18 @@ export function AiSection({ value, editable, canEditCatalog }: { value: Groups["
             <Field label="เรียก AI ได้สูงสุดต่อวัน" htmlFor="ai-limit" hint="นับทุกงานรวมกัน 0 = หยุด AI ทั้งหมดชั่วคราว">
               <Input id="ai-limit" type="number" min={0} max={20000} value={d.dailyLimit} onChange={(e) => set({ dailyLimit: Math.max(0, Math.round(Number(e.target.value))) })} className="w-32" />
             </Field>
+            <div className="grid gap-3 rounded-[10px] border border-border p-3">
+              <div>
+                <h4 className="text-[13px] font-semibold">โมเดลของผู้ช่วยแยกตามงาน</h4>
+                <p className="mt-0.5 text-[12px] text-muted">ใส่ชื่อโมเดลหรือผู้ให้บริการตามที่ 9router ใช้ งานที่เว้นว่างใช้โมเดลหลักด้านบน</p>
+              </div>
+              {JOB_MODELS.map((m) => (
+                <Field key={m.key} label={m.label} htmlFor={`ai-${m.key}`} hint={m.hint}>
+                  <Input id={`ai-${m.key}`} value={d[m.key] ?? ""} placeholder={m.placeholder} autoComplete="off" spellCheck={false}
+                    onChange={(e) => set({ [m.key]: e.target.value.replace(/[^A-Za-z0-9\-_./:@]/g, "").slice(0, 200) } as Partial<Groups["ai"]>)} />
+                </Field>
+              ))}
+            </div>
           </>
         )}
       </Group>

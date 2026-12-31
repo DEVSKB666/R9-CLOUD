@@ -170,7 +170,7 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
     if (busy || !question.trim() || !requireAccount(() => void send(question))) return;
     setText("");
     setShowHistory(false);
-    const play = await ask(question, context, { hideDemo: w.preferences?.showDemoSounds === false, project: project ?? null });
+    const play = await ask(question, context, { hideDemo: w.preferences?.showDemoSounds === false, project: project ?? null, web: w.aiWeb === true, images: w.aiImages === true });
     if (play) void w.play(play);
   };
   // A question asked from a sound's menu, waiting for the panel.
@@ -248,7 +248,7 @@ function Conversation({ w, delivery, onDetails, onClose }: Props & { onClose: ()
             </div>
           )}
           {turns.map((turn) => (
-            <Exchange key={turn.id} turn={turn} w={w} delivery={delivery} onDetails={onDetails} ctx={ctx} onAsk={(q) => void send(q)}
+            <Exchange key={turn.id} turn={turn} w={w} delivery={delivery} onDetails={onDetails} ctx={ctx} onAsk={(q) => void send(q)} latestId={turns.at(-1)?.id}
               onRetry={() => { const again = takeFailed(turn.id); if (again) void send(again); }} />
           ))}
           {dropping && <div className="assistant-drop" aria-hidden="true"><FileAudio size={28} /><span>{t("Drop to measure BPM, key and loudness")}</span></div>}
@@ -314,9 +314,51 @@ const STEP_NAMES: Record<string, string> = {
   find_song: "Searched Deezer", song_details: "Read the song on Deezer", analyze_song: "Measured the preview", artist_info: "Read the artist on Deezer",
   similar_artists: "Found related artists", charts: "Read Deezer's chart", analyze_file: "Measured your file", key_info: "Worked out the key",
   chord_info: "Worked out the chord", tempo_math: "Worked out the tempo", transpose: "Transposed the chords", make_chords: "Made the chords", app_help: "Read the app guide",
+  web_search: "Searched the web", read_page: "Read a page in full",
 };
 
-function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: Props & { turn: Turn; onRetry: () => void; ctx: Parameters<typeof BlockCard>[0]["ctx"]; onAsk: (q: string) => void }) {
+/** While it works: an orb that breathes and the stage it is at, then the next one. */
+function Thinking({ steps }: { steps: number }) {
+  const { level } = useEffects();
+  const still = level === "off";
+  const stage = steps === 0 ? "Planning what to look up" : steps < 3 ? "Gathering the facts" : "Checking the facts before answering";
+  return (
+    <div className="assistant-thinking" role="status" aria-live="polite">
+      <span className="assistant-orb" aria-hidden="true">
+        {[0, 1, 2].map((n) => (
+          <motion.i key={n} animate={still ? undefined : { scale: [1, 1.6, 1], opacity: [0.7, 0, 0.7] }} transition={still ? undefined : { duration: 1.8, delay: n * 0.6, repeat: Infinity, ease: "easeOut" }} />
+        ))}
+        <Sparkles size={14} />
+      </span>
+      <AnimatePresence mode="wait">
+        <motion.span key={stage} className="assistant-stage" initial={still ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={still ? undefined : { opacity: 0, y: -6 }} transition={{ duration: 0.22 }}>
+          {t(stage)}
+          {!still && <span className="assistant-dots" aria-hidden="true"><i /><i /><i /></span>}
+        </motion.span>
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** The answer appears word by word once, then stays. Screen readers get it whole at once. */
+function TypedAnswer({ text, fresh }: { text: string; fresh: boolean }) {
+  const { level } = useEffects();
+  const words = useMemo(() => text.split(/(\s+)/), [text]);
+  const [shown, setShown] = useState(fresh && level !== "off" ? 0 : words.length);
+  useEffect(() => {
+    if (shown >= words.length) return;
+    const id = window.setTimeout(() => setShown((n) => Math.min(words.length, n + 2)), 24);
+    return () => window.clearTimeout(id);
+  }, [shown, words.length]);
+  return (
+    <p className="assistant-answer">
+      <span aria-hidden={shown < words.length}>{words.slice(0, shown).join("")}{shown < words.length && <span className="assistant-caret" />}</span>
+      {shown < words.length && <span className="sr-only">{text}</span>}
+    </p>
+  );
+}
+
+function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk, latestId }: Props & { turn: Turn; onRetry: () => void; ctx: Parameters<typeof BlockCard>[0]["ctx"]; onAsk: (q: string) => void; latestId?: number }) {
   const store = chatStore();
   const steps = turn.steps.filter((s) => STEP_NAMES[s.name]);
   return (
@@ -332,6 +374,7 @@ function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: Props &
           {!turn.answer && !turn.error && <li className="is-running"><LoaderCircle size={12} className="spin" />{t("Working…")}</li>}
         </ol>
       )}
+      {!turn.answer && !turn.error && <Thinking steps={steps.length} />}
       {turn.error ? (
         <div className="assistant-error" role="alert">
           <span>{t(turn.error)}</span>
@@ -339,8 +382,10 @@ function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: Props &
         </div>
       ) : turn.answer ? (
         <>
-          {turn.answer.text && <p className="assistant-answer">{turn.answer.text}</p>}
+          {turn.answer.text && <TypedAnswer text={turn.answer.text} fresh={turn.id === latestId} />}
           {turn.answer.checked === "cut" && <p className="assistant-checked"><ShieldCheck size={13} aria-hidden="true" />{t("A claim the results did not show was taken out.")}</p>}
+          {turn.answer.verified?.ok === true && <p className="assistant-checked is-ok"><ShieldCheck size={13} aria-hidden="true" />{t("A second AI checked this answer against the sources.")}</p>}
+          {turn.answer.verified?.ok === false && <p className="assistant-checked is-warn" role="note"><ShieldCheck size={13} aria-hidden="true" />{t("A second AI found a problem")}: {turn.answer.verified.problem ?? ""}</p>}
           {turn.answer.blocks.map((block, i) => (
             <BlockCard key={i} block={block} store={store} w={w} ctx={ctx} i={i}
               renderSounds={(found) => <Results found={found} w={w} delivery={delivery} onDetails={onDetails} />} />
@@ -354,9 +399,7 @@ function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: Props &
             </span>
           </div>
         </>
-      ) : (
-        !steps.length && <p className="assistant-waiting"><LoaderCircle size={15} className="spin" />{t("Thinking")}</p>
-      )}
+      ) : null}
     </article>
   );
 }
