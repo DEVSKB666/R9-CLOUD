@@ -64,7 +64,7 @@ export function JobModels({ value, onChange, editable }: { value: Groups["ai"]; 
               {jobs.data ? <p className="text-[12px]">ใช้อยู่ตอนนี้: {now ? (OWN[now] ?? now) : "ไม่ได้ใช้"}</p> : null}
             </Field>
             {job.test ? (
-              <Button variant="ghost" className="mt-6" loading={test.isPending && test.variables === job.test} onClick={() => test.mutate(job.test!)}>
+              <Button className="sm:mt-6" loading={test.isPending && test.variables === job.test} onClick={() => test.mutate(job.test!)}>
                 ทดสอบ
               </Button>
             ) : null}
