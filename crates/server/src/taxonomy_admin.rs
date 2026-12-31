@@ -37,6 +37,11 @@ pub async fn work(s:&AppState)->anyhow::Result<usize>{
  let rows=sqlx::query("SELECT b.asset_id,b.payload FROM asset_metadata_base b JOIN asset_registry a ON a.id=b.asset_id JOIN packs p ON p.id=a.pack_id WHERE p.status='published' AND b.payload NOT LIKE '%\"taxonomyVersion\":1%' LIMIT 40").fetch_all(&s.db).await?;
  for row in &rows{enrich(s,&row.get::<String,_>("asset_id"),serde_json::from_str(&row.get::<String,_>("payload"))?).await?;}Ok(rows.len())
 }
+/// Sort what is new. Most of the time nothing is, and finding that out reads every sound.
+pub(crate) async fn work_when_changed(s:&AppState,watch:&mut crate::sources::CatalogWatch)->anyhow::Result<()>{
+ if let Some(clock)=watch.changed(s).await?{if work(s).await?==0{watch.done(clock);}}
+ Ok(())
+}
 pub async fn cleanup(s:&AppState)->anyhow::Result<usize>{
  let rows=sqlx::query("SELECT id,parent_id,name FROM categories ORDER BY created_at,id").fetch_all(&s.db).await?;
  let mut names:std::collections::HashMap<(Option<String>,String),String>=std::collections::HashMap::new();let mut aliases=std::collections::HashMap::new();
@@ -57,7 +62,8 @@ pub fn start(s:AppState){tokio::spawn(async move{
   let claim=sqlx::query("INSERT INTO source_job_leases(job_id,owner,expires_at) VALUES('taxonomy-cleanup',$1,$2) ON CONFLICT(job_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at WHERE source_job_leases.expires_at<$3").bind(&owner).bind(now+3600000).bind(now).execute(&s.db).await;
   if claim.is_ok_and(|c|c.rows_affected()>0) {match cleanup(&s).await{Ok(_)=>{let _=s.sources.catalog.library.set_value("taxonomy_cleanup_v1","1");},Err(e)=>tracing::warn!(error=%e,"Taxonomy cleanup deferred")};let _=sqlx::query("DELETE FROM source_job_leases WHERE job_id='taxonomy-cleanup' AND owner=$1").bind(owner).execute(&s.db).await;}
  }
- loop{if let Err(e)=work(&s).await{tracing::warn!(error=%e,"Taxonomy deferred");}tokio::time::sleep(std::time::Duration::from_secs(5)).await;}});}
+ let mut watch=crate::sources::CatalogWatch::default();
+ loop{if let Err(e)=work_when_changed(&s,&mut watch).await{tracing::warn!(error=%e,"Taxonomy deferred");}tokio::time::sleep(std::time::Duration::from_secs(5)).await;}});}
 pub async fn categories(s:&AppState,only_used:bool)->anyhow::Result<Value>{
  let rows=sqlx::query("SELECT id,parent_id,name FROM categories ORDER BY name,id").fetch_all(&s.db).await?;
  let mut counts=std::collections::HashMap::<String,u64>::new();let parents=rows.iter().map(|r|(r.get::<String,_>("id"),r.get::<Option<String>,_>("parent_id"))).collect::<std::collections::HashMap<_,_>>();

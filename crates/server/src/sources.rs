@@ -848,6 +848,38 @@ pub(crate) async fn event_tx(
         .await?;
     Ok(())
 }
+/// For background work that goes through the whole catalog: whether there can be
+/// anything new in it since the last time nothing was left to do. Adding, moving
+/// and publishing sounds all move the catalog's clock; what does not (a renamed
+/// Drive folder, say) is found by looking again now and then.
+#[derive(Default)]
+pub(crate) struct CatalogWatch(Option<(i64, Instant)>);
+impl CatalogWatch {
+    const LOOK_AGAIN: Duration = Duration::from_secs(600);
+
+    fn due(&self, clock: i64, now: Instant) -> bool {
+        self.0.is_none_or(|(done, at)| done != clock || now.duration_since(at) >= Self::LOOK_AGAIN)
+    }
+    /// The catalog's clock when there is a reason to look; give it to `done`
+    /// after a look that left nothing to do.
+    pub async fn changed(&self, s: &AppState) -> Result<Option<i64>> {
+        let clock: i64 = sqlx::query_scalar("SELECT value FROM catalog_clock WHERE id=1").fetch_one(&s.db).await?;
+        Ok(self.due(clock, Instant::now()).then_some(clock))
+    }
+    pub fn done(&mut self, clock: i64) {
+        self.0 = Some((clock, Instant::now()));
+    }
+}
+#[cfg(test)]
+#[test]
+fn a_catalog_is_looked_at_when_it_changed_and_now_and_then() {
+    let mut watch = CatalogWatch::default();
+    assert!(watch.due(5, Instant::now()), "never looked at");
+    watch.done(5);
+    assert!(!watch.due(5, Instant::now()), "nothing moved");
+    assert!(watch.due(6, Instant::now()), "something was added");
+    assert!(watch.due(5, Instant::now() + CatalogWatch::LOOK_AGAIN), "a while ago");
+}
 pub fn start(s: AppState) {
     crate::drive_scan::start(s.clone());
     crate::dedupe::start(s.clone());

@@ -1,5 +1,5 @@
 //! Shared identities and resumable relocation of application-owned outputs only.
-use crate::AppState;
+use crate::{sources::CatalogWatch, AppState};
 use anyhow::{ensure, Context, Result};
 use r9_cloud_library::pack_layout::Layout;
 use serde_json::{json, Value};
@@ -336,11 +336,17 @@ async fn relocate(s: &AppState, file: &str, title: &str, path: &str) -> Result<(
     Ok(())
 }
 pub async fn reconcile(s: &AppState) -> Result<()> {
+    organize(s, &mut CatalogWatch::default()).await
+}
+async fn organize(s: &AppState, watch: &mut CatalogWatch) -> Result<()> {
     if !crate::sources::Sources::configured(s) {
         return Ok(());
     }
     let rows=sqlx::query("SELECT e.drive_file_id AS file_id,j.name AS title,e.path FROM drive_archive_entries e JOIN drive_archive_jobs j ON j.id=e.job_id WHERE j.state='complete' AND e.state='verified' UNION ALL SELECT o.drive_id AS file_id,p.title,o.path FROM sampledrive_outputs o JOIN sampledrive_jobs j ON j.id=o.job_id JOIN sampledrive_packs p ON p.id=j.post_id WHERE j.state='complete' AND o.sha256!=''").fetch_all(&s.db).await?;
-    reconcile_catalog(s).await?;
+    if let Some(clock) = watch.changed(s).await? {
+        reconcile_catalog(s).await?;
+        watch.done(clock);
+    }
     join_stray_packs(s).await?;
     let mut changed = false;
     for row in rows {
@@ -439,6 +445,7 @@ async fn cleanup_empty(s: &AppState) -> Result<()> {
 }
 pub fn start(s: AppState) {
     tokio::spawn(async move {
+        let mut watch = CatalogWatch::default();
         loop {
             // Metadata import takes priority over a full catalog organization pass.
             // This reads the durable local queue and does not consume a DB slot.
@@ -446,7 +453,7 @@ pub fn start(s: AppState) {
                 Ok(s.sources.catalog.library.connect()?.query_row("SELECT EXISTS(SELECT 1 FROM drive_publications p JOIN drive_watches w ON w.id=p.root_id WHERE w.enabled=1 AND w.removed=0)",[],|r|r.get(0))?)
             })().unwrap_or(true);
             if importing {tokio::time::sleep(std::time::Duration::from_secs(2)).await;continue;}
-            if let Err(e) = reconcile(&s).await {
+            if let Err(e) = organize(&s, &mut watch).await {
                 let _ = s
                     .sources
                     .catalog
@@ -747,13 +754,15 @@ pub async fn join_stray_packs(s: &AppState) -> Result<usize> {
 /// Repair legacy catalog projections in bounded transactions; no media or IDs change.
 pub async fn reconcile_catalog(s: &AppState) -> Result<usize> {
     // Reconciliation needs only paths and pack identities. Never transfer every
-    // waveform/analysis payload merely to decide whether a pack needs repair.
-    let (base,source)=if s.config.database_url.starts_with("sqlite:") {
-        ("json_object('folderPath',json_extract(b.payload,'$.folderPath'))", "json_object('archive',json_extract(a.payload,'$.archive'),'entry',json_extract(a.payload,'$.entry'))")
+    // waveform/analysis payload merely to decide whether a pack needs repair, and
+    // never parse them all: that alone outlasts what one statement may take. The
+    // folder is read below, for the sounds it matters to.
+    let (folder_path,source)=if s.config.database_url.starts_with("sqlite:") {
+        ("CAST(json_extract(payload,'$.folderPath') AS TEXT)", "json_object('archive',json_extract(a.payload,'$.archive'),'entry',json_extract(a.payload,'$.entry'))")
     } else {
-        ("CAST(json_build_object('folderPath',b.payload::jsonb->'folderPath') AS TEXT)","CAST(json_build_object('archive',a.payload::jsonb->'archive','entry',a.payload::jsonb->'entry') AS TEXT)")
+        ("payload::json->>'folderPath'","CAST(json_build_object('archive',a.payload::json->'archive','entry',a.payload::json->'entry') AS TEXT)")
     };
-    let rows=sqlx::query(&format!("SELECT s.id,s.pack_id,p.title,{base} AS payload,{source} AS source FROM samples s JOIN packs p ON p.id=s.pack_id JOIN source_assets a ON a.sample_id=s.id JOIN asset_metadata_base b ON b.asset_id=s.id WHERE s.status='published'")).fetch_all(&s.db).await?;
+    let rows=sqlx::query(&format!("SELECT s.id,s.pack_id,p.title,{source} AS source FROM samples s JOIN packs p ON p.id=s.pack_id JOIN source_assets a ON a.sample_id=s.id JOIN asset_metadata_base b ON b.asset_id=s.id WHERE s.status='published'")).fetch_all(&s.db).await?;
     let registered = sqlx::query("SELECT id FROM canonical_packs")
         .fetch_all(&s.db)
         .await?
@@ -796,65 +805,81 @@ pub async fn reconcile_catalog(s: &AppState) -> Result<usize> {
         }
     }
     let mut identities=std::collections::HashMap::new();
-    let mut updates = Vec::new();
-    let mut packs = std::collections::BTreeMap::new();
+    // Sounds that may have to move, with the folder their archive gives them.
+    let mut unsettled = Vec::new();
     for r in &rows {
-        let id: String = r.get("id");
-        let mut base: Value = serde_json::from_str(&r.get::<String, _>("payload"))?;
         let source: Value = serde_json::from_str(&r.get::<String, _>("source"))?;
         let old_pack: String = r.get("pack_id");
         let mut title = r.get::<String, _>("title");
-        let mut folder = base["folderPath"].as_str().unwrap_or("").to_owned();
+        let mut folder = None;
         let mut nested = None;
         if let (Some(archive), Some(entry)) = (source["archive"].as_str(), source["entry"].as_str())
         {
             if let Some((filename,layout)) = layouts.get(archive) {
                 let normalized = layout.normalized_path(entry);
                 if let Some((parent, pack, name)) = parents.get(archive) {
-                    folder = parent.member_folder(normalized);
+                    folder = Some(parent.member_folder(normalized));
                     nested = Some((pack.clone(), name.clone(), String::new()));
                 } else {
                     if !manual_names.contains(&old_pack) {
                         title = layout.pack_title(filename, entry);
                     }
-                    folder = normalized.rsplit_once('/').map(|(p, _)| p).unwrap_or("").into();
+                    folder = Some(normalized.rsplit_once('/').map(|(p, _)| p).unwrap_or("").to_owned());
                 }
             }
         }
         let is_nested = nested.is_some();
         let (pack, name, product) = nested.unwrap_or_else(|| identities.entry(title.clone()).or_insert_with(||identity(&title)).clone());
-        let unchanged_folder = base["folderPath"].as_str().unwrap_or("") == folder;
         if manual_names.contains(&old_pack) && old_pack != pack
-            || is_nested && old_pack == pack && unchanged_folder
             || !is_nested && registered.contains(&old_pack) && (old_pack == pack || manual_names.contains(&old_pack)) {
             continue;
         }
-        if !product.is_empty() && folder.split('/').next() != Some(product.as_str()) {
-            folder = if folder.is_empty() {
-                product.clone()
-            } else {
-                format!("{product}/{folder}")
-            };
-        }
-        // Store a patch; merge it into both complete payloads atomically below.
-        let mut effective = base.clone();
-        for v in [&mut base, &mut effective] {
-            v["packId"] = json!(pack);
-            v["pack"] = json!(name);
-            v["packSeriesId"] = json!(pack);
-            v["packSeriesName"] = json!(name);
-            v["packProduct"] = json!(product);
-            v["folderPath"] = json!(folder);
-        }
-        packs.insert(pack.clone(), name);
-        updates.push((
-            id,
-            pack,
-            base.to_string(),
-            effective.to_string(),
-            old_pack,
-            is_nested,
+        unsettled.push((r.get::<String, _>("id"), pack, name, product, folder, old_pack, is_nested));
+    }
+    let mut updates = Vec::new();
+    let mut packs = std::collections::BTreeMap::new();
+    for batch in unsettled.chunks(500) {
+        let mut q = sqlx::QueryBuilder::<sqlx::Any>::new(format!(
+            "SELECT asset_id,{folder_path} AS folder FROM asset_metadata_base WHERE asset_id IN ("
         ));
+        {
+            let mut sep = q.separated(",");
+            for sound in batch {
+                sep.push_bind(sound.0.clone());
+            }
+        }
+        q.push(")");
+        let mut folders = std::collections::HashMap::new();
+        for r in crate::catalog_ingest::fetch_batch(&mut q, &s.db).await? {
+            folders.insert(r.get::<String, _>("asset_id"), r.get::<Option<String>, _>("folder").unwrap_or_default());
+        }
+        for (id, pack, name, product, folder, old_pack, is_nested) in batch {
+            // Gone since the list was read.
+            let Some(current) = folders.get(id) else { continue };
+            let mut folder = folder.as_ref().unwrap_or(current).clone();
+            if *is_nested && old_pack == pack && folder == *current {
+                continue;
+            }
+            if !product.is_empty() && folder.split('/').next() != Some(product.as_str()) {
+                folder = if folder.is_empty() {
+                    product.clone()
+                } else {
+                    format!("{product}/{folder}")
+                };
+            }
+            // Store a patch; merge it into both complete payloads atomically below.
+            let patch = json!({
+                "packId": pack,
+                "pack": name,
+                "packSeriesId": pack,
+                "packSeriesName": name,
+                "packProduct": product,
+                "folderPath": folder,
+            })
+            .to_string();
+            packs.insert(pack.clone(), name.clone());
+            updates.push((id.clone(), pack.clone(), patch.clone(), patch, old_pack.clone(), *is_nested));
+        }
     }
     for batch in updates.chunks(100) {
         let mut tx = if s.config.database_url.starts_with("sqlite:") {
