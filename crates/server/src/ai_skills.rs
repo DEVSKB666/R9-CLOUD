@@ -422,6 +422,12 @@ pub fn not_found(say: &str) -> bool {
     R.get_or_init(|| Regex::new(r"(?i)ไม่พบ|ไม่เจอ|ไม่มีข้อมูล|ไม่ปรากฏ|ไม่มีหลักฐาน|ไม่แน่ชัด|ไม่ได้ระบุ|not found|no information").unwrap()).is_match(say)
 }
 
+/// Whether an answer opens by saying so: the pages looked through on the way
+/// are then not what it rests on.
+pub fn found_nothing(say: &str) -> bool {
+    not_found(&say.trim_start().chars().take(40).collect::<String>())
+}
+
 /// The pages a result holds, and whether each was read in full.
 fn pages_of(result: &Value) -> Vec<(&str, bool)> {
     let data = &result["data"];
@@ -437,9 +443,9 @@ fn pages_of(result: &Value) -> Vec<(&str, bool)> {
         .collect()
 }
 
-/// The pages an answer rests on: the ones it names, else the ones read in
-/// full, else the first of each search. An answer from the web always shows them.
-pub fn sources(named: &[String], rounds: &[ToolRound]) -> Vec<String> {
+/// The pages an answer rests on: the ones named. When nobody could say which
+/// (`or_read`), the ones read in full, else the first of each search.
+pub fn sources(named: &[String], rounds: &[ToolRound], or_read: bool) -> Vec<String> {
     let (mut all, mut read, mut first): (Vec<&str>, Vec<&str>, Vec<&str>) = Default::default();
     for result in rounds.iter().flat_map(|r| &r.results) {
         for (n, (page, in_full)) in pages_of(result).into_iter().enumerate() {
@@ -460,7 +466,7 @@ pub fn sources(named: &[String], rounds: &[ToolRound]) -> Vec<String> {
             None => picked.extend(all.iter().find(|p| *p == name)),
         }
     }
-    if picked.is_empty() {
+    if picked.is_empty() && or_read {
         picked = if read.is_empty() { first } else { read };
     }
     let mut out: Vec<String> = Vec::new();
@@ -1083,11 +1089,12 @@ mod tests {
     fn an_answer_from_the_web_always_has_its_pages() {
         let page = |n: u8, text: &str| json!({"ref": format!("page:1.{n}"), "title": "t", "text": text});
         let search = |read: &str| [round(vec![json!({"ok": true, "data": {"ref": "web:1", "pages": [page(1, ""), page(2, read), page(3, ""), page(4, "")]}})])];
-        assert_eq!(sources(&[], &search("its words")), ["page:1.2"], "what was read in full");
-        assert_eq!(sources(&[], &search("")), ["page:1.1", "page:1.2", "page:1.3"], "else the first ones");
-        assert_eq!(sources(&["page:1.4".into()], &search("its words")), ["page:1.4"], "else the ones it names");
-        assert_eq!(sources(&["web:1".into()], &search("its words")), ["page:1.1", "page:1.2", "page:1.3"]);
-        assert!(sources(&["page:1.1".into()], &[]).is_empty());
+        assert_eq!(sources(&[], &search("its words"), true), ["page:1.2"], "what was read in full");
+        assert_eq!(sources(&[], &search(""), true), ["page:1.1", "page:1.2", "page:1.3"], "else the first ones");
+        assert!(sources(&[], &search("its words"), false).is_empty(), "nobody found it in a page");
+        assert_eq!(sources(&["page:1.4".into()], &search("its words"), true), ["page:1.4"], "else the ones it names");
+        assert_eq!(sources(&["web:1".into()], &search("its words"), true), ["page:1.1", "page:1.2", "page:1.3"]);
+        assert!(sources(&["page:1.1".into()], &[], true).is_empty());
     }
 
     #[test]
@@ -1115,6 +1122,7 @@ mod tests {
         assert!(!asks_for_facts("หา kick แน่นๆ") && !asks_for_facts("show me drums"), "\"show\" is not \"how\"");
         assert!(asks_for_now("ราคา FL Studio") && !asks_for_now("ใครแต่งเพลงนี้"));
         assert!(not_found("ค้นแล้วไม่พบข้อมูลเพลงนี้") && !not_found("เจอแล้ว"));
+        assert!(found_nothing("ไม่เจอข้อมูลของเพลงนี้เลย จึงบอกปีไม่ได้") && !found_nothing("FL Studio 2026 ออกเมื่อเดือนธันวาคม 2026 ตามหน้าเว็บของผู้ผลิต แต่ไม่พบราคาไทย"));
     }
 
     #[test]

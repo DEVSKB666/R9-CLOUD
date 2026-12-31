@@ -21,7 +21,7 @@ const QUESTIONS: &[&str] = &[
 ];
 
 pub async fn run(s: &AppState, only: Option<String>) -> anyhow::Result<()> {
-    let Some((key, mut model)) = ai_router::task_ready(s, "chat").await? else {
+    let Some((key, model)) = ai_router::task_ready(s, "chat").await? else {
         println!("The assistant is off: no key, no model, or today's limit is used up.");
         return Ok(());
     };
@@ -30,7 +30,7 @@ pub async fn run(s: &AppState, only: Option<String>) -> anyhow::Result<()> {
     let mut words: Vec<&str> = Vec::new();
     for word in asked.split_whitespace() {
         match word.split_once('=') {
-            Some(("writer", m)) => model = m.to_owned(),
+            Some(("writer", m)) => settings["answerModel"] = json!(m),
             Some(("planner", m)) => settings["plannerModel"] = json!(m),
             Some(("checker", m)) => settings["verifierModel"] = json!(m),
             _ => words.push(word),

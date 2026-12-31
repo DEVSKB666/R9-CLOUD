@@ -487,7 +487,7 @@ async fn mock_ai_router() -> String {
             }
             let asked = body["messages"].to_string();
             let content = if asked.contains("You check answers against evidence") {
-                if asked.contains("Wrong Name") { "{\"ok\": false, \"problem\": \"ชื่อผู้แต่งไม่ตรงกับแหล่ง\"}" } else { "{\"ok\": true}" }
+                if asked.contains("Wrong Name") { "{\"ok\": false, \"problem\": \"ชื่อผู้แต่งไม่ตรงกับแหล่ง\"}" } else { "{\"ok\": true, \"pages\": [\"page:1.1\", \"page:9.9\"]}" }
             } else if asked.contains("You are the assistant in R9 CLOUD") {
                 let told = asked.contains("[CHECK]");
                 if !asked.contains("[SKILL RESULTS") {
@@ -726,7 +726,7 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
     let (status, jobs) = call(&s, "GET", "/v1/admin/ai/jobs", OWNER, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{jobs}");
     assert_eq!(jobs["offers"], json!({"search": ["tavily", "exa"], "fetch": ["jina-reader"], "image": ["cx/gpt-image-2"]}));
-    assert_eq!(jobs["using"], json!({"plannerModel": "cc/claude-sonnet", "verifierModel": "gpt-small", "searchModel": "exa", "fetchModel": "jina-reader", "imageModel": "cx/gpt-image-2"}));
+    assert_eq!(jobs["using"], json!({"answerModel": "cc/claude-sonnet", "plannerModel": "cc/claude-sonnet", "verifierModel": "gpt-small", "searchModel": "exa", "fetchModel": "jina-reader", "imageModel": "cx/gpt-image-2"}));
     let (_, tested) = call(&s, "POST", "/v1/admin/ai/jobs/test", OWNER, json!({"job": "search"})).await;
     assert_eq!((&tested["by"], &tested["found"]), (&json!("exa"), &json!(1)), "{tested}");
     assert_eq!(call(&s, "POST", "/v1/admin/ai/jobs/test", OWNER, json!({"job": "delete"})).await.0, StatusCode::BAD_REQUEST);

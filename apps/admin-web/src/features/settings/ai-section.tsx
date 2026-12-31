@@ -159,6 +159,7 @@ function Connection({ editable }: { editable: boolean }) {
               </Button>
             </div>
           ) : null}
+          {configured ? <p className="text-[12px] text-muted">โมเดลหลักใช้จัดข้อมูลแพ็ก ศิลปิน และคอลเลกชัน และเป็นตัวสำรองของผู้ช่วยในแอป</p> : null}
           {models.error ? <p className="text-[12px] text-destructive">{models.error.message}</p> : null}
         </div>
       ) : null}
