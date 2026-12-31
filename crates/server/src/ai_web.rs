@@ -666,6 +666,8 @@ pub(crate) struct Page {
 /// One page as text: Admin's reader when one is chosen, else the page itself,
 /// else (a page that shows nothing to a plain reader) a reading service.
 pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page> {
+    // "403" may be what the page answered, not the reader: a short rest is enough.
+    let this_page = || anyhow::anyhow!("could not read this page");
     let settings = crate::admin_modules::setting(s, "ai").await;
     let chosen = chosen(&settings, "fetchModel");
     if !chosen.is_empty() && !rests("fetch", &chosen) {
@@ -674,7 +676,7 @@ pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(provider = %chosen, %error, "page reader failed; reading the page directly");
-                rest("fetch", &chosen);
+                rest("fetch", &chosen, &this_page());
             }
         }
     }
@@ -691,7 +693,7 @@ pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%provider, %error, "page reader failed; trying the next one");
-                rest("fetch", &provider);
+                rest("fetch", &provider, &this_page());
             }
         }
     }
