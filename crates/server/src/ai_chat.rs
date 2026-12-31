@@ -13,13 +13,14 @@ use crate::{
     AppState,
 };
 use axum::{extract::State, http::StatusCode, Json};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use r9_cloud_library::sound_types;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAX_MESSAGES: usize = 12;
@@ -339,6 +340,17 @@ fn parse_opinion(reply: &str) -> Option<Opinion> {
     (ok || !problem.is_empty()).then_some(Opinion { ok, problem, pages })
 }
 
+/// How something is asked of one model after another.
+struct Asking {
+    /// The job, for who is left alone after failing at it ("answer" or "check").
+    job: &'static str,
+    tokens: u32,
+    /// The longest one model may take.
+    seconds: u64,
+    /// After how many seconds without a reply the next model is asked as well.
+    patience: u64,
+}
+
 /// Everything one step of a question works with.
 struct Step<'a> {
     s: &'a AppState,
@@ -352,44 +364,70 @@ struct Step<'a> {
 }
 
 impl Step<'_> {
-    /// The first of these models that answers, and what it said. One that does
-    /// not is left alone for a while, so the next question does not wait for it.
-    async fn first_to_answer(&self, models: &[String], system: &str, messages: &[Value]) -> anyhow::Result<(String, String)> {
+    /// The first reply that `read` can use, and who gave it. The next model is
+    /// asked when one fails, and also when one is slow: then the first of them
+    /// to reply counts, and the slow one is left alone for a while.
+    async fn first_of<T>(&self, asking: Asking, models: &[String], system: &str, messages: &[Value], read: impl Fn(&str) -> Option<T>) -> anyhow::Result<(String, T)> {
+        let Asking { job, tokens, seconds, patience } = asking;
+        let ask = |model: String, time: u64| async move {
+            let said = converse_within(self.s, &self.key, &model, system, messages.to_vec(), tokens, time).await;
+            (model, said)
+        };
+        let mut models = models.iter();
+        let mut asked = FuturesUnordered::new();
+        // Who has not replied yet, in the order they were asked.
+        let mut waiting: Vec<String> = Vec::new();
         let mut last = anyhow::anyhow!("no model had the time to answer");
-        for model in models {
-            let Some(time) = self.clock.take(40) else { break };
-            match converse_within(self.s, &self.key, model, system, messages.to_vec(), 4000, time).await {
-                Ok(said) if !said.trim().is_empty() => return Ok((model.clone(), said)),
-                Ok(_) => last = anyhow::anyhow!("an empty answer"),
-                Err(error) => last = error,
+        loop {
+            let next = models.next().zip(self.clock.take(seconds));
+            // The last one asked gets its whole time.
+            let wait = if next.is_some() { patience } else { seconds };
+            if let Some((model, time)) = next {
+                waiting.push(model.clone());
+                asked.push(ask(model.clone(), time));
             }
-            tracing::warn!(%model, error = %last, "a model did not answer; asking the next one");
-            crate::ai_web::failed("answer", model, &last);
-        }
-        Err(last)
-    }
-
-    /// Ask for a judgement: another model than the writer, the next one when
-    /// one does not answer, and the writer itself when there is no other. Also
-    /// resolves to whether another model gave it. Never holds an answer back.
-    async fn judge<T>(&self, system: &str, ask: &str, seconds: u64, read: fn(&str) -> Option<T>) -> Option<(T, bool)> {
-        let others = crate::ai_web::checkers(self.s, &self.key, &self.settings, &self.model).await;
-        let chain = others.into_iter().map(|m| (m, true)).chain(std::iter::once((self.model.clone(), false)));
-        for (model, other) in chain {
-            let time = self.clock.take(seconds)?;
-            let error = match converse_within(self.s, &self.key, &model, system, vec![json!({ "role": "user", "content": ask })], 1500, time).await {
-                Ok(reply) => match read(&reply) {
-                    Some(judged) => return Some((judged, other)),
-                    None => anyhow::anyhow!("not in the format asked for"),
-                },
+            let (model, said) = match tokio::time::timeout(Duration::from_secs(wait), asked.next()).await {
+                Err(_) => continue,
+                Ok(None) => return Err(last),
+                Ok(Some(reply)) => reply,
+            };
+            let at = waiting.iter().position(|m| *m == model).unwrap_or_default();
+            let error = match said.map(|said| read(&said)) {
+                Ok(Some(useful)) => {
+                    crate::ai_web::worked(job, &model);
+                    for slow in &waiting[..at] {
+                        crate::ai_web::failed(job, slow, &anyhow::anyhow!("slower than the one asked after it"));
+                    }
+                    return Ok((model, useful));
+                }
+                Ok(None) => anyhow::anyhow!("not in the format asked for"),
                 Err(error) => error,
             };
-            tracing::warn!(%model, %error, "a checking model failed; asking the next one");
-            if other {
-                crate::ai_web::failed("check", &model, &error);
-            }
+            tracing::warn!(job, %model, %error, "a model did not do its job; asking the next one");
+            crate::ai_web::failed(job, &model, &error);
+            waiting.remove(at);
+            last = error;
         }
-        None
+    }
+
+    /// The first of these models that answers, and what it said.
+    async fn first_to_answer(&self, models: &[String], system: &str, messages: &[Value]) -> anyhow::Result<(String, String)> {
+        let asking = Asking { job: "answer", tokens: 4000, seconds: 50, patience: 25 };
+        self.first_of(asking, models, system, messages, |said| (!said.trim().is_empty()).then(|| said.to_owned())).await
+    }
+
+    /// Ask for a judgement: another model than the writer, and the writer
+    /// itself when no other gives one. Also resolves to whether another model
+    /// gave it. Never holds an answer back.
+    async fn judge<T>(&self, system: &str, ask: &str, seconds: u64, read: fn(&str) -> Option<T>) -> Option<(T, bool)> {
+        let messages = [json!({ "role": "user", "content": ask })];
+        let others = crate::ai_web::checkers(self.s, &self.key, &self.settings, &self.model).await;
+        let asking = || Asking { job: "check", tokens: 1500, seconds, patience: 4 };
+        if let Ok((_, judged)) = self.first_of(asking(), &others, system, &messages, read).await {
+            return Some((judged, true));
+        }
+        let (_, judged) = self.first_of(asking(), std::slice::from_ref(&self.model), system, &messages, read).await.ok()?;
+        Some((judged, false))
     }
 
     /// The answer read against the results, by another model when one answers.
