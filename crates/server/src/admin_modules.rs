@@ -799,7 +799,7 @@ fn defaults(key: &str) -> Option<Value> {
         "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "chat": true, "collections": true, "digest": true, "dailyLimit": 500,
             // Who does each of the assistant's jobs: a 9router model or provider, "" to let the
             // server choose from what 9router offers (`crate::ai_web`), "none" to leave the job out.
-            "plannerModel": "", "verifierModel": "", "searchModel": "", "fetchModel": "", "imageModel": "", "webSearch": true, "images": true}),
+            "answerModel": "", "plannerModel": "", "verifierModel": "", "searchModel": "", "fetchModel": "", "imageModel": "", "webSearch": true, "images": true}),
         _ => return None,
     })
 }
@@ -861,9 +861,9 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
                 return bad("Daily AI limit must be 0–20000");
             }
             // A 9router model or provider id, "none", or empty to let the server choose.
-            for job in ["plannerModel", "verifierModel", "searchModel", "fetchModel", "imageModel"] {
+            for job in ["answerModel", "plannerModel", "verifierModel", "searchModel", "fetchModel", "imageModel"] {
                 if let Some(v) = obj.get(job) {
-                    let ok = v.as_str().is_some_and(|m| m.len() <= 200 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c)));
+                    let ok = v.as_str().is_some_and(|m| m.len() <= 200 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@~+[]".contains(c)));
                     if !ok {
                         return bad("A model is a 9router model or provider id, or empty");
                     }

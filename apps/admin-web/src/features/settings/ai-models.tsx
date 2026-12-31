@@ -9,7 +9,7 @@ import { useAction } from "@/lib/mutate";
 import type { Groups } from "./parts";
 
 /** The assistant's jobs that can each use their own 9router model or provider. */
-export type JobModel = "plannerModel" | "verifierModel" | "searchModel" | "fetchModel" | "imageModel";
+export type JobModel = "answerModel" | "plannerModel" | "verifierModel" | "searchModel" | "fetchModel" | "imageModel";
 
 /** What 9router offers for the jobs, and what does each one now. */
 interface Jobs {
@@ -18,7 +18,8 @@ interface Jobs {
 }
 
 const JOBS: { key: JobModel; label: string; hint: string; from: "models" | keyof Jobs["offers"]; canBeOff?: boolean; test?: "search" | "read" }[] = [
-  { key: "plannerModel", label: "วางแผนว่าจะค้นอะไร", hint: "อัตโนมัติ = โมเดลหลักด้านบน", from: "models" },
+  { key: "answerModel", label: "ตอบคำถาม", hint: "อัตโนมัติ = ตัวที่เก่งที่สุดที่ต่อไว้และตอบได้จริง เรียงจาก Claude, GPT, Gemini แล้วใช้โมเดลหลักเป็นตัวสำรอง", from: "models" },
+  { key: "plannerModel", label: "วางแผนว่าจะค้นอะไร", hint: "อัตโนมัติ = ตัวเดียวกับที่ตอบคำถาม", from: "models" },
   { key: "verifierModel", label: "ตรวจคำตอบซ้ำ", hint: "อัตโนมัติ = เลือกโมเดลคนละค่ายกับตัวที่ตอบ จะจับข้อผิดพลาดได้ดีกว่า", from: "models", canBeOff: true },
   { key: "searchModel", label: "ค้นเว็บ", hint: "อัตโนมัติ = เริ่มจากตัวที่ดีที่สุดที่ต่อไว้ ถ้าล่มจะสลับไปตัวถัดไปเอง", from: "search", test: "search" },
   { key: "fetchModel", label: "อ่านหน้าเว็บ", hint: "อัตโนมัติ = เซิร์ฟเวอร์อ่านเอง ถ้าอ่านไม่ได้จึงใช้ผู้ให้บริการใน 9router", from: "fetch", test: "read" },

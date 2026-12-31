@@ -143,8 +143,14 @@ const CHAT_SEARCH: &[(&str, &str)] = &[
 const FETCH_ORDER: &[&str] = &["firecrawl", "jina-reader", "tavily", "exa", "tinyfish", "ollama"];
 /// Picture models by what their ids say, the ones that follow a description best first.
 const PICTURE_ORDER: &[&str] = &["gpt-image", "nano-banana", "pro-image", "flash-image", "image-preview", "imagen", "seedream", "flux", "image"];
-/// Quick models that can read an answer against its sources, by family and size.
-const CHECKERS: &[(&str, &str)] = &[("gemini", "flash"), ("claude", "haiku"), ("gpt", "mini"), ("grok", "fast"), ("claude", "sonnet")];
+/// Models that can weigh what was found and write it up, by maker and size, the best first.
+const THINKERS: &[(&str, &str)] = &[("claude", "sonnet"), ("gpt", ""), ("gemini", "pro"), ("claude", "opus")];
+/// Quick models that can read an answer against its sources.
+const CHECKERS: &[(&str, &str)] = &[("gemini", "flash"), ("claude", "haiku"), ("gpt", ""), ("claude", "sonnet"), ("gpt", "mini"), ("grok", "")];
+/// What the names of a maker's smaller models hold, and of those made for one kind of work.
+const SMALL: &[&str] = &["mini", "nano", "lite", "flash", "small", "oss", "turbo", "base", "free", "codex", "review", "agentic", "composer"];
+/// Models that do something else than answer in words, and variants of one listed anyway.
+const NOT_CHAT: &[&str] = &["image", "tts", "audio", "live", "embed", "transcribe", "robotics", "computer-use", "["];
 
 fn push_new(out: &mut Vec<String>, name: &str) {
     if !name.is_empty() && !out.iter().any(|x| x == name) {
@@ -214,29 +220,70 @@ fn checker_chain(chosen: &str, writer: &str, offers: &Offers) -> Vec<String> {
         return if chosen == writer { Vec::new() } else { vec![chosen.to_owned()] };
     }
     let own = family(writer);
-    let mut out = Vec::new();
-    for (maker, size) in CHECKERS {
-        if *maker == own {
-            continue;
-        }
-        newest_of(maker, size, offers).iter().filter(|m| m.as_str() != writer).for_each(|m| push_new(&mut out, m));
-    }
+    let mut out = best_of(CHECKERS.iter().filter(|(maker, _)| *maker != own), offers);
+    out.retain(|m| m != writer);
     out
 }
 
-/// The newest chat model of a maker and size, from each provider that has one.
+/// Who may write the answers, in turn: Admin's choice, else the best models of
+/// the accounts connected; then the main model, which is known to answer.
+fn thinker_chain(chosen: &str, main: &str, offers: &Offers) -> Vec<String> {
+    let mut out = Vec::new();
+    push_new(&mut out, chosen);
+    if chosen.is_empty() {
+        out = best_of(THINKERS.iter(), offers);
+        out.retain(|m| direct(m));
+    }
+    push_new(&mut out, main);
+    out
+}
+
+/// Whether a model comes from the maker's own account, not from a service that
+/// resells everyone's models ("openrouter/google/gemini…") and lists hundreds
+/// of them whether or not there is any credit.
+fn direct(model: &str) -> bool {
+    model.matches('/').count() < 2
+}
+
+/// The newest models of these makers and sizes, one per provider, those of
+/// the makers' own accounts before all others.
+fn best_of<'a>(kinds: impl Iterator<Item = &'a (&'a str, &'a str)>, offers: &Offers) -> Vec<String> {
+    let found: Vec<String> = kinds.flat_map(|(maker, size)| newest_of(maker, size, offers)).collect();
+    let mut out = Vec::new();
+    found.iter().filter(|m| direct(m)).for_each(|m| push_new(&mut out, m));
+    found.iter().for_each(|m| push_new(&mut out, m));
+    out
+}
+
+/// The version in a model's name: "claude-sonnet-5-6" is 5.6, "gpt-4o-2024-08-06"
+/// is 4, and "gemini-flash-latest" is always the newest.
+fn version(name: &str) -> (u32, u32) {
+    if name.contains("latest") {
+        return (99, 0);
+    }
+    let digits = |from: &str| from.chars().take_while(char::is_ascii_digit).collect::<String>();
+    // A longer number is a date or a size.
+    let number = |d: &str| if d.len() <= 2 { d.parse::<u32>().unwrap_or(0) } else { 0 };
+    let Some(at) = name.find(|c: char| c.is_ascii_digit()) else { return (0, 0) };
+    let major = digits(&name[at..]);
+    let minor = name[at + major.len()..].strip_prefix(['.', '-']).map(digits).unwrap_or_default();
+    (number(&major), number(&minor))
+}
+
+/// The newest chat model of a maker and size ("" for its full-size ones), from
+/// each provider that has one.
 fn newest_of(maker: &str, size: &str, offers: &Offers) -> Vec<String> {
     let name = |m: &str| m.rsplit('/').next().unwrap_or(m).to_lowercase();
     let mut found: Vec<&String> = offers
         .chat
         .iter()
         .filter(|m| {
-            let id = m.to_lowercase();
-            id.contains(maker) && name(m).contains(size) && !["image", "tts", "audio", "live", "embed"].iter().any(|x| id.contains(x))
+            let name = name(m);
+            let fits = if size.is_empty() { !SMALL.iter().any(|x| name.contains(x)) } else { name.contains(size) };
+            fits && name.contains(maker) && !NOT_CHAT.iter().any(|x| name.contains(x))
         })
         .collect();
-    // The newest version has the highest name.
-    found.sort_by(|a, b| name(b).cmp(&name(a)));
+    found.sort_by_key(|m| std::cmp::Reverse(version(&name(m))));
     let mut providers: Vec<&str> = Vec::new();
     found
         .into_iter()
@@ -272,8 +319,10 @@ fn rest_after(error: &anyhow::Error) -> (Duration, bool) {
     let said = refused.said.to_lowercase();
     // What the model's own provider answered is in the text: "[gemini/x] [402]: …".
     let is = |code: u16| refused.status.as_u16() == code || said.contains(&format!("[{code}]"));
-    if is(401) || is(402) || is(403) || said.contains("no active credentials") {
+    if is(401) || is(402) || is(403) || said.contains("no active credentials") || said.contains("insufficient") {
         (minutes(60), true)
+    } else if is(404) || said.contains("not supported") || said.contains("not_supported") {
+        (minutes(60), false)
     } else if is(429) {
         (minutes(15), false)
     } else {
@@ -307,9 +356,15 @@ pub(crate) async fn checkers(s: &AppState, key: &str, settings: &Value, writer: 
     let offers = if chosen.is_empty() { offers(s, key).await } else { Offers::default() };
     checker_chain(&chosen, writer, &offers).into_iter().filter(|m| !rests("check", m)).collect()
 }
-/// The model could not read the answer: others are asked for a while.
-pub(crate) fn checker_failed(model: &str, error: &anyhow::Error) {
-    rest("check", model, error);
+/// Models to plan and write answers with, in the order to ask them; never empty.
+pub(crate) async fn thinkers(s: &AppState, key: &str, settings: &Value, main: &str) -> Vec<String> {
+    let chosen = chosen(settings, "answerModel");
+    let offers = if chosen.is_empty() { offers(s, key).await } else { Offers::default() };
+    awake("answer", thinker_chain(&chosen, main, &offers))
+}
+/// The model could not do this job ("answer" or "check"): others are asked for a while.
+pub(crate) fn failed(job: &str, model: &str, error: &anyhow::Error) {
+    rest(job, model, error);
 }
 
 /// Whether a picture could be made now. The app's status waits on this, so not for long.
@@ -330,7 +385,8 @@ pub(crate) async fn jobs(s: &AppState, key: &str, chat_model: &str) -> Value {
     let settings = crate::admin_modules::setting(s, "ai").await;
     let offers = offers(s, key).await;
     let search = awake("search", search_chain(&chosen(&settings, "searchModel"), &offers));
-    let planner = Some(chosen(&settings, "plannerModel")).filter(|m| !m.is_empty()).unwrap_or_else(|| chat_model.to_owned());
+    let writer = awake("answer", thinker_chain(&chosen(&settings, "answerModel"), chat_model, &offers)).into_iter().next().unwrap_or_default();
+    let planner = Some(chosen(&settings, "plannerModel")).filter(|m| !m.is_empty()).unwrap_or_else(|| writer.clone());
     json!({
         "offers": {
             "search": search_chain("", &offers),
@@ -338,8 +394,9 @@ pub(crate) async fn jobs(s: &AppState, key: &str, chat_model: &str) -> Value {
             "image": offers.image,
         },
         "using": {
+            "answerModel": writer,
             "plannerModel": planner,
-            "verifierModel": checker_chain(&chosen(&settings, "verifierModel"), chat_model, &offers).into_iter().find(|m| !rests("check", m)),
+            "verifierModel": checker_chain(&chosen(&settings, "verifierModel"), &writer, &offers).into_iter().find(|m| !rests("check", m)),
             "searchModel": search.first().map(String::as_str).unwrap_or("wikipedia"),
             "fetchModel": Some(chosen(&settings, "fetchModel")).filter(|m| !m.is_empty()).unwrap_or_else(|| "direct".into()),
             "imageModel": awake("image", picture_chain(&chosen(&settings, "imageModel"), &offers)).first(),
@@ -1004,9 +1061,24 @@ mod tests {
         let off = json!({"verifierModel": "none", "imageModel": " none ", "searchModel": "none"});
         assert_eq!((chosen(&off, "verifierModel").as_str(), chosen(&off, "imageModel").as_str(), chosen(&off, "searchModel").as_str(), chosen(&off, "plannerModel").as_str()), (OFF, OFF, "", ""));
         assert_eq!(checker_chain("cx/gpt-5.4", "MyAgent", &o), ["cx/gpt-5.4"]);
-        // The same model from several providers: each once, the newest by its own name.
+        // The same model from several providers: each once, the newest by its version.
         let many = Offers { chat: ["openrouter/google/gemini-3-flash", "ag/gemini-3-flash", "ag/gemini-3.5-flash", "gemini/gemini-2.5-flash", "gemini/gemini-3.5-flash-live"].map(str::to_owned).into(), ..Offers::default() };
         assert_eq!(newest_of("gemini", "flash", &many), ["ag/gemini-3.5-flash", "openrouter/google/gemini-3-flash", "gemini/gemini-2.5-flash"]);
+        assert_eq!(best_of([("gemini", "flash")].iter(), &many), ["ag/gemini-3.5-flash", "gemini/gemini-2.5-flash", "openrouter/google/gemini-3-flash"], "own accounts first");
+    }
+
+    #[test]
+    fn answers_are_written_by_the_best_model_connected_then_the_main_one() {
+        let ids = [
+            "MyAgent", "openrouter/~anthropic/claude-sonnet-latest", "cu/claude-4.5-sonnet", "cc/claude-sonnet-4-6", "cc/claude-sonnet-5-6", "cc/claude-haiku-5-5", "gh/gpt-4o-mini", "gh/gpt-4.1-2025-04-14", "gh/gpt-4o-2024-11-20", "cx/gpt-6-luna-review",
+            "cx/gpt-6-luna[1m]", "cx/gpt-6-luna", "cx/gpt-5.6-luna", "gemini/gemini-3.1-pro-preview", "gemini/gemini-pro-latest", "gemini/gemini-3-pro-image",
+        ];
+        let o = Offers { chat: ids.map(str::to_owned).into(), ..Offers::default() };
+        assert_eq!(thinker_chain("", "MyAgent", &o), ["cc/claude-sonnet-5-6", "cu/claude-4.5-sonnet", "cx/gpt-6-luna", "gh/gpt-4.1-2025-04-14", "gemini/gemini-pro-latest", "MyAgent"]);
+        assert_eq!(thinker_chain("cx/gpt-6-luna", "MyAgent", &o), ["cx/gpt-6-luna", "MyAgent"], "Admin's choice, then the main model");
+        assert_eq!(thinker_chain("", "MyAgent", &Offers::default()), ["MyAgent"]);
+        assert_eq!(checker_chain("", "cc/claude-sonnet-5-6", &o)[..2], ["cx/gpt-6-luna", "gh/gpt-4.1-2025-04-14"], "another maker reads it");
+        assert_eq!([version("claude-sonnet-5-6"), version("claude-4.5-sonnet"), version("claude-haiku-4-5-20251001"), version("gpt-4-0613"), version("gpt-oss")], [(5, 6), (4, 5), (4, 5), (4, 0), (0, 0)]);
     }
 
     #[test]
@@ -1030,6 +1102,7 @@ mod tests {
         assert_eq!(awake("read", models()), ["paid/one"], "the provider's own status counts");
         rest("ask", "free/one", &said(429, "You exceeded your current quota"));
         assert_eq!(awake("ask", models()), ["free/two", "paid/one"], "a quota is the model's own");
+        assert!(rest_after(&said(503, "[glm/x] [429]: Insufficient balance")).1 && !rest_after(&said(400, "The requested model is not supported.")).1);
         assert!(rest_after(&said(403, "")).0 > rest_after(&said(429, "")).0 && rest_after(&said(429, "")).0 > rest_after(&said(500, "")).0);
     }
 
