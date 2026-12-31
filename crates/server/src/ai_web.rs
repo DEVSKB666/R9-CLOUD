@@ -306,10 +306,18 @@ pub(crate) fn chosen(settings: &Value, job: &str) -> String {
 
 /// Providers and models that failed a moment ago: skipped, so that one that is
 /// down or out of quota does not slow every answer.
-fn resting() -> &'static Mutex<HashMap<String, Instant>> {
-    static R: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+fn resting() -> &'static Mutex<HashMap<String, Rest>> {
+    static R: OnceLock<Mutex<HashMap<String, Rest>>> = OnceLock::new();
     R.get_or_init(Default::default)
 }
+struct Rest {
+    until: Instant,
+    /// How many times in a row it failed on being tried again.
+    strikes: u32,
+}
+/// What keeps failing is tried again less and less often, but still a few times a day.
+const LONGEST_REST: Duration = Duration::from_secs(2 * 3600);
+
 /// How long something that failed is left alone, and whether its provider's
 /// other models are too: no account, no credit or no right to the job is the
 /// account's trouble, not the model's.
@@ -331,17 +339,35 @@ fn rest_after(error: &anyhow::Error) -> (Duration, bool) {
 }
 fn rest(job: &str, name: &str, error: &anyhow::Error) {
     let (time, whole_provider) = rest_after(error);
-    let until = Instant::now() + time;
+    let now = Instant::now();
     let mut held = resting().lock().unwrap_or_else(|e| e.into_inner());
-    held.insert(format!("{job} {name}"), until);
+    let mut lay_down = |key: String| {
+        let before = held.get(&key);
+        // Several questions asked at once fail at once: that is one failure.
+        if before.is_some_and(|r| now < r.until) {
+            return;
+        }
+        let strikes = before.map_or(0, |r| r.strikes) + 1;
+        let time = (time * 2u32.pow(strikes.min(8) - 1)).min(LONGEST_REST);
+        held.insert(key, Rest { until: now + time, strikes });
+    };
+    lay_down(format!("{job} {name}"));
     if let Some((provider, _)) = name.split_once('/').filter(|_| whole_provider) {
-        held.insert(format!("{job} {provider}/"), until);
+        lay_down(format!("{job} {provider}/"));
+    }
+}
+/// It did the job: what it failed at before is forgotten.
+pub(crate) fn worked(job: &str, name: &str) {
+    let mut held = resting().lock().unwrap_or_else(|e| e.into_inner());
+    held.remove(&format!("{job} {name}"));
+    if let Some((provider, _)) = name.split_once('/') {
+        held.remove(&format!("{job} {provider}/"));
     }
 }
 fn rests(job: &str, name: &str) -> bool {
     let held = resting().lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
-    let down = |key: String| held.get(&key).is_some_and(|until| now < *until);
+    let down = |key: String| held.get(&key).is_some_and(|r| now < r.until);
     down(format!("{job} {name}")) || name.split_once('/').is_some_and(|(provider, _)| down(format!("{job} {provider}/")))
 }
 /// `chain` without the ones resting; all of it when every one is.
@@ -484,6 +510,7 @@ pub(crate) async fn search_web(s: &AppState, key: &str, query: &str, fresh: bool
             Ok(found) => {
                 let results = search_results(&found);
                 if !results.is_empty() {
+                    worked("search", &provider);
                     let summary = text(&found["answer"]["text"], 1500);
                     return Found { by: provider, results: real_pages(results).await, summary };
                 }
@@ -981,7 +1008,10 @@ pub(crate) async fn draw(s: &AppState, key: &str, prompt: &str, size: &str) -> R
             continue;
         }
         match draw_with(s, key, &model, prompt, size, left).await {
-            Ok(src) => return Ok(Some((src, model))),
+            Ok(src) => {
+                worked("image", &model);
+                return Ok(Some((src, model)));
+            }
             Err(error) => {
                 tracing::warn!(%model, %error, "a picture model failed; trying the next one");
                 rest("image", &model, &error);
@@ -1116,6 +1146,27 @@ mod tests {
         rest("test", "rest-b", &late());
         assert_eq!(awake("test", chain()), ["rest-a", "rest-b"], "all resting: try them anyway");
         assert_eq!(awake("other", chain()).len(), 2, "per job");
+    }
+
+    #[test]
+    fn what_keeps_failing_rests_longer_until_it_works() {
+        let strikes = || resting().lock().unwrap().get("again a/one").map(|r| r.strikes);
+        let left = || resting().lock().unwrap().get("again a/one").map(|r| r.until.saturating_duration_since(Instant::now()).as_secs_f64() / 60.0).unwrap_or_default().round();
+        let fail = || rest("again", "a/one", &anyhow::anyhow!("timed out"));
+        let wake = || resting().lock().unwrap().get_mut("again a/one").unwrap().until = Instant::now();
+        fail();
+        fail();
+        assert_eq!((strikes(), left()), (Some(1), 5.0), "failing twice at once is one failure");
+        wake();
+        fail();
+        assert_eq!((strikes(), left()), (Some(2), 10.0));
+        for _ in 0..12 {
+            wake();
+            fail();
+        }
+        assert_eq!(left(), 120.0, "never more than two hours");
+        worked("again", "a/one");
+        assert_eq!((strikes(), rests("again", "a/one")), (None, false));
     }
 
     #[test]
