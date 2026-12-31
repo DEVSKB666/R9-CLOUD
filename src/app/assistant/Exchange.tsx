@@ -154,7 +154,7 @@ export function Exchange({ turn, w, delivery, onDetails, onRetry, ctx, onAsk }: 
           {answer.text && <AnswerText text={answer.text} live={live && turn.live === true} />}
           {answer.checked === "cut" && <p className="assistant-checked"><ShieldCheck size={13} aria-hidden="true" />{t("A claim the results did not show was taken out.")}</p>}
           {answer.verified?.ok === true && <p className="assistant-checked is-ok"><ShieldCheck size={13} aria-hidden="true" />{t("A second AI checked this answer against the sources.")}</p>}
-          {answer.verified?.ok === false && <p className="assistant-checked is-warn" role="note"><ShieldAlert size={13} aria-hidden="true" /><span>{t("A second AI found a problem")}: {answer.verified.problem ?? ""}</span></p>}
+          {answer.verified?.ok === false && <p className="assistant-checked is-warn" role="note"><ShieldAlert size={13} aria-hidden="true" /><span>{t("A second check found a problem")}: {answer.verified.problem ?? ""}</span></p>}
           {withoutRepeats(answer.blocks, ctx.store).map((block, i) => (
             <BlockCard key={i} block={block} store={ctx.store} w={w} ctx={ctx} i={i} onOutcome={(outcome) => setOutcome(turn.id, i, outcome)}
               renderSounds={(found) => <Results found={found} w={w} delivery={delivery} onDetails={onDetails} />} />
