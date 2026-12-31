@@ -108,6 +108,9 @@ const fits = (s: Sample, q: Query) =>
   q.matchBpm == null || q.kind === "One-shot" ||
   (q.matchHalfDouble ? [1, 0.5, 2] : [1]).some((speed) => Math.abs((s.bpm ?? 0) / speed - q.matchBpm!) <= (q.matchRange ?? 5));
 /** UI preview only: a song as Deezer describes one, with an abstract cover (no real artwork). */
+/** The assistant's saved conversations, for as long as the page is open. */
+type PreviewChat = { id: string; title: string; updated: number; turns: unknown[] };
+const previewChats = new Map<string, PreviewChat>();
 const PREVIEW_SONG = {
   ref: "song:1", id: 1, title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", seconds: 200, bpm: 171, released: "2019-11-29",
   preview: "https://cdnt-preview.dzcdn.net/preview.mp3", link: "https://www.deezer.com/track/1",
@@ -120,6 +123,9 @@ function previewSkills(asked: string, rounds: { calls: { name: string }[]; resul
   const first = (prefix: string) => refs.find((r) => r.startsWith(prefix));
   const want = (name: string, args: Record<string, unknown>) => ({ name, args, effect: "read" });
   if (!rounds.length) {
+    if (/รูป|ปกเพลง|picture|cover art/i.test(asked)) return { say: "กดปุ่มด้านล่างเพื่อเริ่มสร้างปกเพลงได้เลย", blocks: [{ type: "action", label: "สร้างปกเพลง", call: { name: "make_image", args: { prompt: "ทะเลสงบยามเย็น พระอาทิตย์ดวงใหญ่แตะขอบฟ้า สไตล์เรโทรยุค 80 ไม่มีตัวหนังสือ", size: "1024x1024" }, effect: "confirm" } }], followUps: ["ขอแบบกลางคืนมีพระจันทร์"], checked: "ok" };
+    if (/ทำไม|ใหม่|ใคร|why|new in|who is/i.test(asked)) return { skills: [want("web_search", { query: "ทำไมท้องฟ้าตอนพระอาทิตย์ตกเป็นสีส้ม", more: ["why is the sky orange at sunset rayleigh scattering"], read: 2 })] };
+    if (/\d\s*[-+*/×÷]\s*\d|hz|ไร่/i.test(asked)) return { skills: [want("calculate", { expression: "60000 / 128 / 2" }), want("convert_units", { value: 2.5, from: "ไร่", to: "ตารางเมตร" }), want("note_info", { hz: 50 })] };
     if (/bpm|คีย์|key/i.test(asked) && /blinding|เพลง|song/i.test(asked)) return { skills: [want("find_song", { query: "Blinding Lights" })] };
     if (/mix|เข้ากับ|camelot/i.test(asked)) return { skills: [want("key_info", { key: "A minor" })] };
     if (/คอร์ด|chord/i.test(asked)) return { skills: [want("make_chords", { key: "D minor", style: "Lo-fi / Jazz" })] };
@@ -130,10 +136,12 @@ function previewSkills(asked: string, rounds: { calls: { name: string }[]; resul
     if (/stems|ยังไง|how/i.test(asked)) return { skills: [want("app_help", { topic: "stems" })] };
     return { skills: [want("search_sounds", { title: "กลองจังหวะแน่น", instruments: ["Drums"] })] };
   }
-  if (rounds.length === 1 && first("songs:")) return { skills: [want("song_details", { song: "song:1" }), want("analyze_song", { song: "song:1" })] };
+  if (rounds.length === 1 && first("songs:")) return { skills: [want("song_details", { song: "song:1" }), want("song_key", { song: "song:1" })] };
   if (rounds.length === 1 && first("artist:")) return { skills: [want("similar_artists", { artist: "artist:1" })] };
   const block = (type: string, prefix: string) => (first(prefix) ? [{ type, ref: first(prefix) }] : []);
-  if (first("song:")) return { say: "Blinding Lights ของ The Weeknd อยู่ที่ 171 BPM ตามข้อมูล Deezer ส่วนคีย์วัดจากเสียงตัวอย่างได้ F minor", blocks: [{ type: "song", ref: "song:1" }], followUps: ["คีย์ไหนเข้ากับ F minor"], checked: "ok" };
+  if (first("web:")) return { say: "เพราะตอนพระอาทิตย์ตก แสงต้องเดินทางผ่านชั้นบรรยากาศหนากว่าตอนกลางวันมาก\n- แสงสีน้ำเงินถูกโมเลกุลอากาศกระเจิงออกไปเกือบหมดระหว่างทาง (การกระเจิงแบบเรย์ลี)\n- แสงสีส้มและแดงกระเจิงน้อยกว่า จึงมาถึงตาเรามากกว่า\nถ้ามีฝุ่นหรือเมฆบางๆ สีจะยิ่งเข้มขึ้น", blocks: [{ type: "sources", refs: refs.filter((r) => r.startsWith("page:")) }], followUps: ["ทำไมตอนเที่ยงท้องฟ้าถึงเป็นสีฟ้า", "ดาวดวงอื่นเห็นท้องฟ้าสีอะไร"], checked: "ok", verified: { ok: true, problem: null } };
+  if (first("calc:")) return { say: "ได้ผลตามนี้", blocks: refs.filter((r) => /^(calc|note):/.test(r)).map((ref) => ({ type: ref.split(":")[0], ref })), followUps: [], checked: "ok" };
+  if (first("songkey:")) return { say: "Blinding Lights ของ The Weeknd อยู่คีย์ F minor ที่ 171 BPM แหล่งที่คนเขียนกับการวัดเสียงตรงกัน ส่วนเว็บฐานข้อมูลที่ลอกผลวิเคราะห์อัตโนมัติมาบอกเป็น Db major", blocks: [...block("songkey", "songkey:"), { type: "sources", refs: refs.filter((r) => r.startsWith("page:")) }], followUps: ["คีย์ไหนมิกซ์เข้ากับ F minor", "โหลดเพลงนี้ให้หน่อย"], checked: "ok", verified: { ok: true, problem: null } };
   if (first("key:")) return { say: "A minor อยู่ที่ 8A บนวงล้อ Camelot มิกซ์เข้ากับ 7A, 9A และ 8B", blocks: block("key", "key:"), followUps: ["ทำคอร์ดใน A minor ให้หน่อย"], checked: "ok" };
   if (first("chords:")) return { say: "นี่คือคอร์ด lo-fi สี่ห้องใน D minor จากระบบคอร์ดของแอป กดฟังหรือส่งเข้า FL ได้", blocks: [...block("progression", "chords:"), { type: "action", label: "ใส่ลง FL", call: { name: "send_chords_to_fl", args: { chords: first("chords:"), withBass: true }, effect: "confirm" } }], followUps: [], checked: "ok" };
   if (first("tempo:")) return { say: "ที่ 128 BPM โน้ต 1/8 ยาว 234.38 ms", blocks: block("tempo", "tempo:"), followUps: [], checked: "ok" };
@@ -419,12 +427,37 @@ export async function previewCall(
   if (command === "remote_request" && args.path === "/v1/ai/chat/feedback") return { ok: true };
   if (command === "music_find_song" || command === "music_charts") return { songs: [PREVIEW_SONG, { ...PREVIEW_SONG, ref: "song:2", id: 2, title: "Save Your Tears", seconds: 215 }] };
   if (command === "music_song") return { ...PREVIEW_SONG, genres: ["Pop", "R&B"], label: "Republic Records" };
-  if (command === "music_analyze_preview") return { ref: String(args.song), bpm: 171, key: "F minor", seconds: 30, source: "preview" };
+  if (command === "music_analyze_preview") return { ref: String(args.song), bpm: 171.2, key: "F minor", keySecond: "C# major", keyConfidence: 0.82, keyWindows: 6, keyAgreeing: 5, seconds: 30, source: "preview" };
+  if (command === "remote_request" && args.path === "/v1/ai/web/search") {
+    // UI preview only: what a search gives back, for one song and for one question.
+    await new Promise((done) => setTimeout(done, 1600));
+    const { query, more = [] } = args.body as { query: string; more?: string[] };
+    const page = (title: string, url: string, text: string | null, published: string | null = null) => ({ title, url, snippet: "", published, text });
+    const copy = "Blinding Lights is a song by The Weeknd. Key: C♯/D♭ Major. 171 BPM. Camelot 3B";
+    return {
+      query, queries: [query, ...more], provider: "preview", summary: null,
+      results: /blinding/i.test(query)
+        ? [page("Key & BPM for Blinding Lights by The Weeknd", "https://tunebat.com/Info/Blinding-Lights", copy), page("BPM for Blinding Lights by The Weeknd", "https://songbpm.com/@the-weeknd/blinding-lights", copy), page("Blinding Lights - Wikipedia", "https://en.wikipedia.org/wiki/Blinding_Lights", "Blinding Lights by the Weeknd is written in the key of F minor with a tempo of 171 beats per minute", "2026-11-02")]
+        : [page("Why is the sky blue?", "https://spaceplace.nasa.gov/blue-sky/", "Rayleigh scattering", "2025-06-14"), page("Rayleigh scattering - Wikipedia", "https://en.wikipedia.org/wiki/Rayleigh_scattering", "scattering"), page("ทำไมท้องฟ้ายามเย็นถึงเป็นสีส้ม", "https://www.example.co.th/sky", null), page("Sunset colours explained", "https://www.metoffice.gov.uk/weather/sunset", null), page("Colours of the sky", "https://www.example.org/sky", null)],
+    };
+  }
+  if (command === "remote_request" && args.path === "/v1/ai/web/read") return { url: "", title: "", text: "Rayleigh scattering", provider: "preview" };
+  if (command === "remote_request" && args.path === "/v1/ai/image") {
+    await new Promise((done) => setTimeout(done, 2500));
+    const sea = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><defs><linearGradient id="s" x2="0" y2="1"><stop stop-color="#2b1a5a"/><stop offset=".6" stop-color="#ff7a59"/><stop offset="1" stop-color="#ffc26b"/></linearGradient></defs><rect width="1024" height="1024" fill="url(#s)"/><circle cx="512" cy="560" r="230" fill="#ffdf8a"/><rect y="600" width="1024" height="424" fill="#3b1f5e"/><g fill="#ff9e6b" opacity=".7">${[620, 660, 710, 770, 840].map((y, i) => `<rect x="${380 - i * 30}" y="${y}" width="${264 + i * 60}" height="${10 + i * 3}" rx="6"/>`).join("")}</g></svg>`;
+    return { prompt: "", images: [{ src: `data:image/svg+xml,${encodeURIComponent(sea)}` }], model: "preview" };
+  }
+  if (command === "assistant_picture_save") return "~/Pictures/R9 picture.png";
+  if (command === "assistant_picture_keep") return null;
   if (command === "music_artist") return { ref: "artist:1", id: 1, name: "The Weeknd", picture: PREVIEW_SONG.cover, fans: 2400000, top: [PREVIEW_SONG] };
   if (command === "music_similar_artists") return { artists: ["Dua Lipa", "Doja Cat", "Bruno Mars", "SZA"].map((name, i) => ({ ref: `artist:${i + 2}`, id: i + 2, name, picture: PREVIEW_SONG.cover })) };
   if (command === "music_analyze_file") return { bpm: 124, key: "A minor", seconds: 192.4, lufs: -9.2, peakDb: -0.4, rate: 44100, channels: 2, source: "file" };
   if (command === "music_play_preview") return { playing: false, position: 0, duration: 30 };
-  if (command.startsWith("assistant_history_")) return command === "assistant_history_list" ? [] : null;
+  if (command === "assistant_history_list") return [...previewChats.values()].map((c) => ({ id: c.id, title: c.title, updated: c.updated, turns: c.turns.length })).sort((a, b) => b.updated - a.updated);
+  if (command === "assistant_history_open") return structuredClone(previewChats.get(String(args.id)));
+  if (command === "assistant_history_save") { const c = structuredClone(args.conversation) as PreviewChat; previewChats.set(c.id, c); return null; }
+  if (command === "assistant_history_delete") { previewChats.delete(String(args.id)); return null; }
+  if (command === "assistant_history_clear") { previewChats.clear(); return null; }
   if (command === "remote_request" && args.method === "GET") {
     const path = String(args.path);
     if(path==="/v1/capabilities") return {capabilities:["archive-inspector"],apiRevision:"owner-ui-v2"};

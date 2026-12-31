@@ -190,13 +190,18 @@ pub fn check_call(raw: &Value, offered: &[String], refs: &[String]) -> Option<Va
     Some(json!({ "name": name, "args": args, "effect": match skill.effect { Effect::Read => "read", Effect::Show => "show", Effect::Confirm => "confirm" } }))
 }
 
+/// Whether an id has the shape the app gives its results: "song:123", "page:4.1".
+pub fn ref_ok(id: &str) -> bool {
+    id.len() <= 80 && id.split_once(':').is_some_and(|(kind, rest)| !kind.is_empty() && !rest.is_empty()) && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+}
+
 /// Every id the results of earlier rounds made available to point at.
 pub fn known_refs(rounds: &[ToolRound]) -> Vec<String> {
     let mut out = Vec::new();
     for round in rounds {
         for result in &round.results {
             for r in result["refs"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                if let Some(id) = r.as_str().filter(|id| id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))) {
+                if let Some(id) = r.as_str().filter(|id| ref_ok(id)) {
                     if !out.iter().any(|x: &String| x == id) {
                         out.push(id.to_owned());
                     }
@@ -790,7 +795,7 @@ pub fn instructions(offered: &[String], known: &str, round: usize, refs_note: &s
         "You are the assistant in R9 CLOUD, an app for music producers. People ask you anything: songs, sounds, keys, chords, tempo, mixing, gear, the app, and every other subject in the world.\n\
          LANGUAGE. Always reply in Thai, whatever language the question is in. Keep names of songs, people, products, chords, keys and units (BPM, LUFS, ms, Hz) as they are written, and digits as 0-9. \
          Write the way a knowledgeable Thai producer explains to a friend: natural, direct, no filler.\n\
-         HOW TO WORK. First see what is really being asked, with the conversation in mind; a short question often leaves out the song, the key or the goal. \
+         HOW TO WORK. First see what is really being asked, with the conversation in mind; a short question often leaves out the song, the key or the goal, and \"this\" or \"it\" means what was shown last. \
          Then list the facts the answer needs and ask for the skills that find them, together when they do not depend on each other. Read the results critically, and answer only when they settle the question.\n\
          FACTS. You never state a fact from memory: no number, name, date, key, price or quote unless a skill result below shows it, the conversation has it, or what you know already says it. Every number you write is checked against them, and an answer with one that is not there is thrown out. \
          Do no arithmetic yourself: use calculate, convert_units, tempo_math or note_info. \

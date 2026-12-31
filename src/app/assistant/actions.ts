@@ -10,6 +10,7 @@ import type { Sample } from "../../lib/types";
 import type { Workspace } from "../../hooks/useWorkspace";
 import { buildOptions } from "../../pages/stems/useStems";
 import { startStems } from "../../pages/stems/stemsJob";
+import { keepPicture } from "./chat";
 import type { SkillCall, Store } from "./skills";
 
 export interface ActionContext {
@@ -17,8 +18,11 @@ export interface ActionContext {
   prepare: (s: Sample) => Promise<void>;
   store: Store;
   files: Map<string, string>;
-  /** A picture the user asked for, to show on its card. */
-  onImage?: (made: { prompt: string; images: { src: string }[]; model: string }) => void;
+}
+/** What happened, for the card: a line of text, and the pictures made. */
+export interface ActionResult {
+  note: string;
+  pictures?: string[];
 }
 
 const refs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : typeof v === "string" ? [v] : []);
@@ -37,8 +41,8 @@ export function actionTitle(c: SkillCall, store: Store): string {
   }
 }
 
-/** Run a confirmed action. Resolves to what happened, for the card. */
-export async function runAction(c: SkillCall, ctx: ActionContext): Promise<string> {
+/** Run a confirmed action. */
+export async function runAction(c: SkillCall, ctx: ActionContext): Promise<ActionResult> {
   const { store } = ctx;
   if (c.name === "favorite" || c.name === "prepare_sound") {
     const sounds = refs(c.args.sounds).map((r) => store.sounds.get(r)).filter((s): s is Sample => !!s);
@@ -48,14 +52,14 @@ export async function runAction(c: SkillCall, ctx: ActionContext): Promise<strin
         if (!s.favorite) await ctx.w.favorite(s);
       } else await ctx.prepare(s);
     }
-    return c.name === "favorite" ? `${t("Added to favorites")}: ${sounds.length}` : `${t("Preparing")}: ${sounds.length}`;
+    return { note: `${t(c.name === "favorite" ? "Added to favorites" : "Preparing")}: ${sounds.length}` };
   }
   if (c.name === "download_song") {
     const song = store.items.get(String(c.args.song)) as Record<string, unknown> | undefined;
     if (!song?.link) throw new Error(t("That song is not in this conversation"));
     const result = { id: String(song.id), title: String(song.title ?? ""), artist: String(song.artist ?? ""), album: song.album ?? null, duration_secs: song.seconds ?? null, thumbnail: song.cover ?? null, url: String(song.link), service: "deezer", live: false };
     await call("downloader_enqueue", { result, quality: typeof c.args.quality === "string" ? c.args.quality : "lossless" });
-    return t("Added to Downloads");
+    return { note: t("Added to Downloads") };
   }
   if (c.name === "send_chords_to_fl") {
     const item = store.items.get(String(c.args.chords)) as { kind: string; progression?: Progression; chords?: string[] } | undefined;
@@ -65,22 +69,22 @@ export async function runAction(c: SkillCall, ctx: ActionContext): Promise<strin
       request: { name: `${p.key} ${p.style}`, chords: p.forFl, bass: c.args.withBass === true, bass_channel: null, tempo: null, notes: [], bass_notes: [] },
     });
     if (!reply.ok) throw new Error(reply.message || t("FL Studio did not take the chords."));
-    return `${t("Put in FL")}: ${reply.pattern_name ?? ""}`;
+    return { note: `${t("Put in FL")}: ${reply.pattern_name ?? ""}` };
   }
   if (c.name === "split_stems") {
     const path = ctx.files.get(String(c.args.file));
     if (!path) throw new Error(t("Drop the file on the assistant first"));
     await startStems(path, buildOptions(["vocals", "drums", "bass"], "track", false));
     ctx.w.navigate("stems");
-    return t("Splitting: follow it on the Stems page");
+    return { note: t("Splitting: follow it on the Stems page") };
   }
   if (c.name === "make_image") {
     const prompt = typeof c.args.prompt === "string" ? c.args.prompt : "";
     if (!prompt) throw new Error(t("Describe the picture first"));
-    const made = await remote<{ prompt: string; images: { src: string }[]; model: string }>("POST", "/v1/ai/image", { prompt, size: typeof c.args.size === "string" ? c.args.size : undefined });
-    ctx.store.items.set(`image:${ctx.store.items.size + 1}`, made);
-    ctx.onImage?.(made);
-    return t("Picture made");
+    const made = await remote<{ images: { src: string }[] }>("POST", "/v1/ai/image", { prompt, size: typeof c.args.size === "string" ? c.args.size : undefined });
+    const pictures: string[] = [];
+    for (const { src } of made.images) pictures.push(await keepPicture(src));
+    return { note: t("Picture made"), pictures };
   }
   throw new Error(t("This action is not available"));
 }

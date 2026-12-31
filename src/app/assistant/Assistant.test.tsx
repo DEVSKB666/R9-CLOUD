@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Workspace } from "../../hooks/useWorkspace";
@@ -7,7 +7,7 @@ import { t } from "../../lib/i18n";
 import type { Query } from "../../lib/types";
 import { askFl, resetMatch } from "../../pages/library/matchState";
 import { Assistant, AssistantButton } from "./Assistant";
-import { clearChat, setOpen, type ChatFilters } from "./chat";
+import { clearChat, openHistory, setOpen, type ChatFilters } from "./chat";
 
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
@@ -155,7 +155,7 @@ it("runs the skills the server asks for, sends their results back and draws the 
   expect(asked()[0]!.skills).toContain("key_info");
   // The card is the computed result, not the model's words.
   expect(screen.getByRole("img", { name: /Camelot.*8A.*7A, 9A, 8B/ })).toBeTruthy();
-  expect(screen.getByText(t("Worked out the key"))).toBeTruthy();
+  expect(screen.getByText(t("Work out the key"))).toBeTruthy();
   expect(screen.getByRole("button", { name: /Chords in A minor\?/ })).toBeTruthy();
 });
 
@@ -185,20 +185,27 @@ it("says when claims were cut, and rates with no words of the conversation", asy
   expect((rated![1] as { body: object }).body).toEqual({ rating: "up", skills: [], checked: "cut" });
 });
 
+type Reply = (args: Record<string, unknown>) => unknown;
+/** Answers for Tauri commands and server paths; the rest as in `beforeEach`. */
+function answers(by: Record<string, Reply>) {
+  const usual = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation(async (command, args = {}) => {
+    const a = args as { path?: string; body?: Record<string, unknown> };
+    const reply = command === "remote_request" ? by[a.path!] : by[command];
+    return reply ? reply(command === "remote_request" ? a.body! : args) : usual(command, args);
+  });
+}
+const sent = (command: string) => vi.mocked(call).mock.calls.filter(([c]) => c === command).map(([, a]) => a as Record<string, never>);
+const want = (name: string, args: Record<string, unknown> = {}, effect = "read") => ({ name, args, effect });
+const refsOf = (body: Body) => body.toolRounds!.flatMap((r) => r.results.flatMap((x) => x.refs ?? []));
+
+const PAGE = { title: "Blinding Lights by The Weeknd: key and BPM", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM", text: "Blinding Lights by The Weeknd is in F minor at 171 BPM. SECRET PAGE TEXT" };
 /** A server that answers with a web search, then the pages it found. */
 function webServer() {
-  vi.mocked(call).mockImplementation(async (command, args) => {
-    const a = args as { path: string; body: Body & { query?: string } };
-    if (command === "remote_request" && a.path === "/v1/ai/web/search") return { query: a.body.query, results: [{ title: "Song key and BPM database", url: "https://songbpm.example/blinding", snippet: "F minor, 171 BPM" }] };
-    if (command === "remote_request" && a.path === "/v1/ai/chat") return answer(a.body);
-    if (command === "project_match_open") return { status: "closed", live: false, restart: false, project: null };
-    if (command === "assistant_history_list") return [];
-    return null;
-  });
+  answers({ "/v1/ai/web/search": (b) => ({ query: b.query, queries: [b.query, ...(b.more as string[])], results: [PAGE], summary: "F minor", provider: "tavily" }) });
   answer = async (body) => {
-    if (!body.toolRounds?.length) return body.skills?.includes("web_search") ? { skills: [{ name: "web_search", args: { query: "Blinding Lights key bpm" }, effect: "read" }] } : { say: "ไม่พบข้อมูลนี้ จึงจะไม่เดา", blocks: [], followUps: [], checked: "ok" };
-    const ref = body.toolRounds[0]!.results[0]!.refs![0]!;
-    return { say: "เว็บบอกว่า F minor", blocks: [{ type: "sources", ref }], followUps: [], checked: "ok", verified: { ok: true } };
+    if (!body.toolRounds?.length) return body.skills?.includes("web_search") ? { skills: [want("web_search", { query: "Blinding Lights key bpm", more: ["คีย์เพลง Blinding Lights"], read: 1 })] } : { say: "ไม่พบข้อมูลนี้ จึงจะไม่เดา", blocks: [], followUps: [], checked: "ok" };
+    return { say: "เว็บบอกว่า F minor", blocks: [{ type: "sources", refs: refsOf(body).filter((r) => r.startsWith("page:")) }], followUps: [], checked: "ok", verified: { ok: true } };
   };
 }
 
@@ -210,12 +217,199 @@ it("does not offer the web when the server does not allow it", async () => {
   expect(asked()[0]!.skills).not.toContain("web_search");
 });
 
-it("searches the web when allowed, lists the real pages it used and shows the second check", async () => {
+it("searches the web in several wordings, lists the pages it read and keeps their text out of the history", async () => {
   webServer();
   await open({ aiWeb: true });
   await ask("Blinding Lights key");
-  await screen.findByText(t("Sources"));
+  await screen.findByText(`${t("Sources")} (1)`);
   expect(asked()[0]!.skills).toContain("web_search");
-  expect(screen.getByText("Song key and BPM database")).toBeTruthy();
+  expect(sent("remote_request").find((a) => a.path === "/v1/ai/web/search")!.body).toEqual({ query: "Blinding Lights key bpm", more: ["คีย์เพลง Blinding Lights"], read: 1, fresh: false });
+  expect(asked()[1]!.toolRounds![0]!.results[0]!.data).toMatchObject({ summary: "F minor", pages: [{ url: PAGE.url, text: PAGE.text }] });
+  expect(screen.getByText(PAGE.title)).toBeTruthy();
+  expect(screen.getByText(new RegExp(t("read in full")))).toBeTruthy();
   expect(screen.getByText(t("A second AI checked this answer against the sources."))).toBeTruthy();
+  const saved = JSON.stringify(sent("assistant_history_save"));
+  expect(saved).toContain(PAGE.url);
+  expect(saved).not.toContain("SECRET PAGE TEXT");
+});
+
+it("shows each step from the moment it starts, and folds them away with the answer", async () => {
+  let found = (_: unknown) => {};
+  answers({ "/v1/ai/web/search": () => new Promise((done) => { found = done; }) });
+  answer = async (body) => (body.toolRounds?.length ? { say: "พบแล้ว", blocks: [], followUps: [] } : { skills: [want("web_search", { query: "ดาวหาง" }), want("key_info", { key: "A minor" })] });
+  await open({ aiWeb: true });
+  await ask("comet");
+  // The quick skill is done while the slow one still runs: they do not wait for each other.
+  const slow = (await screen.findByText("ดาวหาง")).closest("li")!;
+  await waitFor(() => expect(screen.getByText("A minor").closest("li")!.className).toBe("is-ok"));
+  expect(slow.className).toBe("is-running");
+  expect(screen.getByRole("status").textContent).toContain(t("Looking it up"));
+  found({ query: "ดาวหาง", results: [] });
+  await screen.findByText("พบแล้ว");
+  expect(screen.getByText(`${t("What the assistant did")} (2)`).closest("details")!.open).toBe(false);
+  expect(asked()[1]!.toolRounds![0]!.results.map((r) => r.ok)).toEqual([true, true]);
+});
+
+const SONG = { ref: "song:7", id: 7, title: "Blinding Lights", artist: "The Weeknd", cover: "https://cdn.example/c.jpg" };
+const songs = { music_find_song: () => ({ songs: [SONG] }), music_song: () => ({ ...SONG, bpm: 171 }) };
+
+it("compares a song's key across sources that do not copy each other, and shows who says what", async () => {
+  const copies = ["tunebat.com", "songbpm.com"].map((site) => ({ title: "Key & BPM for Blinding Lights by The Weeknd", url: `https://${site}/x`, text: "C♯/D♭ Major, 171 BPM" }));
+  answers({
+    ...songs,
+    music_analyze_preview: () => ({ bpm: 171.2, key: "F minor", keySecond: "C# major", keyConfidence: 0.8 }),
+    "/v1/ai/web/search": () => ({ query: "q", results: [...copies, { title: "Blinding Lights - Wikipedia", url: "https://en.wikipedia.org/wiki/Blinding_Lights", text: "a song by the Weeknd, written in the key of F minor with a tempo of 171 beats per minute" }] }),
+  });
+  answer = async (body) => {
+    const rounds = body.toolRounds!.length;
+    if (rounds === 0) return { skills: [want("find_song", { query: "Blinding Lights" })] };
+    if (rounds === 1) return { skills: [want("song_key", { song: "song:7" })] };
+    return { say: "คีย์ F minor", blocks: [{ type: "songkey", ref: refsOf(body).find((r) => r.startsWith("songkey:")) }], followUps: [], checked: "ok" };
+  };
+  await open({ aiWeb: true });
+  await ask("Blinding Lights key");
+  await screen.findByText(t("Key and BPM, compared"));
+  const data = asked()[2]!.toolRounds![1]!.results[0]!.data!;
+  expect(data).toMatchObject({ key: { key: "F minor", camelot: "4A", sure: "high", others: [{ key: "Db major", by: ["tunebat.com", "songbpm.com"] }] }, bpm: { bpm: 171, sure: "high" }, deezerBpm: 171 });
+  expect(screen.getAllByText(t("Sources agree"))).toHaveLength(2);
+  const row = (name: string) => screen.getByRole("row", { name: new RegExp(name.replace(".", "\\.")) }).textContent;
+  expect(row("wikipedia.org")).toContain("F minor");
+  expect(row("tunebat.com")).toContain("Db major");
+  expect(screen.getAllByLabelText(t("says otherwise"))).toHaveLength(2);
+});
+
+it("still answers about a key without the web or a preview, and says what is missing", async () => {
+  answers({ ...songs, music_analyze_preview: () => { throw new Error("This song has no preview"); } });
+  answer = async (body) => (["find_song", "song_key"][body.toolRounds!.length] ? { skills: [want(["find_song", "song_key"][body.toolRounds!.length]!, { query: "x", song: "song:7" })] } : { say: "ยังไม่พบคีย์", blocks: [], followUps: [] });
+  await open();
+  await ask("key?");
+  await screen.findByText("ยังไม่พบคีย์");
+  const data = asked()[2]!.toolRounds![1]!.results[0]!.data!;
+  expect(data).toMatchObject({ key: "no source states a key", bpm: { bpm: 171, sure: "low" }, measuredHere: null });
+  expect(JSON.stringify(data.notes)).toMatch(/no preview.*web search is off/);
+});
+
+it("works numbers out instead of leaving them to the model", async () => {
+  answer = async (body) => (body.toolRounds?.length ? { say: "ได้ผลแล้ว", blocks: refsOf(body).map((ref) => ({ type: ref.split(":")[0], ref })), followUps: [] } : { skills: [want("calculate", { expression: "60000 / 128" }), want("convert_units", { value: 1, from: "ไร่", to: "ตารางเมตร" }), want("note_info", { hz: 50 }), want("calculate", { expression: "2 / 0" })] });
+  await open();
+  await ask("sums");
+  await screen.findByText("= 468.75");
+  expect(screen.getByText("= 1,600 ตารางเมตร")).toBeTruthy();
+  expect(screen.getByRole("img", { name: "G1" })).toBeTruthy();
+  const results = asked()[1]!.toolRounds![0]!.results as { ok: boolean; error?: string }[];
+  expect(results.map((r) => r.ok)).toEqual([true, true, true, false]);
+  expect(results[3]!.error).toBe("Cannot divide by zero");
+});
+
+it("really opens pages, plays sounds and shows searches when asked to", async () => {
+  answer = async (body) => {
+    const refs = refsOf(body);
+    if (body.toolRounds!.length === 0) return { skills: [want("search_sounds", { title: "Kicks", types: ["kick"] })] };
+    if (body.toolRounds!.length === 1) return { skills: [want("play", { item: refs.find((r) => r.startsWith("sound:")) }, "show"), want("show_in_library", { search: refs.find((r) => r.startsWith("search:")) }, "show"), want("open_page", { page: "stems" }, "show"), want("play", { item: "sound:made-up" }, "show")] };
+    return { say: "เปิดให้แล้ว", blocks: [], followUps: [] };
+  };
+  await open();
+  await ask("play a kick");
+  await screen.findByText("เปิดให้แล้ว");
+  expect(w.play).toHaveBeenCalledTimes(1);
+  expect(w.play).toHaveBeenCalledWith(kick);
+  expect(w.navigate.mock.calls).toEqual([["library"], ["stems"]]);
+  expect(asked()[2]!.toolRounds![1]!.results.map((r) => r.ok)).toEqual([true, true, true, false]);
+});
+
+const PNG = "data:image/png;base64,iVBORw0KGgo=";
+it("makes a picture only when asked to, keeps it on this computer and saves it where the user chooses", async () => {
+  answers({ "/v1/ai/image": () => ({ prompt: "a sea", images: [{ src: PNG }], model: "m" }), assistant_picture_save: () => "/Users/me/sea.png" });
+  answer = async () => ({ say: "กดปุ่มเพื่อสร้างรูป", blocks: [{ type: "action", label: "สร้างปก", call: want("make_image", { prompt: "a calm sea", size: "1024x1024" }, "confirm") }], followUps: [] });
+  await open({ aiImages: true });
+  await ask("cover art");
+  const button = await screen.findByRole("button", { name: "สร้างปก" });
+  expect(sent("remote_request").some((a) => a.path === "/v1/ai/image")).toBe(false);
+  await userEvent.click(button);
+  const image = (await screen.findByRole("img", { name: "a calm sea" })) as HTMLImageElement;
+  expect(image.src).toBe(PNG);
+  const [kept] = sent("assistant_picture_keep") as unknown as { account: string; name: string; src: string }[];
+  const saved = sent("assistant_history_save").at(-1) as unknown as { conversation: { id: string } };
+  expect(kept).toMatchObject({ account: "u1", src: PNG });
+  expect(kept!.name.startsWith(`${saved.conversation.id}-`)).toBe(true);
+  expect(JSON.stringify(saved)).toContain(kept!.name);
+  expect(JSON.stringify(saved)).not.toContain("base64");
+  await userEvent.click(screen.getByRole("button", { name: t("Save picture") }));
+  await waitFor(() => expect(w.notify).toHaveBeenCalledWith(t("Picture saved")));
+  expect(screen.getByRole("button", { name: t("Make another one") })).toBeTruthy();
+});
+
+it("opens an old conversation with its steps, sources and pictures", async () => {
+  answers({
+    assistant_history_open: () => ({
+      id: "c1", sounds: [], items: [["web:1", { query: "old", pages: [{ ref: "page:1.1", title: "An old page", url: "https://old.example/a", snippet: "" }] }]],
+      turns: [{ question: "q", steps: [{ name: "web_search", state: "ok", detail: "old" }], answer: { text: "คำตอบเก่า", found: [], followUps: [], blocks: [{ type: "sources", ref: "web:1" }, { type: "action", call: want("make_image", { prompt: "p" }, "confirm"), outcome: { status: "done", note: "ok", pictures: ["c1-1", "c1-2"] } }] } }],
+    }),
+    assistant_picture_open: (a) => { if (a.name === "c1-2") throw new Error("This picture is no longer on this computer"); return PNG; },
+  });
+  await open();
+  await openHistory("c1");
+  await screen.findByText("คำตอบเก่า");
+  expect(screen.getByText("An old page")).toBeTruthy();
+  expect(screen.getByText(`${t("What the assistant did")} (1)`)).toBeTruthy();
+  expect(((await screen.findByRole("img", { name: "p" })) as HTMLImageElement).src).toBe(PNG);
+  expect(await screen.findByText(t("This picture is no longer on this computer"))).toBeTruthy();
+});
+
+it("asks before deleting the whole history", async () => {
+  answers({ assistant_history_list: () => [{ id: "c1", title: "Old question", updated: 1_798_700_000_000, turns: 2 }] });
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: t("History") }));
+  await screen.findByText("Old question");
+  await userEvent.click(screen.getByRole("button", { name: t("Delete all") }));
+  expect(sent("assistant_history_clear")).toHaveLength(0);
+  await userEvent.click(screen.getByRole("button", { name: t("Cancel") }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: t("Delete all") }));
+  await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: t("Delete all") }));
+  await waitFor(() => expect(sent("assistant_history_clear")).toEqual([{ account: "u1" }]));
+});
+
+it("tries again from the results it already has, then from nothing", async () => {
+  let up = false;
+  answer = async (body) => {
+    if (!body.toolRounds!.length) return { skills: [want("key_info", { key: "A minor" })] };
+    if (!up) throw new Error("The model returned an answer the server cannot use");
+    return { say: "8A", blocks: [], followUps: [] };
+  };
+  await open();
+  await ask("key");
+  await userEvent.click(await screen.findByRole("button", { name: t("Try again") }));
+  await screen.findByRole("alert");
+  expect(asked().map((b) => b.toolRounds!.length)).toEqual([0, 1, 1]);
+  up = true;
+  await userEvent.click(screen.getByRole("button", { name: t("Try again") }));
+  await screen.findByText("8A");
+  expect(asked().map((b) => b.toolRounds!.length)).toEqual([0, 1, 1, 0, 1]);
+});
+
+it("tells a follow-up what was shown before, without the names of the user's own files", async () => {
+  search = () => ({ samples: [kick, { ...kick, id: "own1", name: "My secret take", source: "local" }], total: 2 });
+  answers(songs);
+  answer = async (body) => {
+    if (body.messages.length > 1) return { say: "ได้เลย", blocks: [], followUps: [] };
+    return body.toolRounds?.length ? { say: "นี่ครับ", blocks: refsOf(body).filter((r) => /^(search|songs):/.test(r)).map((ref) => ({ type: ref.split(":")[0] === "songs" ? "songs" : "sounds", ref })), followUps: [] } : { skills: [want("find_song", { query: "Blinding Lights" }), want("search_sounds", { title: "Kicks", types: ["kick"] })] };
+  };
+  await open();
+  await ask("songs and kicks");
+  await screen.findByText("นี่ครับ");
+  await ask("download it");
+  await screen.findByText("ได้เลย");
+  const { earlier } = asked().at(-1)!.context as { earlier: string[] };
+  expect(asked()[0]!.context).not.toHaveProperty("earlier", expect.anything());
+  expect(earlier).toEqual(expect.arrayContaining(["song:7 = Blinding Lights, The Weeknd", "sound:k1 = Tight Kick", "sound:own1 = a sound of their own"]));
+  expect(JSON.stringify(asked())).not.toContain("My secret take");
+});
+
+it("draws lists as lists and the whole answer for screen readers", async () => {
+  answer = async () => ({ say: "ทำตามนี้\n1. เปิดหน้า Stems\n2. เลือกไฟล์\n- ใช้ WAV จะดีที่สุด", blocks: [], followUps: [] });
+  await open();
+  await ask("how");
+  const items = await screen.findAllByRole("listitem");
+  expect(items.map((li) => li.textContent)).toEqual(["เปิดหน้า Stems", "เลือกไฟล์", "ใช้ WAV จะดีที่สุด"]);
 });
