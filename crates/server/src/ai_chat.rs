@@ -660,7 +660,7 @@ pub(crate) async fn answer_step(s: &AppState, key: String, model: String, settin
     if answer.say.is_empty() && answer.blocks.is_empty() {
         answer.say = NOT_FOUND.into();
     }
-    let pages = skills::sources(&answer.sources, rounds);
+    let pages = if answer.sources.is_empty() && skills::found_nothing(&answer.say) { Vec::new() } else { skills::sources(&answer.sources, rounds) };
     if !pages.is_empty() {
         answer.blocks.push(json!({ "type": "sources", "refs": pages }));
     }

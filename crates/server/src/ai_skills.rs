@@ -422,6 +422,12 @@ pub fn not_found(say: &str) -> bool {
     R.get_or_init(|| Regex::new(r"(?i)ไม่พบ|ไม่เจอ|ไม่มีข้อมูล|ไม่ปรากฏ|ไม่มีหลักฐาน|ไม่แน่ชัด|ไม่ได้ระบุ|not found|no information").unwrap()).is_match(say)
 }
 
+/// Whether an answer opens by saying so: the pages looked through on the way
+/// are then not what it rests on.
+pub fn found_nothing(say: &str) -> bool {
+    not_found(&say.trim_start().chars().take(40).collect::<String>())
+}
+
 /// The pages a result holds, and whether each was read in full.
 fn pages_of(result: &Value) -> Vec<(&str, bool)> {
     let data = &result["data"];
@@ -1115,6 +1121,7 @@ mod tests {
         assert!(!asks_for_facts("หา kick แน่นๆ") && !asks_for_facts("show me drums"), "\"show\" is not \"how\"");
         assert!(asks_for_now("ราคา FL Studio") && !asks_for_now("ใครแต่งเพลงนี้"));
         assert!(not_found("ค้นแล้วไม่พบข้อมูลเพลงนี้") && !not_found("เจอแล้ว"));
+        assert!(found_nothing("ไม่เจอข้อมูลของเพลงนี้เลย จึงบอกปีไม่ได้") && !found_nothing("FL Studio 2026 ออกเมื่อเดือนธันวาคม 2026 ตามหน้าเว็บของผู้ผลิต แต่ไม่พบราคาไทย"));
     }
 
     #[test]
