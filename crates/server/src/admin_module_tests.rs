@@ -708,6 +708,12 @@ async fn the_ai_router_names_a_pack_genre_and_its_key_stays_on_the_server() {
         assert_eq!(answer["verified"], if checked == "cut" { Value::Null } else { json!({"ok": true, "problem": ""}) }, "{question}");
     }
 
+    // A long look around sends a lot back: it is cut for the model, not refused.
+    let mut rounds = read.as_array().unwrap().clone();
+    rounds.push(json!({"calls": [{"name": "web_search", "args": {}}], "results": [{"ok": true, "refs": ["web:2"], "data": {"pages": [{"ref": "page:2.1", "text": "ทะเล ".repeat(150_000)}]}}]}));
+    let (status, answer) = call(&s, "POST", "/v1/ai/chat", CUSTOMER, ask("TEST-KEY คีย์อะไร", json!(rounds))).await;
+    assert_eq!((status, &answer["checked"]), (StatusCode::OK, &json!("ok")), "{answer}");
+
     // The web: the service without an account is passed over, this network is never offered.
     let search = json!({"query": "Test Song key bpm", "more": ["Test Song camelot"], "read": 1});
     let (status, found) = call(&s, "POST", "/v1/ai/web/search", CUSTOMER, search.clone()).await;
