@@ -581,7 +581,7 @@ fn has_words(url: &str) -> bool {
 
 /// The parts of a page that speak about what was searched, in their order,
 /// after how it begins: the answer is rarely in a long page's first lines.
-fn best_parts(text: &str, queries: &[String], max: usize) -> String {
+pub(crate) fn best_parts(text: &str, queries: &[String], max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

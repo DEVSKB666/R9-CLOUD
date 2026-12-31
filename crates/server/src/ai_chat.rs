@@ -435,15 +435,7 @@ impl Step<'_> {
         if say.is_empty() || crate::ai_web::chosen(&self.settings, "verifierModel") == crate::ai_web::OFF {
             return None;
         }
-        let results: String = crate::ai_skills::rounds_for_model(self.rounds)
-            .iter()
-            .filter(|m| m["role"] == "user")
-            .filter_map(|m| m["content"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .chars()
-            .take(40_000)
-            .collect();
+        let results = crate::ai_skills::rounds_for_model(self.rounds, crate::ai_skills::TO_CHECK_WITH).iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
         let hint = if unknown.is_empty() { String::new() } else { format!("A text search did not find these in the results, so look at them first: {}. ", unknown.join(", ")) };
         let ask = format!(
             "[QUESTION]\n{}\n{results}\n[ANSWER]\n{say}\n\n\
@@ -525,7 +517,7 @@ pub(crate) async fn answer_step(s: &AppState, key: String, model: String, settin
     }
     let known = known_line(&input.context, chrono::Utc::now());
     let refs_note = if refs.is_empty() { String::new() } else { format!("Refs you may point at: {}.\n", refs.join(", ")) };
-    messages.extend(skills::rounds_for_model(rounds));
+    messages.extend(skills::rounds_for_model(rounds, skills::TO_WRITE_FROM));
     let system = skills::instructions(offered, &known, rounds.len(), &refs_note);
     // Who may write the answer, the best first. Planning (choosing skills) is
     // done by the same model, or by the one Admin chose for it.

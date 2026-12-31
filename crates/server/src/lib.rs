@@ -682,7 +682,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/projects/{id}/archive", get(projects::user_archive))
         .route("/v1/collections/featured", get(ai_studio::featured))
         .route("/v1/ai/search", post(ai_jobs::search))
-        .route("/v1/ai/chat", post(ai_chat::chat))
+        // A long look around sends every page it read back with the question.
+        .route("/v1/ai/chat", post(ai_chat::chat).layer(DefaultBodyLimit::max(4 * 1024 * 1024)))
         .route("/v1/ai/chat/feedback", post(ai_chat::feedback))
         .route("/v1/ai/web/search", post(ai_web::search))
         .route("/v1/ai/web/read", post(ai_web::read))
