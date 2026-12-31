@@ -182,15 +182,21 @@ fn search_chain(chosen: &str, offers: &Offers) -> Vec<String> {
     out
 }
 
-/// The picture model: Admin's choice, else the best 9router lists.
-fn picture_model(chosen: &str, offers: &Offers) -> Option<String> {
+/// Picture models in turn: Admin's choice alone, else all 9router lists, the
+/// ones that follow a description best first.
+fn picture_chain(chosen: &str, offers: &Offers) -> Vec<String> {
     if chosen == OFF {
-        return None;
+        return Vec::new();
     }
     if !chosen.is_empty() {
-        return Some(chosen.to_owned());
+        return vec![chosen.to_owned()];
     }
-    PICTURE_ORDER.iter().find_map(|part| offers.image.iter().find(|m| m.to_lowercase().contains(part))).or(offers.image.first()).cloned()
+    let mut out = Vec::new();
+    for part in PICTURE_ORDER {
+        offers.image.iter().filter(|m| m.to_lowercase().contains(part)).for_each(|m| push_new(&mut out, m));
+    }
+    offers.image.iter().for_each(|m| push_new(&mut out, m));
+    out
 }
 
 fn family(model: &str) -> &'static str {
@@ -213,21 +219,35 @@ fn checker_chain(chosen: &str, writer: &str, offers: &Offers) -> Vec<String> {
         if *maker == own {
             continue;
         }
-        let mut found: Vec<&String> = offers
-            .chat
-            .iter()
-            .filter(|m| {
-                let id = m.to_lowercase();
-                m.as_str() != writer && id.contains(maker) && id.contains(size) && !["image", "tts", "audio", "live", "embed"].iter().any(|x| id.contains(x))
-            })
-            .collect();
-        // The newest version has the highest name.
-        found.sort_by(|a, b| b.cmp(a));
-        if let Some(best) = found.first() {
-            push_new(&mut out, best);
-        }
+        newest_of(maker, size, offers).iter().filter(|m| m.as_str() != writer).for_each(|m| push_new(&mut out, m));
     }
     out
+}
+
+/// The newest chat model of a maker and size, from each provider that has one.
+fn newest_of(maker: &str, size: &str, offers: &Offers) -> Vec<String> {
+    let name = |m: &str| m.rsplit('/').next().unwrap_or(m).to_lowercase();
+    let mut found: Vec<&String> = offers
+        .chat
+        .iter()
+        .filter(|m| {
+            let id = m.to_lowercase();
+            id.contains(maker) && name(m).contains(size) && !["image", "tts", "audio", "live", "embed"].iter().any(|x| id.contains(x))
+        })
+        .collect();
+    // The newest version has the highest name.
+    found.sort_by(|a, b| name(b).cmp(&name(a)));
+    let mut providers: Vec<&str> = Vec::new();
+    found
+        .into_iter()
+        .filter(|m| {
+            let provider = m.split('/').next().unwrap_or_default();
+            let first = !providers.contains(&provider);
+            providers.push(provider);
+            first
+        })
+        .cloned()
+        .collect()
 }
 
 /// What Admin wrote for `job`: a model or provider, `none` for a job that can
@@ -243,11 +263,37 @@ fn resting() -> &'static Mutex<HashMap<String, Instant>> {
     static R: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     R.get_or_init(Default::default)
 }
-fn rest(job: &str, name: &str) {
-    resting().lock().unwrap_or_else(|e| e.into_inner()).insert(format!("{job} {name}"), Instant::now() + Duration::from_secs(300));
+/// How long something that failed is left alone, and whether its provider's
+/// other models are too: no account, no credit or no right to the job is the
+/// account's trouble, not the model's.
+fn rest_after(error: &anyhow::Error) -> (Duration, bool) {
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let Some(refused) = error.downcast_ref::<ai_router::Refused>() else { return (minutes(5), false) };
+    let said = refused.said.to_lowercase();
+    // What the model's own provider answered is in the text: "[gemini/x] [402]: …".
+    let is = |code: u16| refused.status.as_u16() == code || said.contains(&format!("[{code}]"));
+    if is(401) || is(402) || is(403) || said.contains("no active credentials") {
+        (minutes(60), true)
+    } else if is(429) {
+        (minutes(15), false)
+    } else {
+        (minutes(5), false)
+    }
+}
+fn rest(job: &str, name: &str, error: &anyhow::Error) {
+    let (time, whole_provider) = rest_after(error);
+    let until = Instant::now() + time;
+    let mut held = resting().lock().unwrap_or_else(|e| e.into_inner());
+    held.insert(format!("{job} {name}"), until);
+    if let Some((provider, _)) = name.split_once('/').filter(|_| whole_provider) {
+        held.insert(format!("{job} {provider}/"), until);
+    }
 }
 fn rests(job: &str, name: &str) -> bool {
-    resting().lock().unwrap_or_else(|e| e.into_inner()).get(&format!("{job} {name}")).is_some_and(|until| Instant::now() < *until)
+    let held = resting().lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let down = |key: String| held.get(&key).is_some_and(|until| now < *until);
+    down(format!("{job} {name}")) || name.split_once('/').is_some_and(|(provider, _)| down(format!("{job} {provider}/")))
 }
 /// `chain` without the ones resting; all of it when every one is.
 fn awake(job: &str, chain: Vec<String>) -> Vec<String> {
@@ -255,15 +301,15 @@ fn awake(job: &str, chain: Vec<String>) -> Vec<String> {
     if up.is_empty() { chain } else { up }
 }
 
-/// A model to read an answer against its sources, when there is one to ask.
-pub(crate) async fn checker(s: &AppState, key: &str, settings: &Value, writer: &str) -> Option<String> {
+/// Models to read an answer against its sources, in the order to ask them.
+pub(crate) async fn checkers(s: &AppState, key: &str, settings: &Value, writer: &str) -> Vec<String> {
     let chosen = chosen(settings, "verifierModel");
     let offers = if chosen.is_empty() { offers(s, key).await } else { Offers::default() };
-    checker_chain(&chosen, writer, &offers).into_iter().find(|m| !rests("check", m))
+    checker_chain(&chosen, writer, &offers).into_iter().filter(|m| !rests("check", m)).collect()
 }
-/// The model could not read the answer: ask another one for a while.
-pub(crate) fn checker_failed(model: &str) {
-    rest("check", model);
+/// The model could not read the answer: others are asked for a while.
+pub(crate) fn checker_failed(model: &str, error: &anyhow::Error) {
+    rest("check", model, error);
 }
 
 /// Whether a picture could be made now. The app's status waits on this, so not for long.
@@ -276,7 +322,7 @@ pub(crate) async fn pictures_ready(s: &AppState, settings: &Value) -> bool {
         return true;
     }
     let Ok(Some(key)) = ai_router::key(s).await else { return false };
-    tokio::time::timeout(Duration::from_secs(3), offers(s, &key)).await.is_ok_and(|o| !o.image.is_empty())
+    tokio::time::timeout(Duration::from_secs(3), offers(s, &key)).await.is_ok_and(|o| picture_chain("", &o).iter().any(|m| !rests("image", m)))
 }
 
 /// For Admin: what 9router offers per job, and who does each now.
@@ -296,7 +342,7 @@ pub(crate) async fn jobs(s: &AppState, key: &str, chat_model: &str) -> Value {
             "verifierModel": checker_chain(&chosen(&settings, "verifierModel"), chat_model, &offers).into_iter().find(|m| !rests("check", m)),
             "searchModel": search.first().map(String::as_str).unwrap_or("wikipedia"),
             "fetchModel": Some(chosen(&settings, "fetchModel")).filter(|m| !m.is_empty()).unwrap_or_else(|| "direct".into()),
-            "imageModel": picture_model(&chosen(&settings, "imageModel"), &offers),
+            "imageModel": awake("image", picture_chain(&chosen(&settings, "imageModel"), &offers)).first(),
         },
     })
 }
@@ -376,7 +422,7 @@ pub(crate) async fn search_web(s: &AppState, key: &str, query: &str, fresh: bool
             }
             Err(error) => {
                 tracing::warn!(%provider, %error, "web search provider failed; trying the next one");
-                rest("search", &provider);
+                rest("search", &provider, &error);
             }
         }
     }
@@ -620,6 +666,8 @@ pub(crate) struct Page {
 /// One page as text: Admin's reader when one is chosen, else the page itself,
 /// else (a page that shows nothing to a plain reader) a reading service.
 pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page> {
+    // "403" may be what the page answered, not the reader: a short rest is enough.
+    let this_page = || anyhow::anyhow!("could not read this page");
     let settings = crate::admin_modules::setting(s, "ai").await;
     let chosen = chosen(&settings, "fetchModel");
     if !chosen.is_empty() && !rests("fetch", &chosen) {
@@ -628,7 +676,7 @@ pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(provider = %chosen, %error, "page reader failed; reading the page directly");
-                rest("fetch", &chosen);
+                rest("fetch", &chosen, &this_page());
             }
         }
     }
@@ -645,7 +693,7 @@ pub(crate) async fn read_page(s: &AppState, key: &str, url: &str) -> Result<Page
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%provider, %error, "page reader failed; trying the next one");
-                rest("fetch", &provider);
+                rest("fetch", &provider, &this_page());
             }
         }
     }
@@ -827,16 +875,38 @@ async fn picture_bytes(made: &Value) -> Result<Vec<u8>> {
     crate::sampledrive::bounded_body(reply, 20 * 1024 * 1024).await
 }
 
-/// Make one picture. Resolves to how the app shows it and the model that made it.
-pub(crate) async fn draw(s: &AppState, key: &str, prompt: &str, size: &str) -> Result<Option<(String, String)>> {
-    let settings = crate::admin_modules::setting(s, "ai").await;
-    let Some(model) = picture_model(&chosen(&settings, "imageModel"), &offers(s, key).await) else { return Ok(None) };
+/// One picture by one model, as the app shows it.
+async fn draw_with(s: &AppState, key: &str, model: &str, prompt: &str, size: &str, seconds: u64) -> Result<String> {
     let body = json!({ "model": model, "prompt": prompt, "n": 1, "size": size, "response_format": "b64_json" });
-    let made = post(s, key, "/images/generations", body, PICTURE_SECONDS, MAX_PICTURE_ANSWER).await?;
+    let made = post(s, key, "/images/generations", body, seconds, MAX_PICTURE_ANSWER).await?;
     let first = made["data"].as_array().and_then(|d| d.first()).context("The image model made no picture")?;
     let bytes = picture_bytes(first).await?;
-    let src = tokio::task::spawn_blocking(move || picture_src(&bytes)).await??;
-    Ok(Some((src, model)))
+    tokio::task::spawn_blocking(move || picture_src(&bytes)).await?
+}
+
+/// Make one picture, with the next model when one cannot. Resolves to how the
+/// app shows it and the model that made it; `None` when no model is set up.
+pub(crate) async fn draw(s: &AppState, key: &str, prompt: &str, size: &str) -> Result<Option<(String, String)>> {
+    let settings = crate::admin_modules::setting(s, "ai").await;
+    let chain = awake("image", picture_chain(&chosen(&settings, "imageModel"), &offers(s, key).await));
+    let started = Instant::now();
+    let mut failed = None;
+    for model in chain {
+        let left = PICTURE_SECONDS.saturating_sub(started.elapsed().as_secs());
+        // Too late for another one, or its provider just said no to this job.
+        if left < 15 || (failed.is_some() && rests("image", &model)) {
+            continue;
+        }
+        match draw_with(s, key, &model, prompt, size, left).await {
+            Ok(src) => return Ok(Some((src, model))),
+            Err(error) => {
+                tracing::warn!(%model, %error, "a picture model failed; trying the next one");
+                rest("image", &model, &error);
+                failed = Some(error);
+            }
+        }
+    }
+    failed.map_or(Ok(None), Err)
 }
 
 /// `POST /v1/ai/image`: a picture the user confirmed, for the `make_image` action.
@@ -853,7 +923,11 @@ pub async fn image(State(s): State<AppState>, crate::auth::User(user): crate::au
     let (key, _) = task_ready(&s, "chat").await?.ok_or_else(off)?;
     crate::ai_chat::check_day(&user.sub, "image", PICTURES_A_DAY)?;
     let size = input.size.as_deref().filter(|z| SIZES.contains(z)).unwrap_or("1024x1024");
-    let (src, model) = draw(&s, &key, &prompt, size).await.map_err(router_error)?.ok_or_else(not_set_up)?;
+    let failed = |error: anyhow::Error| {
+        router_error(error);
+        ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI_IMAGE_FAILED", "None of the connected models could make this picture now".into())
+    };
+    let (src, model) = draw(&s, &key, &prompt, size).await.map_err(failed)?.ok_or_else(not_set_up)?;
     Ok(Json(json!({ "prompt": prompt, "images": [{ "src": src }], "model": model })))
 }
 
@@ -918,10 +992,9 @@ mod tests {
     #[test]
     fn pictures_and_checks_are_done_by_fitting_models() {
         let o = offered();
-        assert_eq!(picture_model("", &o).as_deref(), Some("cx/gpt-image-2"));
-        assert_eq!(picture_model("ag/x", &o).as_deref(), Some("ag/x"));
-        assert_eq!(picture_model(OFF, &o), None);
-        assert_eq!(picture_model("", &Offers::default()), None);
+        assert_eq!(picture_chain("", &o), ["cx/gpt-image-2", "ag/gemini-3-flash-image"], "the next one when the best cannot");
+        assert_eq!(picture_chain("ag/x", &o), ["ag/x"], "Admin's choice alone");
+        assert!(picture_chain(OFF, &o).is_empty() && picture_chain("", &Offers::default()).is_empty());
         // The newest quick model of another family; never one that draws.
         assert_eq!(checker_chain("", "MyAgent", &o)[0], "ag/gemini-3-flash");
         assert_eq!(checker_chain("", "ag/gemini-3-pro", &o)[0], "cc/claude-haiku-4-5", "another family than the writer's");
@@ -931,16 +1004,33 @@ mod tests {
         let off = json!({"verifierModel": "none", "imageModel": " none ", "searchModel": "none"});
         assert_eq!((chosen(&off, "verifierModel").as_str(), chosen(&off, "imageModel").as_str(), chosen(&off, "searchModel").as_str(), chosen(&off, "plannerModel").as_str()), (OFF, OFF, "", ""));
         assert_eq!(checker_chain("cx/gpt-5.4", "MyAgent", &o), ["cx/gpt-5.4"]);
+        // The same model from several providers: each once, the newest by its own name.
+        let many = Offers { chat: ["openrouter/google/gemini-3-flash", "ag/gemini-3-flash", "ag/gemini-3.5-flash", "gemini/gemini-2.5-flash", "gemini/gemini-3.5-flash-live"].map(str::to_owned).into(), ..Offers::default() };
+        assert_eq!(newest_of("gemini", "flash", &many), ["ag/gemini-3.5-flash", "openrouter/google/gemini-3-flash", "gemini/gemini-2.5-flash"]);
     }
 
     #[test]
     fn a_provider_that_failed_rests_and_the_others_go_on() {
         let chain = || vec!["rest-a".to_owned(), "rest-b".to_owned()];
-        rest("test", "rest-a");
+        let late = || anyhow::anyhow!("timed out");
+        rest("test", "rest-a", &late());
         assert_eq!(awake("test", chain()), ["rest-b"]);
-        rest("test", "rest-b");
+        rest("test", "rest-b", &late());
         assert_eq!(awake("test", chain()), ["rest-a", "rest-b"], "all resting: try them anyway");
         assert_eq!(awake("other", chain()).len(), 2, "per job");
+    }
+
+    #[test]
+    fn an_account_without_the_right_rests_with_all_its_models() {
+        let said = |status: u16, said: &str| anyhow::Error::from(ai_router::Refused { status: StatusCode::from_u16(status).unwrap(), said: said.into() });
+        let models = || ["free/one", "free/two", "paid/one"].map(str::to_owned).to_vec();
+        rest("draw", "free/one", &said(403, "No account entitled to image generation"));
+        assert_eq!(awake("draw", models()), ["paid/one"]);
+        rest("read", "free/one", &said(503, "[free/one] [402]: Insufficient credits"));
+        assert_eq!(awake("read", models()), ["paid/one"], "the provider's own status counts");
+        rest("ask", "free/one", &said(429, "You exceeded your current quota"));
+        assert_eq!(awake("ask", models()), ["free/two", "paid/one"], "a quota is the model's own");
+        assert!(rest_after(&said(403, "")).0 > rest_after(&said(429, "")).0 && rest_after(&said(429, "")).0 > rest_after(&said(500, "")).0);
     }
 
     #[test]

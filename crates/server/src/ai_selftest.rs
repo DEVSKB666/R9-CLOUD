@@ -1,6 +1,7 @@
-//! `r9-cloud-server --ai-selftest [question | jobs | picture]`: ask the
-//! assistant real questions with the models set in Admin, to see what a user
-//! would get.
+//! `r9-cloud-server --ai-selftest [question | jobs | picture | models | try <model>…]`:
+//! ask the assistant real questions with the models set in Admin, to see what
+//! a user would get. `writer=`, `planner=` and `checker=` before a question ask
+//! it with other models; `models` lists them and `try` sees which answer.
 //!
 //! It runs inside the API container, where the key is, and prints the answers,
 //! the pages they rest on, what the checks did and how long each step took;
@@ -20,13 +21,30 @@ const QUESTIONS: &[&str] = &[
 ];
 
 pub async fn run(s: &AppState, only: Option<String>) -> anyhow::Result<()> {
-    let Some((key, model)) = ai_router::task_ready(s, "chat").await? else {
+    let Some((key, mut model)) = ai_router::task_ready(s, "chat").await? else {
         println!("The assistant is off: no key, no model, or today's limit is used up.");
         return Ok(());
     };
-    match only.as_deref() {
-        Some("jobs") => println!("{}", serde_json::to_string_pretty(&ai_web::jobs(s, &key, &model).await)?),
-        Some("picture") => {
+    let mut settings = crate::admin_modules::setting(s, "ai").await;
+    let asked = only.unwrap_or_default();
+    let mut words: Vec<&str> = Vec::new();
+    for word in asked.split_whitespace() {
+        match word.split_once('=') {
+            Some(("writer", m)) => model = m.to_owned(),
+            Some(("planner", m)) => settings["plannerModel"] = json!(m),
+            Some(("checker", m)) => settings["verifierModel"] = json!(m),
+            _ => words.push(word),
+        }
+    }
+    let asked = words.join(" ");
+    match words.first().copied().unwrap_or_default() {
+        "jobs" => println!("{}", serde_json::to_string_pretty(&ai_web::jobs(s, &key, &model).await)?),
+        "models" => println!("{}", ai_router::models(s, &key).await?.join("\n")),
+        "try" => {
+            let tries = words[1..].iter().map(|m| try_model(s, &key, m));
+            futures_util::future::join_all(tries).await;
+        }
+        "picture" => {
             let started = Instant::now();
             match ai_web::draw(s, &key, "A calm sea at sunset, retro synthwave album cover", "1024x1024").await {
                 Ok(Some((src, model))) => println!("picture by {model}: {} KB of {} in {:.1}s", src.len() * 3 / 4 / 1024, src.split(';').next().unwrap_or_default(), started.elapsed().as_secs_f32()),
@@ -34,17 +52,26 @@ pub async fn run(s: &AppState, only: Option<String>) -> anyhow::Result<()> {
                 Err(error) => println!("! {error:#}"),
             }
         }
-        Some(question) => ask(s, &key, &model, question).await,
-        None => {
+        "" => {
             for question in QUESTIONS {
-                ask(s, &key, &model, question).await;
+                ask(s, &key, &model, &settings, question).await;
             }
         }
+        _ => ask(s, &key, &model, &settings, &asked).await,
     }
     Ok(())
 }
 
-async fn ask(s: &AppState, key: &str, model: &str, question: &str) {
+/// Whether a model answers at all, how fast, and whether it keeps to a format.
+async fn try_model(s: &AppState, key: &str, model: &str) {
+    let started = Instant::now();
+    let ask = vec![json!({ "role": "user", "content": "Reply with JSON only: {\"ok\": true, \"thai\": \"<the word for sea in Thai>\"}" })];
+    let said = ai_router::converse_within(s, key, model, "You follow the format exactly.", ask, 400, 40).await;
+    let said = said.unwrap_or_else(|error| format!("! {error:#}"));
+    println!("{:>5.1}s {model}: {}", started.elapsed().as_secs_f32(), said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+}
+
+async fn ask(s: &AppState, key: &str, model: &str, settings: &Value, question: &str) {
     println!("\n=== {question}");
     let offered = ["web_search", "read_page", "make_image"].map(str::to_owned);
     let mut rounds: Vec<ai_skills::ToolRound> = Vec::new();
@@ -54,7 +81,7 @@ async fn ask(s: &AppState, key: &str, model: &str, question: &str) {
         let started = Instant::now();
         let input = ai_chat::Input::question(question, rounds.clone());
         let messages = vec![json!({ "role": "user", "content": question })];
-        let reply = match ai_chat::answer_step(s, key.to_owned(), model.to_owned(), &input, messages, &offered).await {
+        let reply = match ai_chat::answer_step(s, key.to_owned(), model.to_owned(), settings.clone(), &input, messages, &offered).await {
             Ok(reply) => reply,
             Err(error) => {
                 println!("! {} {}", error.1, error.2);

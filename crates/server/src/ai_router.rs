@@ -252,6 +252,8 @@ pub(crate) async fn converse_within(s: &AppState, api_key: &str, model: &str, sy
         "messages": all,
     });
     let data = get_json(s, api_key, "/chat/completions", Some(body), timeout).await?;
+    // A combo's name says nothing about which of its models answered.
+    tracing::debug!(asked = model, answered = data["model"].as_str().unwrap_or_default(), "AI answered");
     answer_text(&data).context("The AI router returned no answer")
 }
 
