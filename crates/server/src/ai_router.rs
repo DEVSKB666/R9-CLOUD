@@ -208,6 +208,13 @@ pub(crate) async fn converse(s: &AppState, api_key: &str, model: &str, system: &
     Ok(data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?.to_owned())
 }
 
+/// Any other 9router endpoint (web search, page reading, image generation),
+/// with the server's key. Counts as one call.
+pub(crate) async fn post(s: &AppState, api_key: &str, path: &str, body: Value, timeout: u64) -> Result<Value> {
+    record_call(s).await?;
+    get_json(s, api_key, path, Some(body), timeout).await
+}
+
 const DAY_MS: i64 = 86_400_000;
 
 /// AI calls made today (UTC).

@@ -93,6 +93,10 @@ pub const SKILLS: &[Skill] = &[
         args: &[("chords", Arg::List(16)), ("semitones", Arg::Number(-12.0, 12.0)), ("fromKey", Arg::Text(20)), ("toKey", Arg::Text(20))] },
     Skill { name: "make_chords", effect: Effect::Read, about: "a four-bar progression in a key and style, made by the app's chord engine", args: &[("key", Arg::Text(20)), ("style", Arg::OneOf(STYLES)), ("variation", Arg::Number(0.0, 9.0))] },
     Skill { name: "app_help", effect: Effect::Read, about: "how to do something in R9 CLOUD, from the app's guide", args: &[("topic", Arg::OneOf(TOPICS))] },
+    Skill { name: "web_search", effect: Effect::Read, about: "search the web for anything (facts, news, people, places, songs, gear, how-tos); returns pages with titles, links and snippets. Search in English or Thai, whichever finds better sources; for a song's key or BPM search several sites",
+        args: &[("query", Arg::Text(200)), ("fresh", Arg::Bool)] },
+    Skill { name: "read_page", effect: Effect::Read, about: "read one page web_search returned, as text, to check a fact in full", args: &[("page", Arg::Ref)] },
+    Skill { name: "make_image", effect: Effect::Confirm, about: "make a picture from a description, such as cover art; the user confirms first", args: &[("prompt", Arg::Text(1000)), ("size", Arg::OneOf(&["1024x1024", "1024x1536", "1536x1024"]))] },
     Skill { name: "play", effect: Effect::Show, about: "play a sound or a song preview a skill returned", args: &[("item", Arg::Ref)] },
     Skill { name: "open_page", effect: Effect::Show, about: "open a page of the app", args: &[("page", Arg::OneOf(PAGES))] },
     Skill { name: "show_in_library", effect: Effect::Show, about: "show a search's full results in the library", args: &[("search", Arg::Ref)] },
@@ -157,7 +161,11 @@ pub fn check_call(raw: &Value, offered: &[String], refs: &[String]) -> Option<Va
     if needs_target && skill.args.iter().all(|(_, a)| matches!(a, Arg::Ref | Arg::Refs(_) | Arg::Bool | Arg::OneOf(_))) && matches!(skill.effect, Effect::Confirm | Effect::Show) && name != "open_page" {
         return None;
     }
-    if ["similar_sounds", "song_details", "analyze_song", "similar_artists", "analyze_file"].contains(&name) && needs_target {
+    if ["similar_sounds", "song_details", "analyze_song", "similar_artists", "analyze_file", "read_page"].contains(&name) && needs_target {
+        return None;
+    }
+    // A picture needs something to make.
+    if name == "make_image" && !args.contains_key("prompt") {
         return None;
     }
     Some(json!({ "name": name, "args": args, "effect": match skill.effect { Effect::Read => "read", Effect::Show => "show", Effect::Confirm => "confirm" } }))
@@ -209,7 +217,7 @@ pub fn rounds_for_model(rounds: &[ToolRound]) -> Vec<Value> {
 
 // --------------------------------------------------------------- the answer
 
-const BLOCKS: &[&str] = &["sounds", "kit", "song", "songs", "artist", "artists", "key", "chord", "progression", "tempo", "analysis", "similar", "help", "action", "project"];
+const BLOCKS: &[&str] = &["sounds", "kit", "song", "songs", "artist", "artists", "key", "chord", "progression", "tempo", "analysis", "similar", "help", "action", "project", "sources", "image"];
 
 /// A block of the answer: a kind the app can draw and the result it shows.
 fn check_block(v: &Value, refs: &[String], calls: &[Value]) -> Option<Value> {
@@ -352,14 +360,56 @@ impl Evidence {
     }
 }
 
-/// `say` without the sentences that hold an unsupported claim.
+/// `say` without the sentences that hold an unsupported claim. Thai has no
+/// full stop: a run of Thai ends where the writer leaves a space.
 pub fn cut_claims(say: &str, claims: &[String]) -> String {
     if claims.is_empty() {
         return say.to_owned();
     }
     let sentences = Regex::new(r"[^.!?\n。]+[.!?\n。]?").unwrap();
-    let kept: Vec<&str> = sentences.find_iter(say).map(|m| m.as_str()).filter(|s| !claims.iter().any(|c| s.contains(c.as_str()))).collect();
-    kept.concat().trim().to_owned()
+    let mut kept = Vec::new();
+    for sentence in sentences.find_iter(say).map(|m| m.as_str()) {
+        if !claims.iter().any(|c| sentence.contains(c.as_str())) {
+            kept.push(sentence.to_owned());
+            continue;
+        }
+        // A Thai sentence: keep the clauses (between spaces) that hold no claim.
+        if sentence.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+            let clauses = thai_clauses(sentence);
+            let rest: Vec<&str> = clauses.iter().copied().filter(|p| !claims.iter().any(|c| p.contains(c.as_str()))).collect();
+            if !rest.is_empty() && rest.len() < clauses.len() {
+                kept.push(format!("{} ", rest.join(" ")));
+            }
+        }
+    }
+    kept.concat().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A Thai sentence split where the writer left a space, with a number and its
+/// unit ("171 BPM", "-9 LUFS") kept together so a claim stays in one clause.
+fn thai_clauses(sentence: &str) -> Vec<&str> {
+    let unit = Regex::new(r"^(?i)(bpm|ms|hz|khz|lufs|db|%|minor|major|maj|min|m)\b").unwrap();
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let bytes = sentence.as_bytes();
+    for (i, _) in sentence.match_indices(' ') {
+        let next = &sentence[i + 1..];
+        let before_digit = i > 0 && (bytes[i - 1] as char).is_ascii_digit();
+        let before_note = i > 0 && "ABCDEFG#b".contains(bytes[i - 1] as char);
+        if (before_digit || before_note) && unit.is_match(next) {
+            continue;
+        }
+        let part = sentence[start..i].trim();
+        if !part.is_empty() {
+            out.push(part);
+        }
+        start = i + 1;
+    }
+    let tail = sentence[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
 }
 
 // -------------------------------------------------------------- instructions
@@ -376,19 +426,34 @@ pub fn instructions(offered: &[String], known: &str, round: usize, refs_note: &s
         .collect::<Vec<_>>()
         .join("\n");
     let last = if round + 1 >= MAX_ROUNDS { " This is the last round: answer now with what you have." } else { "" };
+    let web = offered.iter().any(|o| o == "web_search");
+    let research = if web {
+        "RESEARCH. For any fact about the world (people, places, news, prices, gear, history, science, songs) use web_search, then read_page on the best one or two sources to check it. \
+         For a song's key or BPM, search more than one site (for example the song's name with 'key bpm'), and compare them with analyze_song on its preview; \
+         say the key only when the sources agree or the measurement backs one of them, and say plainly when they disagree. \
+         Prefer recent pages for anything that changes over time (fresh = true). Quote numbers and names exactly as the page has them. \
+         Every answer that uses the web ends with a sources block (type sources) pointing at the pages you used. "
+    } else {
+        ""
+    };
     format!(
-        "You are the music assistant in R9 CLOUD, an app for music producers. You answer anything about music, sounds, songs, keys, chords, tempo and the app.\n\
-         RULES. You never state a fact from memory: no BPM, key, year, length, chart position, loudness, millisecond or frequency unless a skill result below shows it, or the user wrote it. \
-         When you need a fact, ask for skills. When a skill finds nothing, say so plainly. When find_song returns several different songs, ask which one, do not choose. \
-         General production advice (mixing, arrangement, sound design) is fine without skills, but give no numbers or names you cannot show. \
+        "You are the assistant in R9 CLOUD, an app for music producers. You answer any question: music, sounds, songs, keys, chords, tempo, the app, and anything else in the world.\n\
+         LANGUAGE. Always reply in Thai, whatever language the question is in. Keep names of songs, artists, chords, keys and units (BPM, LUFS, ms, Hz) as they are written. \
+         Write naturally, like a knowledgeable Thai producer friend.\n\
+         RULES. You never state a fact from memory: no number, name, date, key, price or quote unless a skill result below shows it, or the user wrote it. \
+         When you need a fact, ask for skills; plan which ones first, then ask for them together when they do not depend on each other. \
+         When a skill finds nothing, say so plainly, in Thai, and never fill the gap with a guess. When find_song returns several different songs, ask which one, do not choose. \
+         General advice (mixing, arrangement, sound design, how to learn something) is fine without skills, but give no numbers or names you cannot show. \
          How the app works comes only from app_help. You cannot delete anything, sign out, or change settings. \
          Skills marked [the user confirms first] are offered as an action block; never claim you did them.\n\
+         {research}\
+         FOLLOW-UPS. Offer two or three short follow-up questions in Thai that the results make worth asking next (followUps).\n\
          SKILLS you may ask for (at most {per} per round):\n{list}\n\
          {refs_note}{known}\n\
          Reply with JSON only, one of:\n\
          {{\"skills\": [{{\"name\": \"key_info\", \"args\": {{\"key\": \"A minor\"}}}}]}}\n\
-         {{\"say\": \"short answer in the user's language (Thai or English), at most 5 sentences, no markdown\", \"blocks\": [{{\"type\": \"song\", \"ref\": \"<a ref from the results>\"}}, {{\"type\": \"action\", \"label\": \"short button text\", \"call\": {{\"name\": \"favorite\", \"args\": {{\"sounds\": [\"<ref>\"]}}}}}}], \"followUps\": [\"one short next question\"]}}\n\
-         Block types: sounds, kit, song, songs, artist, artists, key, chord, progression, tempo, analysis, similar, help, project, action. A block's ref must be one the results gave. \
+         {{\"say\": \"the answer in Thai, at most 6 sentences, no markdown\", \"blocks\": [{{\"type\": \"song\", \"ref\": \"<a ref from the results>\"}}, {{\"type\": \"sources\", \"ref\": \"<a web search ref>\"}}, {{\"type\": \"action\", \"label\": \"short Thai button text\", \"call\": {{\"name\": \"favorite\", \"args\": {{\"sounds\": [\"<ref>\"]}}}}}}], \"followUps\": [\"short next question in Thai\"]}}\n\
+         Block types: sounds, kit, song, songs, artist, artists, key, chord, progression, tempo, analysis, similar, help, project, sources, image, action. A block's ref must be one the results gave. \
          The app draws each block from the real result, so do not repeat its numbers in say unless they answer the question.{last}",
         per = MAX_SKILLS_PER_ROUND,
     )
@@ -450,6 +515,10 @@ mod tests {
         let bad = evidence.unsupported("เพลงนี้ 171 BPM อยู่ในคีย์ F minor และยาว 200 วินาที ออกปี 1999");
         assert_eq!(bad, ["1999", "200 วินาที", "F minor"]);
         assert_eq!(cut_claims("เพลงนี้ 171 BPM. อยู่ในคีย์ F minor. ฟังได้เลย", &["F minor".to_owned()]), "เพลงนี้ 171 BPM. ฟังได้เลย");
+        // Thai without full stops: only the clause with the claim goes, a number keeps its unit.
+        assert_eq!(cut_claims("เพลงนี้เร็ว 171 BPM ออกปี 1999 ฟังได้เลย", &["1999".to_owned()]), "เพลงนี้เร็ว 171 BPM ฟังได้เลย");
+        assert_eq!(cut_claims("ตามหลายเว็บ คีย์ F minor", &["F minor".to_owned()]), "ตามหลายเว็บ");
+        assert_eq!(cut_claims("คีย์ F minor", &["F minor".to_owned()]), "", "nothing left is better than a guess");
         // Rounded and Camelot forms of a fact in the results are the same fact.
         let analysed = vec![ToolRound { calls: vec![], results: vec![json!({"ok": true, "data": {"bpm": 124.4, "key": "A minor", "camelot": "8A"}})] }];
         let evidence = Evidence::new(&analysed, "", "");

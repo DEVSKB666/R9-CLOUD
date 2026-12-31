@@ -165,6 +165,15 @@ fn limiter() -> &'static Limiter {
     L.get_or_init(|| governor::RateLimiter::dashmap(governor::Quota::per_minute(std::num::NonZeroU32::new(12).unwrap())))
 }
 
+/// Web and picture requests per user and minute: 20 web, 3 pictures.
+pub(crate) fn check_rate(user: &str, job: &str) -> ApiResult<()> {
+    static WEB: OnceLock<Limiter> = OnceLock::new();
+    static IMAGE: OnceLock<Limiter> = OnceLock::new();
+    let make = |n: u32| governor::RateLimiter::dashmap(governor::Quota::per_minute(std::num::NonZeroU32::new(n).unwrap()));
+    let limiter = if job == "image" { IMAGE.get_or_init(|| make(3)) } else { WEB.get_or_init(|| make(20)) };
+    limiter.check_key(&user.to_owned()).map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many requests; try again in a minute".into()))
+}
+
 /// Count one question for this user today; false when they are at their share.
 fn take_turn(user: &str, today: i64) -> bool {
     static USED: OnceLock<Mutex<(i64, HashMap<String, i64>)>> = OnceLock::new();
@@ -258,7 +267,10 @@ async fn skills_turn(s: &AppState, user: &str, input: &Input, mut messages: Vec<
     let refs_note = if refs.is_empty() { String::new() } else { format!("Refs you may point at: {}.\n", refs.join(", ")) };
     messages.extend(skills::rounds_for_model(rounds));
     let system = skills::instructions(&offered, &known, rounds.len(), &refs_note);
-    let content = converse(s, &key, &model, &system, messages.clone(), 1400).await.map_err(router_error)?;
+    // Planning (choosing skills) and answering can use different models; both default to the chat model.
+    let planner = crate::ai_web::model_for(s, "plannerModel", &model).await;
+    let first = if rounds.len() < skills::MAX_ROUNDS { &planner } else { &model };
+    let content = converse(s, &key, first, &system, messages.clone(), 1600).await.map_err(router_error)?;
 
     if rounds.len() < skills::MAX_ROUNDS {
         let asked = skills::parse_skills(&content, &offered, &refs);
@@ -266,6 +278,12 @@ async fn skills_turn(s: &AppState, user: &str, input: &Input, mut messages: Vec<
             return Ok(json!({ "skills": asked }));
         }
     }
+    // The planner answered without more skills: the chat model writes the answer, unless it is the same model.
+    let content = if first != &model && !rounds.is_empty() {
+        converse(s, &key, &model, &system, messages.clone(), 1600).await.map_err(router_error)?
+    } else {
+        content
+    };
     let unusable = || ApiError(StatusCode::SERVICE_UNAVAILABLE, "AI_ROUTER_FAILED", "The model returned an answer the server cannot use".into());
     let mut answer = skills::parse_answer(&content, &refs, &calls).ok_or_else(unusable)?;
     let evidence = skills::Evidence::new(rounds, &question, &known);
@@ -289,9 +307,24 @@ async fn skills_turn(s: &AppState, user: &str, input: &Input, mut messages: Vec<
         }
     }
     if answer.say.is_empty() && answer.blocks.is_empty() {
-        answer.say = "I could not find that in the results, so I will not guess.".into();
+        answer.say = "ไม่พบข้อมูลนี้ในผลลัพธ์ จึงจะไม่เดาคำตอบ".into();
     }
-    Ok(json!({ "say": answer.say, "blocks": answer.blocks, "followUps": answer.follow_ups, "checked": checked }))
+    // A second model reads the answer against the same results; a disagreement is said, not hidden.
+    let verifier = crate::ai_web::model_for(s, "verifierModel", &model).await;
+    let mut verified = Value::Null;
+    if verifier != model && !rounds.is_empty() && checked != "cut" {
+        let check = json!([{ "role": "user", "content": format!(
+            "[RESULTS]\n{}\n[ANSWER]\n{}\nDoes the answer state anything the results do not support? Reply with JSON only: {{\"ok\": true}} or {{\"ok\": false, \"problem\": \"one short sentence in Thai\"}}.",
+            rounds.iter().flat_map(|r| r.results.iter().map(Value::to_string)).collect::<Vec<_>>().join("\n").chars().take(12_000).collect::<String>(),
+            answer.say
+        ) }]);
+        if let Ok(reply) = converse(s, &key, &verifier, "You check answers against evidence. Be strict and brief.", check.as_array().cloned().unwrap_or_default(), 200).await {
+            if let Some(v) = crate::ai_jobs::json_in(&reply) {
+                verified = json!({ "ok": v["ok"] != false, "problem": v["problem"].as_str().map(|p| p.chars().take(200).collect::<String>()) });
+            }
+        }
+    }
+    Ok(json!({ "say": answer.say, "blocks": answer.blocks, "followUps": answer.follow_ups, "checked": checked, "verified": verified }))
 }
 
 /// Whether the app should offer the assistant.
