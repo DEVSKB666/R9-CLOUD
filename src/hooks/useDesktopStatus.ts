@@ -23,6 +23,10 @@ type DesktopStatus = {
   flags?: Record<string, boolean>;
   /** The assistant can answer now: switched on in the Admin and within today's limit. */
   aiChat?: boolean;
+  /** The assistant may search the web and read pages. */
+  aiWeb?: boolean;
+  /** The assistant may make pictures (an image model is chosen in the Admin). */
+  aiImages?: boolean;
 };
 
 const READ_UNTIL = "r9.desktop-announcements.read-until";
@@ -106,6 +110,8 @@ export function useDesktopStatus() {
     serviceStatus: status?.serviceStatus ?? "ok",
     flags: status?.flags ?? {},
     aiChat: isUiPreview || status?.aiChat === true,
+    aiWeb: isUiPreview || status?.aiWeb === true,
+    aiImages: isUiPreview || status?.aiImages === true,
     announcements: (status?.announcements ?? []).map((announcement) => ({
       ...announcement,
       read: announcement.createdAt <= readUntil,

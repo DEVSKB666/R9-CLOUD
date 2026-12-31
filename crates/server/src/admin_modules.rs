@@ -796,7 +796,10 @@ fn defaults(key: &str) -> Option<Value> {
         "packs.featured" => json!({"ids": []}),
         // Which jobs the AI may do, and how many AI calls a day at most. The model
         // is chosen from the router's live list in its own endpoint.
-        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "chat": true, "collections": true, "digest": true, "dailyLimit": 500}),
+        "ai" => json!({"model": "", "genre": true, "covers": true, "sounds": true, "descriptions": true, "artists": true, "search": true, "chat": true, "collections": true, "digest": true, "dailyLimit": 500,
+            // Who does each of the assistant's jobs: a 9router model or provider, "" to let the
+            // server choose from what 9router offers (`crate::ai_web`), "none" to leave the job out.
+            "plannerModel": "", "verifierModel": "", "searchModel": "", "fetchModel": "", "imageModel": "", "webSearch": true, "images": true}),
         _ => return None,
     })
 }
@@ -857,6 +860,15 @@ fn validate(key: &str, value: &Value) -> ApiResult<()> {
             if obj.get("dailyLimit").and_then(Value::as_i64).is_some_and(|n| !(0..=20_000).contains(&n)) {
                 return bad("Daily AI limit must be 0–20000");
             }
+            // A 9router model or provider id, "none", or empty to let the server choose.
+            for job in ["plannerModel", "verifierModel", "searchModel", "fetchModel", "imageModel"] {
+                if let Some(v) = obj.get(job) {
+                    let ok = v.as_str().is_some_and(|m| m.len() <= 200 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c)));
+                    if !ok {
+                        return bad("A model is a 9router model or provider id, or empty");
+                    }
+                }
+            }
         }
         "packs.featured" => {
             let ids = obj.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -900,13 +912,18 @@ pub async fn desktop_status(State(s): State<AppState>) -> ApiResult<impl IntoRes
         "createdAt": row.get::<i64, _>("created_at"),
     })).collect::<Vec<_>>();
     let general = setting(&s, "general").await;
+    let ai = setting(&s, "ai").await;
+    let chat = crate::ai_chat::available(&s).await;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({
         "maintenance": setting(&s, "maintenance").await,
         "supportEmail": general["supportEmail"],
         "productName": setting(&s, "branding").await["productName"],
         "featuredPackIds": setting(&s, "packs.featured").await["ids"],
         "aiSearch": crate::ai_jobs::search_available(&s).await,
-        "aiChat": crate::ai_chat::available(&s).await,
+        "aiChat": chat,
+        // What the assistant may use beyond the library: the web and pictures.
+        "aiWeb": chat && ai["webSearch"] != false,
+        "aiImages": chat && crate::ai_web::pictures_ready(&s, &ai).await,
         // The app shows a notice while R9 CLOUD is in maintenance or a core service is down.
         "serviceStatus": if setting(&s, "maintenance").await["enabled"].as_bool() == Some(true) { "maintenance" } else { crate::server_ops::service_status() },
         "announcements": announcements,

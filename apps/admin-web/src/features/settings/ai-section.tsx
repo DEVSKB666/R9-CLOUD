@@ -13,6 +13,7 @@ import { api } from "@/lib/api";
 import { formatNumber, formatRelative } from "@/lib/format";
 import { useAction } from "@/lib/mutate";
 import { AiCollections } from "./ai-collections";
+import { type JobModel, JobModels } from "./ai-models";
 import { Group, type Groups, Toggle } from "./parts";
 
 export const aiKeys = { status: ["ai", "status"] as const, models: ["ai", "models"] as const, activity: ["ai", "activity"] as const };
@@ -65,14 +66,16 @@ function ChatFeedback({ f }: { f: NonNullable<AiStatus["chatFeedback"]> }) {
 }
 
 /** The jobs the AI does, in the words a team member would use. */
-const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit">; label: string; description: string }[] = [
+const TASKS: { key: keyof Omit<Groups["ai"], "model" | "dailyLimit" | JobModel>; label: string; description: string }[] = [
   { key: "genre", label: "หาแนวเพลงของแพ็ก", description: "แพ็กที่ชื่อไม่บอกแนว AI ดูชื่อแพ็กและชื่อเสียงแล้วเลือกจากแนวที่มีในระบบ" },
   { key: "covers", label: "เลือกปกแพ็ก", description: "AI เลือกรูปปกจริงจาก Google Drive, ไฟล์ ZIP และผลค้นเว็บ พร้อมคิดคำค้นให้แม่นขึ้น" },
   { key: "sounds", label: "จัดหมวดเสียงที่ยังเป็น Other", description: "เติมเครื่องดนตรี ชนิดเสียง และแนว ให้เสียงที่ระบบแยกเองไม่ได้" },
   { key: "descriptions", label: "เขียนคำอธิบายและแท็กของแพ็ก", description: "ร่างคำอธิบายสั้นและแท็กให้แพ็กที่ยังว่าง ผู้ใช้เห็นในแอป แก้ทับได้เสมอ" },
   { key: "artists", label: "หาศิลปินของแพ็ก", description: "อ่านชื่อศิลปินจากชื่อแพ็ก ผูกกับหน้าศิลปิน หรือสร้างหน้าร่างให้ตรวจก่อนเผยแพร่" },
   { key: "search", label: "ค้นหาด้วยภาษาธรรมดาในแอป", description: "ผู้ใช้พิมพ์ประโยคธรรมดา AI แปลงเป็นตัวกรองแนว ชนิด BPM และคีย์" },
-  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามได้ทุกเรื่องเกี่ยวกับเพลง ตัวเลขทุกตัวต้องมาจากคลังเสียง Deezer การวัดเสียงในเครื่อง หรือการคำนวณ ข้อมูลที่ไม่มีหลักฐานถูกตัดออก สิ่งที่เปลี่ยนข้อมูลผู้ใช้ต้องกดยืนยัน ลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน คำถามหนึ่งใช้การเรียก AI 2-4 ครั้ง" },
+  { key: "chat", label: "ผู้ช่วยแชตในแอป", description: "ผู้ใช้ถามได้ทุกเรื่อง ผู้ช่วยตอบภาษาไทยเสมอ ตัวเลขทุกตัวต้องมาจากคลังเสียง Deezer เว็บ การวัดเสียงในเครื่อง หรือการคำนวณ ข้อมูลที่ไม่มีหลักฐานถูกตัดออก สิ่งที่เปลี่ยนข้อมูลผู้ใช้ต้องกดยืนยัน ลบอะไรไม่ได้ คนละไม่เกิน 60 คำถามต่อวัน คำถามหนึ่งใช้การเรียก AI ประมาณ 3-10 ครั้ง" },
+  { key: "webSearch", label: "ผู้ช่วยค้นเว็บและอ่านหน้าเว็บ", description: "ให้ผู้ช่วยค้นข้อมูลทั่วโลกผ่าน 9router แล้วอ่านหน้าเว็บจริงเพื่อยืนยัน ทุกคำตอบแสดงแหล่งที่มา คนละไม่เกิน 20 ครั้งต่อนาที 300 ครั้งต่อวัน" },
+  { key: "images", label: "ผู้ช่วยสร้างรูป", description: "ผู้ใช้กดยืนยันก่อนทุกครั้ง ใช้ได้เมื่อ 9router มีโมเดลสร้างรูป คนละไม่เกิน 3 รูปต่อนาที 20 รูปต่อวัน" },
   { key: "collections", label: "ร่างคอลเลกชันประจำสัปดาห์", description: "ทุกวันจันทร์ AI จัดชุดเสียงตามธีมให้ทีมตรวจ เผยแพร่เมื่อทีมกดเท่านั้น" },
   { key: "digest", label: "สรุปประจำวันทาง Discord", description: "ทุกเช้า 8 โมง ส่งสรุปผู้ใช้ใหม่ การฟัง งานของ AI และสิ่งที่ต้องจัดการ" },
 ];
@@ -289,6 +292,7 @@ export function AiSection({ value, editable, canEditCatalog }: { value: Groups["
             <Field label="เรียก AI ได้สูงสุดต่อวัน" htmlFor="ai-limit" hint="นับทุกงานรวมกัน 0 = หยุด AI ทั้งหมดชั่วคราว">
               <Input id="ai-limit" type="number" min={0} max={20000} value={d.dailyLimit} onChange={(e) => set({ dailyLimit: Math.max(0, Math.round(Number(e.target.value))) })} className="w-32" />
             </Field>
+            <JobModels value={d} onChange={set} editable={editable} />
           </>
         )}
       </Group>

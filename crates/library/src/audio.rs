@@ -469,6 +469,24 @@ pub fn analyze(audio: &Audio) -> Analysis {
 /// "A minor" / "C# major", or `None` when the profile is too flat or too close
 /// between two keys to call. `chroma[0]` is C; any non-negative weights work.
 pub fn key_from_chroma(chroma: &[f32; 12]) -> Option<String> {
+    key_scores(chroma).filter(|k| k.clear).map(|k| k.key)
+}
+
+/// A key call with how sure it is: the best key, the runner-up, and the
+/// correlation gap between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyCall {
+    pub key: String,
+    pub second: String,
+    /// Correlation of the best key with the profile, -1..1.
+    pub score: f32,
+    /// Best minus second; small means two keys fit nearly as well.
+    pub margin: f32,
+    /// Clear enough to name on its own (the rule `key_from_chroma` uses).
+    pub clear: bool,
+}
+
+fn key_scores(chroma: &[f32; 12]) -> Option<KeyCall> {
     let total = chroma.iter().sum::<f32>();
     if !(total > 0.0) {
         return None;
@@ -491,8 +509,101 @@ pub fn key_from_chroma(chroma: &[f32; 12]) -> Option<String> {
     keys.sort_by(|a, b| b.0.total_cmp(&a.0));
     let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     let pitched_bins = chroma.iter().filter(|&&v| v > 0.07).count();
-    (pitched_bins >= 3 && keys[0].0 > 0.65 && keys[0].0 - keys[1].0 > 0.08)
-        .then(|| format!("{} {}", names[keys[0].1], keys[0].2))
+    let margin = keys[0].0 - keys[1].0;
+    Some(KeyCall {
+        key: format!("{} {}", names[keys[0].1], keys[0].2),
+        second: format!("{} {}", names[keys[1].1], keys[1].2),
+        score: keys[0].0,
+        margin,
+        clear: pitched_bins >= 3 && keys[0].0 > 0.65 && margin > 0.08,
+    })
+}
+
+/// Pitch-class energy of a stretch of mono audio, from resolved spectral
+/// peaks only (as `analyze` does), normalised to sum 1.
+fn chroma_of(mono: &[f32], rate: u32) -> Option<[f32; 12]> {
+    let n = 4096;
+    if mono.len() < n * 4 {
+        return None;
+    }
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(n);
+    let mut buffer = vec![Complex::new(0.0, 0.0); n];
+    let mut chroma = [0.0_f32; 12];
+    for start in (0..mono.len().saturating_sub(n)).step_by(n) {
+        for (i, b) in buffer.iter_mut().enumerate() {
+            let v = mono[start + i];
+            *b = Complex::new(v * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()), 0.0);
+        }
+        fft.process(&mut buffer);
+        for i in 1..n / 2 - 1 {
+            let hz = i as f32 * rate as f32 / n as f32;
+            let amp = buffer[i].norm();
+            if (55.0..=5000.0).contains(&hz) && amp > buffer[i - 1].norm() && amp > buffer[i + 1].norm() {
+                let left = buffer[i - 1].norm().max(1e-9).ln();
+                let mid = amp.max(1e-9).ln();
+                let right = buffer[i + 1].norm().max(1e-9).ln();
+                let offset = (0.5 * (left - right) / (left - 2.0 * mid + right)).clamp(-0.5, 0.5);
+                let peak_hz = (i as f32 + offset) * rate as f32 / n as f32;
+                let midi = (69.0 + 12.0 * (peak_hz / 440.0).log2()).round() as i32;
+                chroma[midi.rem_euclid(12) as usize] += amp.sqrt();
+            }
+        }
+    }
+    let total = chroma.iter().sum::<f32>();
+    (total > 0.0).then(|| chroma.map(|v| v / total))
+}
+
+/// A whole song's key, read from several stretches across it rather than one,
+/// so a bridge or a quiet intro cannot decide it alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongKey {
+    /// The key the whole song's profile fits best.
+    pub key: Option<String>,
+    /// The next best key, often its relative major/minor.
+    pub second: Option<String>,
+    /// 0..1: how many stretches agree, weighted by how clearly each called it.
+    pub confidence: f32,
+    /// Stretches measured, and how many named the winning key.
+    pub windows: usize,
+    pub agreeing: usize,
+}
+
+/// Measure `windows` evenly spaced stretches of `seconds` each, sum their
+/// profiles for the song's key, and count how many stretches agree with it.
+pub fn song_key(audio: &Audio, windows: usize, seconds: f64) -> SongKey {
+    let mono = audio.mono();
+    let rate = audio.sample_rate;
+    let len = (seconds * rate as f64) as usize;
+    let windows = windows.max(1);
+    let mut total = [0.0_f32; 12];
+    let mut calls: Vec<(String, f32)> = Vec::new();
+    let usable = mono.len().saturating_sub(len);
+    for w in 0..windows {
+        let start = if windows == 1 { usable / 2 } else { usable * w / (windows - 1) };
+        let slice = &mono[start.min(mono.len())..(start + len).min(mono.len())];
+        // A silent or noisy stretch has no key to give.
+        let rms = (slice.iter().map(|v| v * v).sum::<f32>() / slice.len().max(1) as f32).sqrt();
+        if rms < 0.002 {
+            continue;
+        }
+        let Some(chroma) = chroma_of(slice, rate) else { continue };
+        for (t, c) in total.iter_mut().zip(chroma) {
+            *t += c;
+        }
+        if let Some(call) = key_scores(&chroma) {
+            calls.push((call.key, call.margin.max(0.0)));
+        }
+    }
+    let whole = key_scores(&total);
+    let Some(whole) = whole.filter(|w| w.score > 0.5) else {
+        return SongKey { key: None, second: None, confidence: 0.0, windows: calls.len(), agreeing: 0 };
+    };
+    let agreeing = calls.iter().filter(|(k, _)| *k == whole.key).count();
+    let weight: f32 = calls.iter().map(|(_, m)| m + 0.02).sum();
+    let agree_weight: f32 = calls.iter().filter(|(k, _)| *k == whole.key).map(|(_, m)| m + 0.02).sum();
+    let confidence = if weight > 0.0 { (agree_weight / weight) * (whole.margin / 0.12).min(1.0) } else { 0.0 };
+    SongKey { key: Some(whole.key), second: Some(whole.second), confidence: (confidence * 100.0).round() / 100.0, windows: calls.len(), agreeing }
 }
 
 fn estimate_bpm(mono: &[f32], rate: u32) -> Option<f64> {
@@ -610,5 +721,36 @@ mod tests {
         let mid = audio.middle(4.0);
         assert_eq!((mid.frames(), mid.samples[0], mid.samples[1]), (40, 60.0, 61.0));
         assert_eq!(audio.middle(60.0).frames(), 100, "a short track is used whole");
+    }
+
+    /// Chords of a key as sine tones, `seconds` each, at 22.05 kHz mono.
+    fn progression(chords: &[&[f32]], seconds: f32) -> Audio {
+        let rate = 22_050;
+        let per = (seconds * rate as f32) as usize;
+        let mut samples = Vec::with_capacity(per * chords.len());
+        for chord in chords {
+            for i in 0..per {
+                let t = i as f32 / rate as f32;
+                samples.push(chord.iter().map(|hz| (std::f32::consts::TAU * hz * t).sin()).sum::<f32>() * 0.15);
+            }
+        }
+        Audio { samples, sample_rate: rate, channels: 1 }
+    }
+
+    #[test]
+    fn a_song_key_comes_from_every_stretch_and_says_how_sure_it_is() {
+        // A minor: Am, F, C, G, Am (A C E / F A C / C E G / G B D), two seconds each, twice.
+        let (a, c, d, e, f, g, b): (f32, f32, f32, f32, f32, f32, f32) = (220.0, 261.63, 293.66, 329.63, 349.23, 392.0, 246.94);
+        let bars: [[f32; 3]; 5] = [[a, c, e], [f, a, c], [c, e, g], [g, b, d], [a, c, e]];
+        let chords: Vec<&[f32]> = bars.iter().chain(bars.iter()).map(|ch| ch.as_slice()).collect();
+        let song = progression(&chords, 2.0);
+        let k = song_key(&song, 5, 4.0);
+        let key = k.key.as_deref().unwrap_or_default();
+        assert!(key == "A minor" || key == "C major", "the relative pair: {k:?}");
+        assert!(k.windows >= 4 && k.agreeing >= 2, "{k:?}");
+        assert!((0.0..=1.0).contains(&k.confidence));
+        // Silence has no key at all.
+        let quiet = Audio { samples: vec![0.0; 22_050 * 10], sample_rate: 22_050, channels: 1 };
+        assert_eq!(song_key(&quiet, 5, 4.0).key, None);
     }
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod assistant_history;
+mod assistant_picture;
 mod downloader;
 mod music_info;
 mod listen_source;
@@ -917,11 +918,15 @@ fn main() {
             music_info::music_analyze_preview,
             music_info::music_play_preview,
             music_info::music_analyze_file,
+            music_info::music_open_link,
             assistant_history::assistant_history_list,
             assistant_history::assistant_history_open,
             assistant_history::assistant_history_save,
             assistant_history::assistant_history_delete,
             assistant_history::assistant_history_clear,
+            assistant_picture::assistant_picture_keep,
+            assistant_picture::assistant_picture_open,
+            assistant_picture::assistant_picture_save,
             downloader::commands::downloader_search_url,
             downloader::commands::downloader_enqueue,
             downloader::commands::downloader_list_jobs,

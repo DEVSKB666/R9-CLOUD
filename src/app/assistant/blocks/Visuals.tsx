@@ -4,6 +4,7 @@
  * the real tempo. All are SVG, sized by their viewBox, labelled for screen
  * readers, and still when motion is reduced.
  */
+import { useId } from "react";
 import { motion } from "motion/react";
 import { useEffects } from "../../../motion/EffectsProvider";
 import { t } from "../../../lib/i18n";
@@ -12,6 +13,30 @@ import { pcName } from "../../../lib/chords/theory";
 
 const WHITE = [0, 2, 4, 5, 7, 9, 11];
 const BLACK = [1, 3, 6, 8, 10];
+
+/**
+ * The assistant's mark: the app's evening sun over the sea. While it works
+ * the waves move and the sun rises with it, `height` 0 (setting) to 1.
+ */
+export function SunMark({ size = 34, height = 1, moving = false }: { size?: number; height?: number; moving?: boolean }) {
+  const id = useId();
+  const wave = "q5 -3 10 0 t10 0 t10 0 t10 0 t10 0 t10 0 t10 0 V42 H-20Z";
+  return (
+    <svg className="assist-sun" data-moving={moving} width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
+      <defs>
+        <clipPath id={`${id}c`}><circle cx="20" cy="20" r="20" /></clipPath>
+        <linearGradient id={`${id}s`} x2="0" y2="1"><stop offset="0" className="is-sky" /><stop offset=".72" className="is-glow" /></linearGradient>
+        <mask id={`${id}m`}><rect width="40" height="40" fill="#fff" />{[18, 21.4, 24.4].map((y, n) => <rect key={y} y={y} width="40" height={1 + n * 0.45} fill="#000" />)}</mask>
+      </defs>
+      <g clipPath={`url(#${id}c)`}>
+        <rect width="40" height="40" fill={`url(#${id}s)`} />
+        <g className="assist-sun-disc" style={{ transform: `translateY(${(1 - height) * 12}px)` }}><circle cx="20" cy="18" r="10.5" mask={`url(#${id}m)`} /></g>
+        <path className="assist-wave is-far" d={`M-20 27 ${wave}`} />
+        <path className="assist-wave" d={`M-20 31.5 ${wave}`} />
+      </g>
+    </svg>
+  );
+}
 
 /** Two octaves from C with the given pitch classes lit; the tonic is marked. */
 export function ScaleKeys({ pcs, tonic, flats, label }: { pcs: number[]; tonic: number; flats: boolean; label: string }) {

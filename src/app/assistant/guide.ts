@@ -186,8 +186,24 @@ export const GUIDE: GuideTopic[] = [
     id: "assistant",
     title: { th: "ผู้ช่วย AI", en: "The assistant" },
     steps: {
-      th: ["ถามเรื่องเพลง เสียง คีย์ คอร์ด BPM หรือวิธีใช้แอป", "ตัวเลขทุกตัวมาจากข้อมูลจริง: คลังของคุณ, Deezer, การวัดเสียงในเครื่อง หรือการคำนวณ ถ้าหาไม่เจอจะบอกว่าไม่พบ", "สิ่งที่เปลี่ยนข้อมูล เช่น ดาวน์โหลด ส่งคอร์ดเข้า FL หรือเพิ่มรายการโปรด ต้องกดยืนยันก่อน", "ลากไฟล์เพลงมาวางในแผงเพื่อวัด BPM คีย์ และความดัง ไฟล์ไม่ถูกอัปโหลด", "ประวัติแชตเก็บในเครื่องนี้ ลบได้จากปุ่มประวัติ"],
-      en: ["Ask about songs, sounds, keys, chords, tempo or how to use the app.", "Every number comes from real data: your library, Deezer, a measurement on this computer, or a calculation. When nothing is found it says so.", "Anything that changes something (a download, chords into FL, a favourite) waits for you to confirm.", "Drop an audio file on the panel to measure its BPM, key and loudness; it is not uploaded.", "Conversations stay on this computer; delete them from the history button."],
+      th: [
+        "ถามได้ทุกเรื่อง ทั้งเพลง เสียง คีย์ คอร์ด BPM วิธีใช้แอป และเรื่องทั่วไปที่ต้องค้นเว็บ",
+        "ข้อเท็จจริงมาจากแหล่งจริงเสมอ: คลังของคุณ, Deezer, หน้าเว็บที่กดเปิดดูได้, การวัดเสียงในเครื่อง หรือการคำนวณ ถ้าหาไม่เจอจะบอกว่าไม่พบ",
+        "ถามคีย์หรือ BPM ของเพลง จะเทียบจากหลายแหล่งให้ การ์ดบอกว่าแหล่งไหนว่าอย่างไรและแน่ใจแค่ไหน",
+        "สั่งสร้างรูปได้ เช่น ปกเพลง กดปุ่มเพื่อเริ่มสร้าง แล้วกดบันทึกรูปเพื่อเก็บเป็นไฟล์",
+        "สิ่งที่เปลี่ยนข้อมูล เช่น ดาวน์โหลด ส่งคอร์ดเข้า FL หรือเพิ่มรายการโปรด ต้องกดยืนยันก่อน",
+        "ลากไฟล์เพลงมาวางในแผงเพื่อวัด BPM คีย์ และความดัง ไฟล์ไม่ถูกอัปโหลด",
+        "ประวัติแชตและรูปที่สร้างเก็บในเครื่องนี้ ลบได้จากปุ่มประวัติ",
+      ],
+      en: [
+        "Ask about anything: songs, sounds, keys, chords, tempo, how to use the app, or any subject that needs a web search.",
+        "Facts always come from a real source: your library, Deezer, web pages you can open, a measurement on this computer, or a calculation. When nothing is found it says so.",
+        "For a song's key or BPM it compares several sources; the card shows what each one says and how sure the answer is.",
+        "It can make pictures, such as cover art: press the button to start, then Save picture to keep it as a file.",
+        "Anything that changes something (a download, chords into FL, a favourite) waits for you to confirm.",
+        "Drop an audio file on the panel to measure its BPM, key and loudness; it is not uploaded.",
+        "Conversations and the pictures made in them stay on this computer; delete them from the history button.",
+      ],
     },
   },
 ];

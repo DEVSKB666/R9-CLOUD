@@ -255,6 +255,9 @@ pub async fn lookup_now(
         .ok_or_else(ApiError::not_found)?;
     let ai = crate::ai_router::ready(&s).await?.is_some();
     let result = run_lookup(&s, &input.pack_id, &title).await.map_err(|error| {
+        if error.is::<crate::ai_router::Refused>() {
+            return crate::ai_router::router_error(error);
+        }
         if error.downcast_ref::<reqwest::Error>().is_none() {
             return error.into();
         }

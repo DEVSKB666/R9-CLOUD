@@ -3,13 +3,15 @@
  * conversation's store, never from the model's words, and says where its
  * facts came from. Actions run only when their button is pressed.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { ArrowRight, BookOpen, Check, Disc3, ExternalLink, FileAudio, Gauge, Heart, KeyRound, ListMusic, LoaderCircle, Music2, Pause, Play, Sparkles, UserRound, Wand2 } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, AudioLines, BookOpen, Calculator, Check, Disc3, ExternalLink, FileAudio, Gauge, Globe, Heart, ImageIcon, KeyRound, ListMusic, LoaderCircle, Music2, Pause, Play, Scale, Sparkles, UserRound, Wand2, X } from "lucide-react";
 import { call, errorMessage } from "../../../lib/api";
-import { t } from "../../../lib/i18n";
+import { currentLanguage, t } from "../../../lib/i18n";
+import type { NoteInfo } from "../../../lib/music/note";
 import type { Progression } from "../../../lib/music/progression";
-import { camelot, parseMusicKey } from "../../../lib/music/theory";
+import { MEASURED, siteOf, type Sure } from "../../../lib/music/songKey";
+import { camelot, notePc, parseMusicKey } from "../../../lib/music/theory";
 import { Options, runFromChords } from "../../../lib/chords/engine";
 import { ChordRoll } from "../../../pages/chords/ChordRoll";
 import { ChordPreview } from "../../../pages/chords/preview";
@@ -18,12 +20,13 @@ import type { Workspace } from "../../../hooks/useWorkspace";
 import { useEffects } from "../../../motion/EffectsProvider";
 import { tempoLabel } from "../../../pages/library/matchState";
 import { actionTitle, runAction, type ActionContext } from "../actions";
-import type { Block, Found } from "../chat";
+import { openPicture, type Block, type Found, type Outcome } from "../chat";
 import { guideTopic } from "../guide";
-import type { Store } from "../skills";
+import { playSong, stopSong, useSongPlayer } from "../songPlayer";
+import type { CalcItem, SongKeyItem, Store, WebPage } from "../skills";
 import { CamelotWheel, LoudnessMeter, ProgressRing, ScaleKeys, TempoPulse } from "./Visuals";
 
-type Song = Record<string, unknown> & { ref: string; title?: string; artist?: string; album?: string; cover?: string; seconds?: number; bpm?: number; released?: string; preview?: string; link?: string; genres?: string[] };
+type Song = { ref: string; title?: string; artist?: string; album?: string; cover?: string; seconds?: number; bpm?: number; released?: string; preview?: string; link?: string; genres?: string[] };
 type Artist = Record<string, unknown> & { ref: string; name?: string; picture?: string; fans?: number; top?: Song[]; link?: string };
 
 export interface CardProps {
@@ -32,6 +35,8 @@ export interface CardProps {
   w: Workspace;
   ctx: ActionContext;
   renderSounds: (found: Found) => ReactNode;
+  /** Keeps what came of a button with the conversation. */
+  onOutcome: (outcome: Outcome) => void;
   i: number;
 }
 
@@ -39,6 +44,21 @@ export interface CardProps {
 function Source({ children }: { children: ReactNode }) {
   return <p className="assist-source">{children}</p>;
 }
+
+/** A link to a public page, opened in the system browser. */
+function WebLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+  return (
+    <a className={className} href={href} rel="noreferrer" onClick={(e) => {
+      e.preventDefault();
+      void call("music_open_link", { url: href }).catch(() => {});
+    }}>
+      {children}
+    </a>
+  );
+}
+
+/** Sounds that no search holds, shaped like one so they are listed the same way. */
+const soundList = (title: string, samples: Sample[]): Found => ({ title, filters: { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" }, wider: false, samples, total: samples.length });
 
 /** Each card arrives a little after the one before; at once when motion is reduced. */
 function Card({ i, className, icon, title, children }: { i: number; className?: string; icon: ReactNode; title: string; children: ReactNode }) {
@@ -69,40 +89,14 @@ function Cover({ src, alt, round }: { src?: string; alt: string; round?: boolean
 }
 
 /** Play a song's preview in the song player, with a ring while it plays. */
-function PreviewButton({ song }: { song: Song }) {
-  const [state, setState] = useState<"idle" | "loading" | "playing">("idle");
-  const [progress, setProgress] = useState(0);
-  const play = async () => {
-    if (state === "playing") {
-      await call("stem_player_control", { action: "pause", value: null }).catch(() => {});
-      setState("idle");
-      return;
-    }
-    setState("loading");
-    try {
-      await call("music_play_preview", { song: song.ref });
-      await call("stem_player_control", { action: "play", value: null });
-      setState("playing");
-      const tick = async () => {
-        const s = await call<{ playing: boolean; position: number; duration: number }>("stem_player_status").catch(() => null);
-        if (!s?.playing) {
-          setState("idle");
-          setProgress(0);
-          return;
-        }
-        setProgress(s.duration ? s.position / s.duration : 0);
-        window.setTimeout(() => void tick(), 120);
-      };
-      void tick();
-    } catch {
-      setState("idle");
-    }
-  };
+function PreviewButton({ song }: { song: Pick<Song, "ref" | "title" | "preview"> }) {
+  const player = useSongPlayer();
   if (!song.preview) return null;
+  const status = player.song === song.ref ? player.status : "idle";
   return (
-    <button type="button" className="assist-preview" onClick={() => void play()} aria-label={`${t(state === "playing" ? "Pause" : "Play preview")}: ${song.title}`}>
-      <ProgressRing value={progress} />
-      <span>{state === "loading" ? <LoaderCircle size={16} className="spin" /> : state === "playing" ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</span>
+    <button type="button" className="assist-preview" onClick={() => void (status === "idle" ? playSong(song.ref).catch(() => {}) : stopSong())} aria-label={`${t(status === "playing" ? "Pause" : "Play preview")}: ${song.title}`}>
+      <ProgressRing value={status === "playing" ? player.progress : 0} />
+      <span>{status === "loading" ? <LoaderCircle size={16} className="spin" /> : status === "playing" ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</span>
     </button>
   );
 }
@@ -132,7 +126,7 @@ function SongCard({ song, i, analysis }: { song: Song; i: number; analysis?: Rec
       )}
       <Source>
         Deezer{analysis ? ` · * ${t("measured from the 30-second preview on this computer")}` : ""}
-        {song.link && <a href={song.link} target="_blank" rel="noreferrer">{t("Open on Deezer")}<ExternalLink size={11} /></a>}
+        {song.link && <WebLink href={song.link}>{t("Open on Deezer")}<ExternalLink size={11} /></WebLink>}
       </Source>
     </Card>
   );
@@ -170,7 +164,7 @@ function ArtistCard({ artist, i }: { artist: Artist; i: number }) {
           {artist.top.map((s) => <li key={s.ref}><span>{s.title}</span><PreviewButton song={s} /></li>)}
         </ol>
       ) : null}
-      <Source>Deezer{artist.link && <a href={artist.link} target="_blank" rel="noreferrer">{t("Open on Deezer")}<ExternalLink size={11} /></a>}</Source>
+      <Source>Deezer{artist.link && <WebLink href={artist.link}>{t("Open on Deezer")}<ExternalLink size={11} /></WebLink>}</Source>
     </Card>
   );
 }
@@ -180,7 +174,6 @@ function KeyCard({ data, i }: { data: Record<string, unknown>; i: number }) {
   const at = key ? camelot(key) : null;
   const mixes = (data.mixesWith as { key: string; camelot: string }[] | undefined) ?? [];
   const scale = (data.scale as string[] | undefined) ?? [];
-  const steps = key ? scale.map((_, n) => n) : [];
   return (
     <Card i={i} className="assist-key" icon={<KeyRound size={15} />} title={String(data.key)}>
       <div className="assist-key-grid">
@@ -196,7 +189,7 @@ function KeyCard({ data, i }: { data: Record<string, unknown>; i: number }) {
         </div>
       </div>
       <p className="assist-chords-row">{((data.chords as string[]) ?? []).map((c) => <span key={c}>{c}</span>)}</p>
-      <Source>{t("Computed")}{steps.length ? "" : ""}</Source>
+      <Source>{t("Computed")}</Source>
     </Card>
   );
 }
@@ -277,6 +270,7 @@ function TempoCard({ data, i }: { data: Record<string, unknown>; i: number }) {
 
 function AnalysisCard({ data, i }: { data: Record<string, unknown>; i: number }) {
   const fromFile = data.source !== undefined && String(data.source).includes("file");
+  const sure = typeof data.keyConfidence === "number" ? Math.round(data.keyConfidence * 100) : null;
   return (
     <Card i={i} className="assist-analysis" icon={<FileAudio size={15} />} title={t(fromFile ? "Your file" : "Measured from the preview")}>
       <dl className="assist-facts is-big">
@@ -284,6 +278,15 @@ function AnalysisCard({ data, i }: { data: Record<string, unknown>; i: number })
         <div><dt>{t("Key")}</dt><dd>{data.key != null ? String(data.key) : "–"}{data.camelot ? <em> {String(data.camelot)}</em> : null}</dd></div>
         {data.seconds ? <div><dt>{t("Length")}</dt><dd>{minutes(Number(data.seconds))}</dd></div> : null}
       </dl>
+      {sure !== null && data.key != null && (
+        <div className="assist-sure" role="img" aria-label={`${t("Key confidence")} ${sure}%`}>
+          <span className="assist-sure-track"><span style={{ width: `${sure}%` }} className={sure >= 70 ? "is-high" : sure >= 40 ? "is-mid" : "is-low"} /></span>
+          <small>
+            {t("Key confidence")} {sure}% · {String(data.keyAgreeing)}/{String(data.keyWindows)} {t("stretches agree")}
+            {data.keySecond ? ` · ${t("next closest")} ${String(data.keySecond)}` : ""}
+          </small>
+        </div>
+      )}
       {"lufs" in data && <LoudnessMeter lufs={data.lufs as number | null} peakDb={data.peakDb as number | null} />}
       {"lufs" in data && <p className="assist-stretch">{data.lufs != null ? `${data.lufs} LUFS` : "– LUFS"} · {t("peak")} {String(data.peakDb)} dB</p>}
       <Source>{t(fromFile ? "Measured from your file on this computer; it was not uploaded" : "Measured from Deezer's 30-second preview on this computer, so it is an estimate")}</Source>
@@ -298,7 +301,7 @@ function KitCard({ item, i, renderSounds }: { item: { brief: Record<string, unkn
       {item.slots.filter((s) => s.samples.length).map((s) => (
         <div key={s.slot.label} className="assist-kit-part">
           <h4>{t(s.slot.label)}{!s.exact && <small>{t("closest in your library")}</small>}</h4>
-          {renderSounds({ title: t(s.slot.label), filters: { kind: null, genres: [], types: [], instruments: [], bpmMin: null, bpmMax: null, key: null, text: "" }, wider: false, samples: s.samples.slice(0, 2), total: s.samples.length })}
+          {renderSounds(soundList(t(s.slot.label), s.samples.slice(0, 2)))}
         </div>
       ))}
       <Source>{t("From your library")}</Source>
@@ -319,40 +322,193 @@ function HelpCard({ id, i, w }: { id: string; i: number; w: Workspace }) {
   );
 }
 
+/** A picture the assistant made, from memory or from this computer's disk. */
+function Picture({ name, prompt, w }: { name: string; prompt: string; w: Workspace }) {
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    let alive = true;
+    openPicture(name).then((found) => alive && setSrc(found), () => alive && setSrc(null));
+    return () => {
+      alive = false;
+    };
+  }, [name]);
+  if (src === null) return <p className="assist-action-note">{t("This picture is no longer on this computer")}</p>;
+  if (!src) return <div className="assist-picture-wait" aria-hidden="true" />;
+  const save = () =>
+    call<string | null>("assistant_picture_save", { src, name: "R9 picture" })
+      .then((path) => path && w.notify(t("Picture saved")))
+      .catch((e) => w.notify(t(errorMessage(e)), true));
+  return (
+    <figure className="assist-picture">
+      <img src={src} alt={prompt} draggable={false} />
+      <button type="button" className="assist-button" onClick={() => void save()}><ArrowDownToLine size={14} />{t("Save picture")}</button>
+    </figure>
+  );
+}
+
 /** A button for something that changes data: nothing happens until it is pressed. */
-export function ActionCard({ block, ctx, i }: { block: Block; ctx: ActionContext; i: number }) {
-  const [state, setState] = useState<{ status: "ready" | "busy" | "done" | "error"; note?: string }>({ status: "ready" });
+function ActionCard({ block, ctx, i, onOutcome }: Pick<CardProps, "block" | "ctx" | "i" | "onOutcome">) {
   if (!block.call) return null;
-  const title = block.label || actionTitle(block.call, ctx.store);
+  const { call: action, outcome } = block;
+  const title = block.label || actionTitle(action, ctx.store);
+  const isImage = action.name === "make_image";
+  const busy = outcome?.status === "busy";
+  const pictures = outcome?.pictures ?? [];
+  const prompt = typeof action.args.prompt === "string" ? action.args.prompt : "";
   const go = async () => {
-    setState({ status: "busy" });
+    onOutcome({ status: "busy", pictures });
     try {
-      setState({ status: "done", note: await runAction(block.call!, ctx) });
+      const done = await runAction(action, ctx);
+      onOutcome({ status: "done", note: done.note, pictures: done.pictures && [...pictures, ...done.pictures] });
     } catch (e) {
-      setState({ status: "error", note: errorMessage(e) });
+      onOutcome({ status: "error", note: errorMessage(e), pictures });
     }
   };
+  const done = outcome?.status === "done";
+  const Icon = busy ? LoaderCircle : isImage ? Wand2 : Check;
   return (
-    <Card i={i} className={`assist-action is-${state.status}`} icon={state.status === "done" ? <Check size={15} /> : <Heart size={15} />} title={title}>
-      {state.status === "done" ? <p role="status">{state.note}</p> : (
-        <>
-          <p className="assist-action-note">{t("Nothing happens until you press the button.")}</p>
-          <div className="assist-card-actions">
-            <button type="button" className="assist-button is-primary" disabled={state.status === "busy"} onClick={() => void go()}>
-              {state.status === "busy" ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}{title}
-            </button>
-          </div>
-          {state.status === "error" && <p className="assist-action-error" role="alert">{state.note}</p>}
-        </>
+    <Card i={i} className={`assist-action is-${outcome?.status ?? "ready"}`} icon={done ? <Check size={15} /> : isImage ? <ImageIcon size={15} /> : <Heart size={15} />} title={title}>
+      {prompt && <p className="assist-prompt">{prompt}</p>}
+      {pictures.map((name) => <Picture key={name} name={name} prompt={prompt} w={ctx.w} />)}
+      {busy && isImage && <div className="assist-picture-wait" role="status" aria-label={t("Making the picture")}><span /><span /><span /></div>}
+      {done && <p role="status" className={pictures.length ? "sr-only" : "assist-done"}><Check size={14} aria-hidden="true" />{outcome.note}</p>}
+      {!done && !busy && <p className="assist-action-note">{t(isImage ? "Making a picture uses the AI quota. It starts when you press the button." : "Nothing happens until you press the button.")}</p>}
+      {(!done || isImage) && (
+        <div className="assist-card-actions">
+          <button type="button" className={`assist-button ${done ? "" : "is-primary"}`} disabled={busy} onClick={() => void go()}>
+            <Icon size={14} className={busy ? "spin" : undefined} />{done ? t("Make another one") : title}
+          </button>
+        </div>
       )}
+      {outcome?.status === "error" && <p className="assist-action-error" role="alert">{t(outcome.note ?? "")}</p>}
+    </Card>
+  );
+}
+
+/** The day a page gives itself, the way the app's language writes it. */
+function day(published?: string): string | undefined {
+  const at = published ? new Date(published) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(currentLanguage() === "th" ? "th-TH-u-ca-gregory" : "en-GB", { day: "numeric", month: "short", year: "numeric" }) : published;
+}
+
+/** Pages shown before "show all": the ones the answer rests on come first. */
+const FEW_PAGES = 4;
+
+/** The pages an answer used, with their real addresses. */
+function SourcesCard({ pages, i }: { pages: WebPage[]; i: number }) {
+  const [all, setAll] = useState(false);
+  return (
+    <Card i={i} className="assist-sources" icon={<Globe size={15} />} title={`${t("Sources")} (${pages.length})`}>
+      <ol>
+        {(all ? pages : pages.slice(0, FEW_PAGES)).map((p, n) => (
+          <li key={p.ref}>
+            <WebLink href={p.url}>
+              <span className="assist-source-num" aria-hidden="true">{n + 1}</span>
+              <strong title={p.title}>{p.title || siteOf(p.url)}</strong>
+              <ExternalLink size={12} aria-hidden="true" />
+            </WebLink>
+            <small>{[siteOf(p.url), day(p.published), p.read && t("read in full")].filter(Boolean).join(", ")}</small>
+          </li>
+        ))}
+      </ol>
+      {pages.length > FEW_PAGES && !all && <button type="button" className="assist-button" onClick={() => setAll(true)}>{t("Show all")}</button>}
+    </Card>
+  );
+}
+
+const SURE: Record<Sure, { label: string; bars: number }> = {
+  high: { label: "Sources agree", bars: 3 },
+  medium: { label: "Fairly sure", bars: 2 },
+  low: { label: "Not settled", bars: 1 },
+};
+function SureMark({ sure }: { sure: Sure }) {
+  const { label, bars } = SURE[sure];
+  return (
+    <span className={`assist-surety is-${sure}`}>
+      <span aria-hidden="true">{[1, 2, 3].map((n) => <i key={n} className={n <= bars ? "is-on" : ""} />)}</span>
+      {t(label)}
+    </span>
+  );
+}
+
+/** A song's key and tempo, with every witness and what each one says. */
+function SongKeyCard({ item, i }: { item: SongKeyItem; i: number }) {
+  const { song, key, bpm, measured, deezerBpm, sources } = item;
+  const rows = [
+    ...(measured ? [{ who: t("Measured from the preview here"), url: "", id: MEASURED, key: measured.key, bpm: measured.bpm }] : []),
+    ...(deezerBpm ? [{ who: "Deezer", url: "", id: "deezer.com", key: null, bpm: deezerBpm }] : []),
+    ...sources.map((s) => ({ who: s.site, url: s.url, id: s.site, key: s.key, bpm: s.bpm })),
+  ];
+  const cell = (value: ReactNode, agrees: boolean | undefined) => (value == null ? <td className="is-none">–</td> : (
+    <td className={agrees ? "is-with" : "is-against"}>{agrees ? <Check size={12} aria-label={t("agrees")} /> : <X size={12} aria-label={t("says otherwise")} />}{value}</td>
+  ));
+  return (
+    <Card i={i} className="assist-songkey" icon={<Scale size={15} />} title={t("Key and BPM, compared")}>
+      <div className="assist-song-row">
+        <Cover src={song.cover} alt="" />
+        <div className="assist-song-text"><strong title={song.title}>{song.title}</strong><span>{song.artist}</span></div>
+        <PreviewButton song={song} />
+      </div>
+      <dl className="assist-verdict">
+        <div>
+          <dt>{t("Key")}</dt>
+          <dd>{key ? <>{key.key}{key.camelot && <em>{key.camelot}</em>}</> : t("Not found")}</dd>
+          {key && <SureMark sure={key.sure} />}
+        </div>
+        <div>
+          <dt>BPM</dt>
+          <dd>{bpm ? <>{bpm.bpm}{bpm.alsoCounted && <em>{t("or")} {bpm.alsoCounted}</em>}</> : t("Not found")}</dd>
+          {bpm && <SureMark sure={bpm.sure} />}
+        </div>
+      </dl>
+      {rows.length > 0 && (
+        <table className="assist-table assist-witnesses">
+          <thead><tr><th scope="col">{t("Source")}</th><th scope="col">{t("Key")}</th><th scope="col">BPM</th></tr></thead>
+          <tbody>
+            {rows.map((r, n) => (
+              <tr key={n}>
+                <th scope="row">{r.url ? <WebLink href={r.url}>{r.who}</WebLink> : r.who}</th>
+                {cell(r.key, key?.by.includes(r.id))}
+                {cell(r.bpm, bpm?.by.includes(r.id) || (r.bpm !== null && r.bpm === bpm?.alsoCounted))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <Source>{t("Sites that copy the same analysis count as one source")}</Source>
+    </Card>
+  );
+}
+
+function CalcCard({ item, i }: { item: CalcItem; i: number }) {
+  return (
+    <Card i={i} className="assist-calc" icon={<Calculator size={15} />} title={t("Calculated")}>
+      <p className="assist-sum"><span>{item.asked}</span><b>= {item.result}</b></p>
+    </Card>
+  );
+}
+
+function NoteCard({ note, i }: { note: NoteInfo; i: number }) {
+  const pc = notePc(note.note.replace(/-?\d+$/, "")) ?? 0;
+  return (
+    <Card i={i} className="assist-note" icon={<AudioLines size={15} />} title={note.askedHz ? `${note.askedHz} Hz` : note.note}>
+      <dl className="assist-facts is-big">
+        <div><dt>{t(note.askedHz ? "Nearest note" : "Note")}</dt><dd>{note.note}{note.cents ? <em> {note.cents > 0 ? "+" : ""}{note.cents} cents</em> : null}</dd></div>
+        <div><dt>{t("Frequency")}</dt><dd>{note.hz} Hz</dd></div>
+        <div><dt>{t("In FL Studio")}</dt><dd>{note.flName}</dd></div>
+        <div><dt>MIDI</dt><dd>{note.midi}</dd></div>
+      </dl>
+      <ScaleKeys pcs={[pc]} tonic={pc} flats={note.note.includes("b")} label={note.note} />
+      <p className="assist-octaves">{note.octaves.map((o) => <span key={o.note} className={o.note === note.note ? "is-here" : ""}><small>{o.note}</small>{o.hz}</span>)}</p>
+      <Source>{t("Computed, A4 = 440 Hz")}</Source>
     </Card>
   );
 }
 
 /** One block of an answer, drawn from its result. */
 export function BlockCard(props: CardProps) {
-  const { block, store, i, w, ctx, renderSounds } = props;
-  if (block.type === "action") return <ActionCard block={block} ctx={ctx} i={i} />;
+  const { block, store, i, w, ctx, renderSounds, onOutcome } = props;
+  if (block.type === "action") return <ActionCard block={block} ctx={ctx} i={i} onOutcome={onOutcome} />;
   const ref = block.ref ?? "";
   const item = store.items.get(ref) as Record<string, unknown> | undefined;
   switch (block.type) {
@@ -371,13 +527,23 @@ export function BlockCard(props: CardProps) {
     ) : null;
     case "key": return item ? <KeyCard data={item} i={i} /> : null;
     case "chord": return item ? <ChordCard data={item} i={i} /> : null;
-    case "progression": return item ? <ProgressionCard item={item as never} i={i} onAction={() => void runAction({ name: "send_chords_to_fl", args: { chords: ref, withBass: false }, effect: "confirm" }, ctx).then((m) => w.notify(m)).catch((e) => w.notify(errorMessage(e), true))} /> : null;
+    case "progression": return item ? <ProgressionCard item={item as never} i={i} onAction={() => void runAction({ name: "send_chords_to_fl", args: { chords: ref, withBass: false }, effect: "confirm" }, ctx).then((done) => w.notify(done.note)).catch((e) => w.notify(t(errorMessage(e)), true))} /> : null;
     case "tempo": return item ? <TempoCard data={item} i={i} /> : null;
     case "analysis": return item ? <AnalysisCard data={item} i={i} /> : null;
     case "kit": return item ? <KitCard item={item as never} i={i} renderSounds={renderSounds} /> : null;
     case "help": return <HelpCard id={ref} i={i} w={w} />;
+    case "songkey": return item ? <SongKeyCard item={item as unknown as SongKeyItem} i={i} /> : null;
+    case "calc": return item ? <CalcCard item={item as unknown as CalcItem} i={i} /> : null;
+    case "note": return item ? <NoteCard note={item as unknown as NoteInfo} i={i} /> : null;
+    case "sources": {
+      // The pages themselves; before v1.1.28 one search with its pages inside.
+      const listed = block.refs ?? (item as { pages?: (string | WebPage)[] } | undefined)?.pages ?? [];
+      const pages = listed.map((p) => (typeof p === "string" ? (store.items.get(p) as WebPage | undefined) : p)).filter((p): p is WebPage => !!p?.url);
+      return pages.length ? <SourcesCard pages={pages} i={i} /> : null;
+    }
     case "sounds": case "similar": {
-      const found = item as unknown as Found | undefined;
+      const single = block.refs?.map((r) => store.sounds.get(r)).filter((x): x is Sample => !!x);
+      const found = single?.length ? soundList(t("Sounds"), single) : (item as unknown as Found | undefined);
       return found?.samples ? <div className="assist-sounds">{renderSounds(found)}{block.type === "similar" && <Source>{t("Close by sound fingerprint, medium accuracy")}</Source>}</div> : null;
     }
     case "project": return item ? (

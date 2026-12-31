@@ -19,7 +19,7 @@ const MAX_GENRES: usize = 2;
 /// Sound names sent with the title as context.
 const SAMPLE_NAMES: i64 = 40;
 
-fn base_url() -> String {
+pub(crate) fn base_url() -> String {
     std::env::var("AI_ROUTER_URL")
         .unwrap_or_else(|_| "http://host.docker.internal:20129/v1".into())
         .trim_end_matches('/')
@@ -63,7 +63,14 @@ pub(crate) async fn ready(s: &AppState) -> Result<Option<(String, String)>> {
     Ok(key(s).await?.map(|k| (k, model)))
 }
 
+/// The most a text answer may weigh; pictures get more (`crate::ai_web`).
+const MAX_ANSWER: usize = 2 * 1024 * 1024;
+
 async fn get_json(s: &AppState, api_key: &str, path: &str, body: Option<Value>, timeout: u64) -> Result<Value> {
+    request_json(s, api_key, path, body, timeout, MAX_ANSWER).await
+}
+
+async fn request_json(s: &AppState, api_key: &str, path: &str, body: Option<Value>, timeout: u64, max: usize) -> Result<Value> {
     let url = format!("{}{path}", base_url());
     let request = match &body {
         Some(body) => s.http.post(url).json(body),
@@ -73,10 +80,40 @@ async fn get_json(s: &AppState, api_key: &str, path: &str, body: Option<Value>, 
         .timeout(std::time::Duration::from_secs(timeout))
         .bearer_auth(api_key)
         .send()
-        .await?
-        .error_for_status()?;
-    let bytes = crate::sampledrive::bounded_body(response, 2 * 1024 * 1024).await?;
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        // 9router says why in the body ("No active credentials for provider: …"); that is what the log needs.
+        let body = crate::sampledrive::bounded_body(response, 16 * 1024).await.unwrap_or_default();
+        return Err(Refused { status, said: reason(&body, api_key) }.into());
+    }
+    let bytes = crate::sampledrive::bounded_body(response, max).await?;
     parse_answer(&bytes)
+}
+
+/// 9router answered with an error status.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub status: StatusCode,
+    pub said: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "9router answered {}: {}", self.status.as_u16(), self.said)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The reason in an error body, one short line, never with the key in it.
+fn reason(body: &[u8], api_key: &str) -> String {
+    let text = String::from_utf8_lossy(body);
+    let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    let said = value["error"]["message"].as_str().or(value["error"].as_str()).or(value["message"].as_str()).unwrap_or(&text);
+    let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = if api_key.is_empty() { line } else { line.replace(api_key, "***") };
+    line.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 /// A JSON reply, or a streamed one (server-sent events) folded into the same
@@ -118,6 +155,11 @@ impl std::fmt::Display for BadAnswer {
 }
 
 impl std::error::Error for BadAnswer {}
+
+/// One of 9router's lists as it answers it: `/models`, `/models/web` or `/models/image`.
+pub(crate) async fn list(s: &AppState, api_key: &str, path: &str) -> Result<Value> {
+    get_json(s, api_key, path, None, 8).await
+}
 
 pub(crate) async fn models(s: &AppState, api_key: &str) -> Result<Vec<String>> {
     let data = get_json(s, api_key, "/models", None, 15).await?;
@@ -194,6 +236,11 @@ pub(crate) async fn chat(s: &AppState, api_key: &str, model: &str, system: &str,
 
 /// A conversation and the AI's next answer. Counts as one call.
 pub(crate) async fn converse(s: &AppState, api_key: &str, model: &str, system: &str, messages: Vec<Value>, max_tokens: u32) -> Result<String> {
+    converse_within(s, api_key, model, system, messages, max_tokens, 45).await
+}
+
+/// `converse`, waiting at most `timeout` seconds.
+pub(crate) async fn converse_within(s: &AppState, api_key: &str, model: &str, system: &str, messages: Vec<Value>, max_tokens: u32, timeout: u64) -> Result<String> {
     record_call(s).await?;
     let mut all = vec![json!({"role": "system", "content": system})];
     all.extend(messages);
@@ -204,8 +251,25 @@ pub(crate) async fn converse(s: &AppState, api_key: &str, model: &str, system: &
         "max_tokens": max_tokens,
         "messages": all,
     });
-    let data = get_json(s, api_key, "/chat/completions", Some(body), 45).await?;
-    Ok(data["choices"][0]["message"]["content"].as_str().context("The AI router returned no answer")?.to_owned())
+    let data = get_json(s, api_key, "/chat/completions", Some(body), timeout).await?;
+    answer_text(&data).context("The AI router returned no answer")
+}
+
+/// The words of an answer: a text, or the text parts some providers send as a list.
+fn answer_text(data: &Value) -> Option<String> {
+    let content = &data["choices"][0]["message"]["content"];
+    if let Some(text) = content.as_str() {
+        return Some(text.to_owned());
+    }
+    let parts: String = content.as_array()?.iter().filter_map(|p| p["text"].as_str()).collect();
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Any other 9router endpoint (web search, page reading, image generation),
+/// with the server's key and at most `max` bytes of answer. Counts as one call.
+pub(crate) async fn post(s: &AppState, api_key: &str, path: &str, body: Value, timeout: u64, max: usize) -> Result<Value> {
+    record_call(s).await?;
+    request_json(s, api_key, path, Some(body), timeout, max).await
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -244,7 +308,7 @@ pub(crate) async fn task_ready(s: &AppState, task: &str) -> Result<Option<(Strin
 }
 
 pub(crate) fn router_error(error: anyhow::Error) -> ApiError {
-    let status = error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status);
+    let status = error.downcast_ref::<Refused>().map(|r| r.status);
     tracing::warn!(?status, %error, "AI router request failed");
     // Only a failed connection or a timeout means 9router is out of reach.
     let unreachable = error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() || e.is_timeout());
@@ -385,6 +449,21 @@ mod tests {
         let plain = parse_answer(br#"{"choices":[{"message":{"content":"ok"}}]}"#).unwrap();
         assert_eq!(plain["choices"][0]["message"]["content"], "ok");
         assert!(parse_answer(b"<html>gateway</html>").is_err());
+    }
+
+    #[test]
+    fn an_error_says_why_and_never_shows_the_key() {
+        assert_eq!(reason(br#"{"error":{"message":"No active credentials for provider: tavily"}}"#, "sk-secret"), "No active credentials for provider: tavily");
+        assert_eq!(reason(br#"{"error":"bad key sk-secret"}"#, "sk-secret"), "bad key ***");
+        assert_eq!(reason(b"<html>\n gateway </html>", ""), "<html> gateway </html>");
+        assert_eq!(reason(&[b'x'; 900], "k").chars().count(), 200);
+    }
+
+    #[test]
+    fn an_answer_in_parts_reads_like_a_plain_one() {
+        let parts = json!({"choices": [{"message": {"content": [{"type": "text", "text": "ก"}, {"type": "text", "text": "ข"}]}}]});
+        assert_eq!(answer_text(&parts).as_deref(), Some("กข"));
+        assert_eq!(answer_text(&json!({"choices": []})), None);
     }
 
     #[test]

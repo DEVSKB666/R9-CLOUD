@@ -48,7 +48,9 @@ pub mod pack_registry;
 pub mod pack_genre;
 pub mod ai_chat;
 pub mod ai_jobs;
+pub mod ai_selftest;
 pub mod ai_skills;
+pub mod ai_web;
 pub mod ai_studio;
 pub mod app_updates;
 pub mod ai_router;
@@ -610,6 +612,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/ai/key", put(ai_router::set_key))
         .route("/v1/admin/ai/model", put(ai_router::set_model))
         .route("/v1/admin/ai/test", post(ai_router::test))
+        .route("/v1/admin/ai/jobs", get(ai_web::admin_jobs))
+        .route("/v1/admin/ai/jobs/test", post(ai_web::admin_test))
         .route("/v1/admin/ai/activity", get(ai_jobs::activity))
         .route("/v1/admin/ai/activity/undo", post(ai_jobs::undo))
         .route("/v1/admin/ai/digest", post(ai_studio::digest_now))
@@ -680,6 +684,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/ai/search", post(ai_jobs::search))
         .route("/v1/ai/chat", post(ai_chat::chat))
         .route("/v1/ai/chat/feedback", post(ai_chat::feedback))
+        .route("/v1/ai/web/search", post(ai_web::search))
+        .route("/v1/ai/web/read", post(ai_web::read))
+        .route("/v1/ai/image", post(ai_web::image))
         .route("/v1/plans", get(routes::plans))
         .route("/v1/previews/{id}", get(routes::preview))
         .route("/v1/me", get(routes::me))
