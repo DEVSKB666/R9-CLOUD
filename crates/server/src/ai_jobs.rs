@@ -342,9 +342,11 @@ pub(crate) fn parse_sounds(content: &str, count: usize) -> Vec<Option<&'static s
 }
 
 pub(crate) async fn sounds_next(s: &AppState, key: &str, model: &str) -> Result<bool> {
+    // The instrument is a column too. Looking for it in the details read the
+    // waveform of every sound, once a minute.
     let rows = sqlx::query(
-        "SELECT a.logical_key,e.payload FROM asset_registry a JOIN asset_metadata_effective e ON e.asset_id=a.id
-         WHERE a.asset_kind='sample' AND (e.payload LIKE '%\"instrument\":\"Other\"%' OR e.payload LIKE '%\"instrument\": \"Other\"%')
+        "SELECT a.logical_key,e.payload FROM samples s JOIN asset_registry a ON a.id=s.id JOIN asset_metadata_effective e ON e.asset_id=s.id
+         WHERE s.instrument='Other' AND a.asset_kind='sample'
          AND NOT EXISTS(SELECT 1 FROM metadata_overrides o WHERE o.logical_key=a.logical_key AND o.field IN ('instrument','aiSound'))
          ORDER BY a.created_at DESC LIMIT 200",
     )

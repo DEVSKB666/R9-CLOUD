@@ -1047,3 +1047,40 @@ async fn a_full_cache_is_not_added_up_again_for_every_sound() {
     refused.clear();
     assert!(still_has_room(&s, &mut refused, Tier::Prefix, 200).await, "the next round asks again");
 }
+
+#[tokio::test]
+async fn files_taken_in_together_ask_once_where_their_folder_belongs() {
+    let (_dir, mut s) = setup().await;
+    std::sync::Arc::make_mut(&mut s.config).owner_pilot = true;
+    let catalog = &s.sources.catalog;
+    catalog.add_root("root_main", "Drive", true, true).unwrap();
+    let root = catalog.roots().unwrap().remove(0);
+    let file = |id: &str, name: &str, parent: &str, kind: &str| r9_cloud_library::cloud::DriveFile {
+        id: id.into(),
+        name: name.into(),
+        parents: vec![parent.into()],
+        mime_type: kind.into(),
+        version: "1".into(),
+        size: "64".into(),
+        ..Default::default()
+    };
+    let midi = ["1.mid", "2.mid", "3.mid"].map(|name| file(&format!("midi_{}", &name[..1]), name, "upload", "audio/midi"));
+    catalog.upsert(&root, &file("upload", "Upload", "root_main", "application/vnd.google-apps.folder"), "initial").unwrap();
+    catalog.upsert(&root, &file("sound_1", "kick.wav", "upload", "audio/wav"), "initial").unwrap();
+    for one in &midi {
+        catalog.upsert(&root, one, "initial").unwrap();
+    }
+    // The folder's sound sits in a pack with another name, and later in yet another.
+    for id in ["named", "renamed"] {
+        sqlx::query("INSERT INTO packs(id,title,status,created_at) VALUES($1,$1,'published',1)").bind(id).execute(&s.db).await.unwrap();
+    }
+    import_sound(&s, "sound_1", "named", json!({"id": "sound_1"}), json!({})).await;
+
+    let mut homes = std::collections::HashMap::new();
+    crate::catalog_extras::discover_among(&s, &root, &midi[0], &mut homes).await.unwrap();
+    sqlx::query("UPDATE samples SET pack_id='renamed' WHERE id='sound_1'").execute(&s.db).await.unwrap();
+    crate::catalog_extras::discover_among(&s, &root, &midi[1], &mut homes).await.unwrap();
+    crate::catalog_extras::discover(&s, &root, &midi[2]).await.unwrap();
+    let packs: Vec<String> = sqlx::query_scalar("SELECT pack_id FROM catalog_extras WHERE status='published' ORDER BY filename").fetch_all(&s.db).await.unwrap();
+    assert_eq!(packs, ["named", "named", "renamed"], "asked for the first file, and again for the next lot");
+}
