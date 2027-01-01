@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{any::AnyRow, Row};
-use std::{io::{Read, Seek, SeekFrom}, path::Path as FilePath, time::Duration};
+use std::{collections::HashMap, io::{Read, Seek, SeekFrom}, path::Path as FilePath, time::Duration};
 
 const PREVIEW_LIMIT: u64 = 2 * 1024 * 1024;
 const ORIGINAL_LIMIT: u64 = 32 * 1024 * 1024;
@@ -47,6 +47,12 @@ pub(crate) fn direct(name: &str) -> bool {
 }
 
 pub(crate) async fn discover(s: &AppState, root: &WatchRoot, file: &DriveFile) -> Result<()> {
+    discover_among(s, root, file, &mut HashMap::new()).await
+}
+
+/// One of several files taken in together. The pack a folder's files belong to is
+/// read from all the folder's sounds, so `homes` keeps it for the folder's other files.
+pub(crate) async fn discover_among(s: &AppState, root: &WatchRoot, file: &DriveFile, homes: &mut HashMap<String, Option<String>>) -> Result<()> {
     if !crate::production::enabled(s) || !direct(&file.name) || file.trashed ||
         crate::management::excluded(s,&root.id,&file.id).await? { return Ok(()); }
     let Some(context) = file.parents.iter().find_map(|parent| s.sources.catalog.context(root,parent).ok().flatten()) else {
@@ -56,7 +62,15 @@ pub(crate) async fn discover(s: &AppState, root: &WatchRoot, file: &DriveFile) -
         .and_then(|path| path.split_once('/').map(|(_,sub)| sub)).unwrap_or("");
     let path = format!("{}/{}",context.path,file.name);
     let (kind, plugin) = classify(&path).context("Invalid asset type")?;
-    save(s, root, file, None, &context.pack_id, &context.pack, &file.name, folder, kind, plugin).await
+    let home = match homes.get(&context.pack_id) {
+        Some(home) => home.clone(),
+        None => {
+            let home = crate::pack_registry::folder_home(s, &context.pack_id).await?;
+            homes.insert(context.pack_id.clone(), home.clone());
+            home
+        }
+    };
+    save(s, root, file, None, home, &context.pack_id, &context.pack, &file.name, folder, kind, plugin).await
 }
 
 pub(crate) async fn discover_zip(s: &AppState, root: &WatchRoot, file: &DriveFile, entries: &[ArchiveEntry]) -> Result<()> {
@@ -79,7 +93,7 @@ pub(crate) async fn discover_zip(s: &AppState, root: &WatchRoot, file: &DriveFil
         } else {
             (format!("pack-v4:{}",series.key),series.name.as_str(), folder.to_owned())
         };
-        save(s, root, file, Some(entry), &identity, name, filename, &folder, kind, plugin).await?;
+        save(s, root, file, Some(entry), None, &identity, name, filename, &folder, kind, plugin).await?;
     }
     let version = content_version(file);
     sqlx::query("UPDATE catalog_extras SET status='removed' WHERE root_id=$1 AND file_id=$2 AND version<>$3 AND status='published'")
@@ -97,14 +111,13 @@ async fn pack_alias(s: &AppState, mut id: String) -> Result<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn save(s:&AppState,root:&WatchRoot,file:&DriveFile,member:Option<&ArchiveEntry>,identity:&str,pack_title:&str,
+async fn save(s:&AppState,root:&WatchRoot,file:&DriveFile,member:Option<&ArchiveEntry>,home:Option<String>,identity:&str,pack_title:&str,
     filename:&str,folder:&str,kind:&str,plugin:&str) -> Result<()> {
     let size = member.map(|m|m.bytes).unwrap_or_else(||file.size.parse().unwrap_or(0));
     if size == 0 || size > i64::MAX as u64 { return Ok(()); }
     // The same pack as the upload's sounds: see pack_registry::arriving_pack.
     let own = hex::encode(Sha256::digest(identity.as_bytes()));
     let existing = crate::pack_registry::pack_titles(s, [own, crate::pack_registry::identity(pack_title).0]).await?;
-    let home = if member.is_none() { crate::pack_registry::folder_home(s, identity).await? } else { None };
     let pack = pack_alias(s, home.unwrap_or_else(|| crate::pack_registry::arriving_pack(pack_title, identity, member.is_some(), &existing))).await?;
     let path = member.map_or("", |m|m.path.as_str());
     let id = hex::encode(Sha256::digest(format!("catalog-extra:{}:{}:{path}",root.id,file.id)));
@@ -424,11 +437,12 @@ pub async fn run(s: AppState)->Result<()> {
             };
             seed = !page.is_empty();
             let roots=s.sources.catalog.roots()?;
+            let mut homes=HashMap::new();
             for (next,id,payload) in page {
                 cursor=next;
                 let file:DriveFile=serde_json::from_str(&payload)?;
                 let Some(root)=roots.iter().find(|r|r.id==id && r.enabled) else {continue};
-                if direct(&file.name) {discover(&s,root,&file).await?;}
+                if direct(&file.name) {discover_among(&s,root,&file,&mut homes).await?;}
                 if file.zip() && crate::drive_extract::zip_mode(&s,root).await?!="off" {
                     let key=format!("catalog-extra-zip:{}:{}:{}",root.id,file.id,content_version(&file));
                     if s.sources.catalog.library.get_value(&key)?.is_none() {
